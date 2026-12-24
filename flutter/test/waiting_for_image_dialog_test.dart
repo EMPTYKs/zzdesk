@@ -18,15 +18,6 @@ class _Binding extends Fake implements ZzdeskImpl {
   String getLocalFlutterOption({required String k, dynamic hint}) => '';
 
   @override
-  bool isDisableAb({dynamic hint}) => false;
-
-  @override
-  bool isDisableAccount({dynamic hint}) => false;
-
-  @override
-  bool isDisableGroupPanel({dynamic hint}) => false;
-
-  @override
   Future<void> sessionOnWaitingForImageDialogShow(
       {required SessionID sessionId, dynamic hint}) async {}
 

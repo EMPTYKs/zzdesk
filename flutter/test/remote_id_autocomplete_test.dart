@@ -13,16 +13,12 @@ class _OutgoingClient extends Fake implements ZzdeskImpl {
   @override
   bool isOutgoingOnly({dynamic hint}) => true;
   @override
-  bool isDisableAb({dynamic hint}) => true;
-  @override
-  bool isDisableGroupPanel({dynamic hint}) => true;
-  @override
   bool mainIsOptionFixed({required String key, dynamic hint}) => false;
   @override
   String mainGetLocalOption({required String key, dynamic hint}) => '';
   @override
   String getLocalFlutterOption({required String k, dynamic hint}) =>
-      k == kOptionPeerTabVisible ? '[false,false,false,false,false]' : '';
+      k == kOptionPeerTabVisible ? '[false,false,false]' : '';
   @override
   Future<void> setLocalFlutterOption(
       {required String k, required String v, dynamic hint}) async {}

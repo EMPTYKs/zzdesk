@@ -55,8 +55,6 @@ class _ToolbarBinding extends _ChatBinding {
   String mainGetBuildinOption({required String key, dynamic hint}) =>
       key == option ? 'Y' : '';
   @override
-  bool isDisableAccount({dynamic hint}) => false;
-  @override
   int versionToNumber({required String v, dynamic hint}) => 1;
   @override
   int peerGetSessionsCount(

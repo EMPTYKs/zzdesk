@@ -321,6 +321,7 @@ class ChatModel with ChangeNotifier {
   var _togglingCMSidePage = false; // protect order for await
   toggleCMSidePage() async {
     if (_togglingCMSidePage) return false;
+    if (isConnManager && gFFI.serverModel.hideCm) return false;
     _togglingCMSidePage = true;
     if (_isShowCMSidePage) {
       _isShowCMSidePage = !_isShowCMSidePage;
