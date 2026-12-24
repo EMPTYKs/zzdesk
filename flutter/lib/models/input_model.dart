@@ -484,7 +484,6 @@ class InputModel {
   bool get keyboardPerm => parent.target!.ffiModel.keyboard;
   String get id => parent.target?.id ?? '';
   String? get peerPlatform => parent.target?.ffiModel.pi.platform;
-  String get peerVersion => parent.target?.ffiModel.pi.version ?? '';
   bool get isViewOnly => parent.target!.ffiModel.viewOnly;
   bool get showMyCursor => parent.target!.ffiModel.showMyCursor;
   double get devicePixelRatio => parent.target!.canvasModel.devicePixelRatio;
@@ -504,7 +503,6 @@ class InputModel {
       enabled: relativeMouseMode,
       keyboardPerm: () => keyboardPerm,
       isViewCamera: () => isViewCamera,
-      peerVersion: () => peerVersion,
       peerPlatform: () => peerPlatform,
       modify: (msg) => modify(msg),
       getPointerInsideImage: () => _pointerInsideImage,
@@ -599,7 +597,6 @@ class InputModel {
   }
 
   // This function must be called after the peer info is received.
-  // Because `sessionGetKeyboardMode` relies on the peer version.
   updateKeyboardMode() async {
     // * Currently mobile does not enable map mode
     if (isDesktop || isWebDesktop) {
@@ -2600,17 +2597,7 @@ class InputModel {
     }
   }
 
-  void onMobileBack() {
-    final minBackButtonVersion = "1.3.8";
-    final peerVersion =
-        parent.target?.ffiModel.pi.version ?? minBackButtonVersion;
-    var btn = MouseButtons.back;
-    // For compatibility with old versions
-    if (versionCmp(peerVersion, minBackButtonVersion) < 0) {
-      btn = MouseButtons.right;
-    }
-    tap(btn);
-  }
+  void onMobileBack() => tap(MouseButtons.back);
 
   void onMobileHome() => tap(MouseButtons.wheel);
   Future<void> onMobileApps() async {

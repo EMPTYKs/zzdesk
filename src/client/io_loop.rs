@@ -546,11 +546,6 @@ impl<T: InvokeUiSession> Remote<T> {
                         if matches!(&clip, clipboard::ClipboardFile::FormatList { .. }) {
                             self.initial_clipboard_pending = false;
                         }
-                        #[cfg(target_os = "windows")]
-                        let clip = crate::clipboard_file::clear_file_size_flags_for_old_peer(
-                            clip,
-                            self.handler.lc.read().unwrap().version,
-                        );
                         let msg = crate::clipboard_file::clip_2_msg(clip);
                         allow_err!(peer.send(&msg).await);
                     }
@@ -1494,14 +1489,8 @@ impl<T: InvokeUiSession> Remote<T> {
         self.skipped_files.remove(&id);
     }
 
-    // Files that cannot be opened stay out of an upload. Hosts before 1.5.6 finish the entry
-    // they are at when the next one starts, even one they never wrote, and would put a stale
-    // .download in its place; uploads to them still end on such a file. So does a resumed
-    // upload: the host takes a resume offset only for the entry it is at.
+    // A resumed upload must keep the entry the host expects.
     async fn skip_unreadable_upload_files(&mut self) {
-        if self.handler.lc.read().unwrap().version < hbb_common::get_version_number("1.5.6") {
-            return;
-        }
         for job in self
             .read_jobs
             .iter_mut()
@@ -1570,9 +1559,7 @@ impl<T: InvokeUiSession> Remote<T> {
             return;
         }
         let lc = self.handler.lc.read().unwrap();
-        if lc.version >= hbb_common::get_version_number("1.2.4")
-            && lc.get_toggle_option("privacy-mode")
-        {
+        if lc.get_toggle_option("privacy-mode") {
             let impl_key = lc.get_option("privacy-mode-impl-key");
             if impl_key == crate::privacy_mode::PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY
                 && !self.peer_info.is_support_virtual_display()
@@ -1721,40 +1708,20 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
-    fn check_view_camera_support(&self, peer_version: &str, peer_platform: &str) -> bool {
+    fn check_view_camera_support(&self) -> bool {
         if self.peer_info.support_view_camera {
             return true;
         }
-        if hbb_common::get_version_number(&peer_version) < hbb_common::get_version_number("1.3.9")
-            && (peer_platform == "Windows" || peer_platform == "Linux")
-        {
-            self.handler.msgbox(
-                "error",
-                "Download new version",
-                "upgrade_remote_zzdesk_client_to_{1.3.9}_tip",
-                "",
-            );
-        } else {
-            self.handler.on_error("view_camera_unsupported_tip");
-        }
+        self.handler.on_error("view_camera_unsupported_tip");
         return false;
     }
 
-    fn check_terminal_support(&self, peer_version: &str) -> bool {
+    fn check_terminal_support(&self) -> bool {
         if self.peer_info.support_terminal {
             return true;
         }
-        if hbb_common::get_version_number(&peer_version) < hbb_common::get_version_number("1.4.1") {
-            self.handler.msgbox(
-                "error",
-                "Remote terminal not supported",
-                "Remote terminal is not supported by the remote side. Please upgrade to version 1.4.1 or higher.",
-                "",
-            );
-        } else {
-            self.handler
-                .on_error("Remote terminal is not supported by the remote side");
-        }
+        self.handler
+            .on_error("Remote terminal is not supported by the remote side");
         return false;
     }
 
@@ -1820,17 +1787,15 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                     }
                     Some(login_response::Union::PeerInfo(pi)) => {
-                        let peer_version = pi.version.clone();
-                        let peer_platform = pi.platform.clone();
                         self.set_peer_info(&pi);
                         if self.handler.is_view_camera() {
-                            if !self.check_view_camera_support(&peer_version, &peer_platform) {
+                            if !self.check_view_camera_support() {
                                 self.handler.lc.write().unwrap().handle_peer_info(&pi);
                                 return false;
                             }
                         }
                         if self.handler.is_terminal() {
-                            if !self.check_terminal_support(&peer_version) {
+                            if !self.check_terminal_support() {
                                 self.handler.lc.write().unwrap().handle_peer_info(&pi);
                                 return false;
                             }
@@ -1857,9 +1822,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                     cfg: self.handler.get_permission_config(),
                                     tx: self.sender.clone(),
                                     #[cfg(feature = "unix-file-copy-paste")]
-                                    is_file_supported: crate::is_support_file_copy_paste(
-                                        &peer_version,
-                                    ),
+                                    is_file_supported: true,
                                 },
                             ));
                             // To make sure current text clipboard data is updated.
@@ -2126,11 +2089,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                             let write_path =
                                                 get_string(&fs::TransferJob::join(p, &file.name));
                                             job.set_digest(digest.file_size, digest.last_modified);
-                                            let peer_ver = self.handler.lc.read().unwrap().version;
-                                            let is_support_resume =
-                                                crate::is_support_file_transfer_resume_num(
-                                                    peer_ver,
-                                                );
+                                            let is_support_resume = true;
                                             #[cfg(target_os = "android")]
                                             let digest_result = if job.is_document() {
                                                 let path = write_path.clone();
@@ -2786,7 +2745,6 @@ impl<T: InvokeUiSession> Remote<T> {
         let mut config = self.handler.load_config();
         config.privacy_mode.v = on;
         if on {
-            // For compatibility, version < 1.2.4, the default value is 'privacy_mode_impl_mag'.
             let impl_key = if impl_key.is_empty() {
                 "privacy_mode_impl_mag".to_string()
             } else {

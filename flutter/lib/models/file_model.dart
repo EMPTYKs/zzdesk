@@ -53,12 +53,7 @@ typedef ReadRemoteDirectory = Future<void> Function(
 
 const _kRemoteReadDirTimeout = Duration(seconds: 30);
 
-// A peer before 1.5.6 cannot skip a hidden file it fails to open, nor sockets and
-// FIFOs, and the Web client cannot ask a host to skip one, so they get hidden
-// entries only when the pane shows them, as before.
-bool _copyHidden(WeakReference<FFI> ffi, bool showHidden) =>
-    showHidden ||
-    (!isWeb && versionCmp(ffi.target?.ffiModel.pi.version ?? '', '1.5.6') >= 0);
+bool _copyHidden(bool showHidden) => showHidden || !isWeb;
 const _kRemoteSessionChangedError =
     'Remote directory read cancelled because the session changed';
 
@@ -318,7 +313,7 @@ class FileModel {
       final otherSideData = remoteController.directoryData();
       final toPath = otherSideData.directory.path;
       final isWindows = otherSideData.options.isWindows;
-      final showHidden = _copyHidden(parent, otherSideData.options.showHidden);
+      final showHidden = _copyHidden(otherSideData.options.showHidden);
       final jobID = jobController.addTransferJob(entry, false);
       jobController.registerTransferConflictBatch([jobID],
           batchId: int.tryParse(obj['batchId']?.toString() ?? ''));
@@ -675,7 +670,7 @@ class FileController {
 
     final toPath = otherSideData.directory.path;
     final isWindows = otherSideData.options.isWindows;
-    final showHidden = _copyHidden(rootState, otherSideData.options.showHidden);
+    final showHidden = _copyHidden(otherSideData.options.showHidden);
     final transferJobs = <(Entry, int)>[];
     final transferJobIds = <int>[];
     for (var from in items.items) {
@@ -709,9 +704,7 @@ class FileController {
           "path: ${from.path}, toPath: $toPath, to: ${PathUtil.join(toPath, from.name, isWindows)}");
     }
 
-    if (isWeb ||
-        (!isLocal &&
-            versionCmp(rootState.target!.ffiModel.pi.version, '1.3.3') < 0)) {
+    if (isWeb) {
       return;
     }
 
@@ -762,7 +755,7 @@ class FileController {
       List<FileDirectory> emptyDirs = const [];
       try {
         emptyDirs = await fileFetcher.readEmptyDirs(entry.path, false,
-            _copyHidden(rootState, destination.options.showHidden));
+            _copyHidden(destination.options.showHidden));
       } on FormatException {
         rethrow;
       } catch (err) {

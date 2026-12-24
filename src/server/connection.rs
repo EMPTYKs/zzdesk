@@ -1011,10 +1011,6 @@ impl Connection<'_> {
                                     );
                                 }
                                 _ => {
-                                    let clip = crate::clipboard_file::clear_file_size_flags_for_old_peer(
-                                        clip,
-                                        hbb_common::get_version_number(&conn.lr.version),
-                                    );
                                     allow_err!(conn.stream.send(&clip_2_msg(clip)).await);
                                 }
                             }
@@ -2482,7 +2478,6 @@ impl Connection<'_> {
                 && raii::AuthedConnID::non_port_forward_conn_count() == 1
                 && sessions.len() > 1
                 && sessions.iter().any(|e| e.sid == current_sid)
-                && get_version_number(&self.lr.version) >= get_version_number("1.2.4")
             {
                 pi.windows_sessions = Some(WindowsSessions {
                     sessions,
@@ -3246,12 +3241,8 @@ impl Connection<'_> {
                     }
                 }
                 self.try_start_cm(lr.my_id, lr.my_name, false);
-                if hbb_common::get_version_number(&lr.version)
-                    >= hbb_common::get_version_number("1.2.0")
-                {
-                    self.send_login_error(crate::client::LOGIN_MSG_NO_PASSWORD_ACCESS)
-                        .await;
-                }
+                self.send_login_error(crate::client::LOGIN_MSG_NO_PASSWORD_ACCESS)
+                    .await;
                 return true;
             } else if self.is_recent_session(false) {
                 if !self.send_logon_response_and_keep_alive().await {
@@ -3966,8 +3957,6 @@ impl Connection<'_> {
                             }
                             Some(file_action::Union::Receive(r)) => {
                                 // client to server
-                                // note: 1.1.10 introduced identical file detection, which breaks original logic of send/recv files
-                                // whenever got send/recv request, check peer version to ensure old version of rustdesk
                                 let od = can_enable_overwrite_detection(get_version_number(
                                     &self.lr.version,
                                 ));
@@ -4867,9 +4856,7 @@ impl Connection<'_> {
             }
 
             // Send display changed message.
-            // 1. For compatibility with old versions ( < 1.2.4 ).
-            // 2. Sciter version.
-            // 3. Update `SupportedResolutions`.
+            // Sciter and supported resolution updates still need this message.
             if let Some(msg_out) =
                 video_service::make_display_changed_msg(self.display_idx, None, self.video_source())
             {
@@ -4915,19 +4902,12 @@ impl Connection<'_> {
         }
 
         let new_service_name = video_service::get_service_name(self.video_source(), display_idx);
-        let old_service_name =
-            video_service::get_service_name(self.video_source(), self.display_idx);
         let mut lock = server.write().unwrap();
         if !lock.contains(&new_service_name) {
             lock.add_service(Box::new(video_service::new(
                 self.video_source(),
                 display_idx,
             )));
-        }
-        // For versions greater than 1.2.4, a `CaptureDisplays` message will be sent immediately.
-        // Unnecessary capturers will be removed then.
-        if !crate::common::is_support_multi_ui_session(&self.lr.version) {
-            lock.subscribe(&old_service_name, self.inner.clone(), false);
         }
         lock.subscribe(&new_service_name, self.inner.clone(), true);
         self.display_idx = display_idx;
@@ -5324,24 +5304,6 @@ impl Connection<'_> {
                         self.inner.clone(),
                         self.peer_keyboard_enabled() || self.show_remote_cursor,
                     );
-                }
-            }
-        }
-        // For compatibility with old versions ( < 1.2.4 ).
-        if hbb_common::get_version_number(&self.lr.version)
-            < hbb_common::get_version_number("1.2.4")
-        {
-            if let Ok(q) = o.privacy_mode.enum_value() {
-                if self.keyboard {
-                    match q {
-                        BoolOption::Yes => {
-                            self.turn_on_privacy("".to_owned()).await;
-                        }
-                        BoolOption::No => {
-                            self.turn_off_privacy("".to_owned()).await;
-                        }
-                        _ => {}
-                    }
                 }
             }
         }

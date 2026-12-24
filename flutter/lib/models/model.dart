@@ -1820,7 +1820,6 @@ class FfiModel with ChangeNotifier {
       if (isOn) {
         var privacyModeImpl = await bind.sessionGetOption(
             sessionId: sessionId, arg: 'privacy-mode-impl-key');
-        // For compatibility, version < 1.2.4, the default value is 'privacy_mode_impl_mag'.
         final initDefaultPrivacyMode = 'privacy_mode_impl_mag';
         PrivacyModeState.find(peerId).value =
             privacyModeImpl ?? initDefaultPrivacyMode;
@@ -1833,7 +1832,6 @@ class FfiModel with ChangeNotifier {
   }
 
   void setViewOnly(String id, bool value) {
-    if (versionCmp(_pi.version, '1.2.0') < 0) return;
     // tmp fix for https://github.com/zzdesk/zzdesk/pull/3706#issuecomment-1481242389
     // because below rx not used in mobile version, so not initialized, below code will cause crash
     // current our flutter code quality is fucking shit now. !!!!!!!!!!!!!!!!

@@ -10,7 +10,7 @@ use hbb_common::dlopen::{
     Error as LibError,
 };
 use hbb_common::{
-    anyhow::anyhow, bail, config::LocalConfig, get_version_number, log,
+    anyhow::anyhow, bail, config::LocalConfig, log,
     rendezvous_proto::ConnType, ResultType,
 };
 use base::{config::keys, message_proto::*};
@@ -902,10 +902,6 @@ impl InvokeUiSession for FlutterHandler {
         let mut features: HashMap<&str, bool> = Default::default();
         for ref f in pi.features.iter() {
             features.insert("privacy_mode", f.privacy_mode);
-        }
-        // compatible with 1.1.9
-        if get_version_number(&pi.version) < get_version_number("1.2.0") {
-            features.insert("privacy_mode", false);
         }
         let features = serde_json::ser::to_string(&features).unwrap_or("".to_owned());
         let resolutions = serialize_resolutions(&pi.resolutions.resolutions);

@@ -1168,8 +1168,7 @@ class _FileManagerViewState extends State<FileManagerView> {
 
           onSecondaryTap() {
             final items = [
-              if (!entry.isDrive &&
-                  versionCmp(_ffi.ffiModel.pi.version, "1.3.0") >= 0)
+              if (!entry.isDrive)
                 mod_menu.PopupMenuItem(
                   child: Text(translate("Rename")),
                   height: CustomPopupMenuTheme.height,

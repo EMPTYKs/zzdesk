@@ -821,10 +821,7 @@ class _FileManagerViewState extends State<FileManagerView> {
                                   value: "properties",
                                   enabled: false,
                                 ),
-                                if (!entries[index].isDrive &&
-                                    versionCmp(gFFI.ffiModel.pi.version,
-                                            "1.3.0") >=
-                                        0)
+                                if (!entries[index].isDrive)
                                   PopupMenuItem(
                                     child: Text(translate("Rename")),
                                     value: "rename",

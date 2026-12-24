@@ -22,7 +22,7 @@ use hbb_common::{
     bail,
     compress::{compress, decompress},
     config::Config,
-    get_version_number, ResultType, Stream,
+    ResultType, Stream,
 };
 
 static NEXT_JOB_ID: AtomicI32 = AtomicI32::new(1);
@@ -312,8 +312,8 @@ pub fn is_file_exists(file_path: &str) -> bool {
 }
 
 #[inline]
-pub fn can_enable_overwrite_detection(version: i64) -> bool {
-    version >= get_version_number("1.1.10")
+pub fn can_enable_overwrite_detection(_version: i64) -> bool {
+    true
 }
 
 #[repr(i32)]

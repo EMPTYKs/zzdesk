@@ -90,8 +90,7 @@ bool allowDisplaySwitchInPrivacyMode(PeerInfo pi, String privacyModeImpl) {
   return pi.platform == kPeerPlatformMacOS ||
       pi.platform == kPeerPlatformLinux ||
       (pi.platform == kPeerPlatformWindows &&
-          _isWindowsMode1PrivacyImpl(privacyModeImpl) &&
-          versionCmp(pi.version, '1.4.8') >= 0);
+          _isWindowsMode1PrivacyImpl(privacyModeImpl));
 }
 
 /// Action IDs that `toolbarControls` is the sole registrar for. Wiped on
@@ -710,7 +709,6 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
       isDesktop &&
       ffiModel.keyboard &&
       pi.platform != kPeerPlatformAndroid &&
-      versionCmp(pi.version, '1.2.0') >= 0 &&
       bind.mainGetBuildinOption(key: kOptionHideToolbarSwitchSides) != 'Y' &&
       bind.peerGetSessionsCount(id: id, connType: ffi.connType.index) == 1) {
     v.add(TTextMenu(
@@ -987,7 +985,6 @@ Future<List<TToggleMenu>> toolbarCursor(
   if (pi.platform != kPeerPlatformAndroid &&
       !ffi.canvasModel.cursorEmbedded &&
       !pi.isWayland &&
-      versionCmp(pi.version, "1.2.4") >= 0 &&
       pi.displays.length > 1 &&
       pi.currentDisplay != kAllDisplayValue &&
       !bind.sessionIsMultiUiSession(sessionId: sessionId)) {
@@ -1028,7 +1025,6 @@ Future<List<TToggleMenu>> toolbarCursor(
   if (pi.platform != kPeerPlatformAndroid &&
       !ffi.canvasModel.cursorEmbedded &&
       !pi.isWayland &&
-      versionCmp(pi.version, "1.2.4") >= 0 &&
       pi.displays.length > 1 &&
       pi.currentDisplay != kAllDisplayValue &&
       !bind.sessionIsMultiUiSession(sessionId: sessionId)) {
@@ -1104,18 +1100,11 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
         child: Text(translate('Mute'))));
   }
   // file copy and paste
-  // If the version is less than 1.2.4, file copy and paste is supported on Windows only.
-  final isSupportIfPeer_1_2_3 = versionCmp(pi.version, '1.2.4') < 0 &&
-      isWindows &&
-      pi.platform == kPeerPlatformWindows;
-  // If the version is 1.2.4 or later, file copy and paste is supported when kPlatformAdditionsHasFileClipboard is set.
-  final isSupportIfPeer_1_2_4 = versionCmp(pi.version, '1.2.4') >= 0 &&
-      bind.mainHasFileClipboard() &&
-      pi.platformAdditions.containsKey(kPlatformAdditionsHasFileClipboard);
   if (isDefaultConn &&
       ffiModel.keyboard &&
       perms['file'] != false &&
-      (isSupportIfPeer_1_2_3 || isSupportIfPeer_1_2_4)) {
+      bind.mainHasFileClipboard() &&
+      pi.platformAdditions.containsKey(kPlatformAdditionsHasFileClipboard)) {
     final enabled = !ffiModel.viewOnly;
     final value = bind.sessionGetToggleOptionSync(
         sessionId: sessionId, arg: kOptionEnableFileCopyPaste);
@@ -1203,8 +1192,7 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
 
   // 444
   final codec_format = ffi.qualityMonitorModel.data.codecFormat;
-  if (versionCmp(pi.version, "1.2.4") >= 0 &&
-      (codec_format == "AV1" || codec_format == "VP9")) {
+  if (codec_format == "AV1" || codec_format == "VP9") {
     final option = 'i444';
     final value =
         bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option);
@@ -1228,7 +1216,7 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
   }
 
   // view mode (mobile only, desktop is in keyboard menu)
-  if (showMobileKeyboardSettings && versionCmp(pi.version, '1.2.0') >= 0) {
+  if (showMobileKeyboardSettings) {
     v.add(TToggleMenu(
         value: ffiModel.viewOnly,
         onChanged: (value) async {
@@ -1374,7 +1362,6 @@ List<TToggleMenu> toolbarKeyboardToggles(FFI ffi) {
   }
 
   // Relative mouse mode (gaming mode).
-  // Only show when server supports MOUSE_TYPE_MOVE_RELATIVE (version >= 1.4.5)
   // Note: This feature is only available in Flutter client. Sciter client does not support this.
   // Web client is not supported yet due to Pointer Lock API integration complexity with Flutter's input system.
   // Wayland is not supported due to cursor warping limitations.

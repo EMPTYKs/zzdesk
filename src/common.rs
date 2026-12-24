@@ -62,8 +62,6 @@ pub const TIMER_OUT: Duration = Duration::from_secs(1);
 pub(crate) const API_LOG_INTERVAL: Duration = Duration::from_secs(600);
 pub const DEFAULT_KEEP_ALIVE: i32 = 60_000;
 
-const MIN_VER_MULTI_UI_SESSION: &str = "1.2.4";
-
 pub mod input {
     pub const MOUSE_TYPE_MOVE: i32 = 0;
     pub const MOUSE_TYPE_DOWN: i32 = 1;
@@ -149,20 +147,18 @@ pub fn set_server_running(b: bool) {
 }
 
 #[inline]
-pub fn is_support_multi_ui_session(ver: &str) -> bool {
-    is_support_multi_ui_session_num(hbb_common::get_version_number(ver))
+pub fn is_support_multi_ui_session(_ver: &str) -> bool {
+    true
 }
 
 #[inline]
-pub fn is_support_multi_ui_session_num(ver: i64) -> bool {
-    ver >= hbb_common::get_version_number(MIN_VER_MULTI_UI_SESSION)
+pub fn is_support_multi_ui_session_num(_ver: i64) -> bool {
+    true
 }
 
-/// Peers from the 1.5.0 release name a cursor by `cursor_content_id`; older ones by the
-/// platform handle, which apps mint anew for the same shape.
 #[inline]
-pub fn is_peer_naming_cursors_by_content(ver: i64) -> bool {
-    ver >= hbb_common::get_version_number("1.5.0")
+pub fn is_peer_naming_cursors_by_content(_ver: i64) -> bool {
+    true
 }
 
 /// One id per cursor look, however many handles a platform gives it. Held to 53 bits: the web
@@ -178,56 +174,52 @@ pub fn cursor_content_id(width: i32, height: i32, hotx: i32, hoty: i32, colors: 
 
 #[inline]
 #[cfg(feature = "unix-file-copy-paste")]
-pub fn is_support_file_copy_paste(ver: &str) -> bool {
-    is_support_file_copy_paste_num(hbb_common::get_version_number(ver))
+pub fn is_support_file_copy_paste(_ver: &str) -> bool {
+    true
 }
 
 #[inline]
 #[cfg(feature = "unix-file-copy-paste")]
-pub fn is_support_file_copy_paste_num(ver: i64) -> bool {
-    ver >= hbb_common::get_version_number("1.3.8")
+pub fn is_support_file_copy_paste_num(_ver: i64) -> bool {
+    true
 }
 
-pub fn is_support_remote_print(ver: &str) -> bool {
-    hbb_common::get_version_number(ver) >= hbb_common::get_version_number("1.3.9")
+pub fn is_support_remote_print(_ver: &str) -> bool {
+    true
 }
 
-pub fn is_support_file_paste_if_macos(ver: &str) -> bool {
-    hbb_common::get_version_number(ver) >= hbb_common::get_version_number("1.3.9")
-}
-
-#[inline]
-pub fn is_support_screenshot(ver: &str) -> bool {
-    is_support_multi_ui_session_num(hbb_common::get_version_number(ver))
+pub fn is_support_file_paste_if_macos(_ver: &str) -> bool {
+    true
 }
 
 #[inline]
-pub fn is_support_screenshot_num(ver: i64) -> bool {
-    ver >= hbb_common::get_version_number("1.4.0")
+pub fn is_support_screenshot(_ver: &str) -> bool {
+    true
 }
 
 #[inline]
-pub fn is_support_file_transfer_resume(ver: &str) -> bool {
-    is_support_file_transfer_resume_num(hbb_common::get_version_number(ver))
+pub fn is_support_screenshot_num(_ver: i64) -> bool {
+    true
 }
 
 #[inline]
-pub fn is_support_file_transfer_resume_num(ver: i64) -> bool {
-    ver >= hbb_common::get_version_number("1.4.2")
-}
-
-/// Minimum server version required for relative mouse mode support.
-/// This constant must mirror Flutter's `kMinVersionForRelativeMouseMode` in `consts.dart`.
-const MIN_VERSION_RELATIVE_MOUSE_MODE: &str = "1.4.5";
-
-#[inline]
-pub fn is_support_relative_mouse_mode(ver: &str) -> bool {
-    is_support_relative_mouse_mode_num(hbb_common::get_version_number(ver))
+pub fn is_support_file_transfer_resume(_ver: &str) -> bool {
+    true
 }
 
 #[inline]
-pub fn is_support_relative_mouse_mode_num(ver: i64) -> bool {
-    ver >= hbb_common::get_version_number(MIN_VERSION_RELATIVE_MOUSE_MODE)
+pub fn is_support_file_transfer_resume_num(_ver: i64) -> bool {
+    true
+}
+
+#[inline]
+pub fn is_support_relative_mouse_mode(_ver: &str) -> bool {
+    true
+}
+
+#[inline]
+pub fn is_support_relative_mouse_mode_num(_ver: i64) -> bool {
+    true
 }
 
 // is server process, with "--server" args
@@ -2088,21 +2080,10 @@ pub fn make_privacy_mode_msg(
 
 pub fn is_keyboard_mode_supported(
     keyboard_mode: &KeyboardMode,
-    version_number: i64,
+    _version_number: i64,
     peer_platform: &str,
 ) -> bool {
-    match keyboard_mode {
-        KeyboardMode::Legacy => true,
-        KeyboardMode::Map => {
-            if peer_platform.to_lowercase() == crate::PLATFORM_ANDROID.to_lowercase() {
-                false
-            } else {
-                version_number >= hbb_common::get_version_number("1.2.0")
-            }
-        }
-        KeyboardMode::Translate => version_number >= hbb_common::get_version_number("1.2.0"),
-        KeyboardMode::Auto => version_number >= hbb_common::get_version_number("1.2.0"),
-    }
+    *keyboard_mode != KeyboardMode::Map || !peer_platform.eq_ignore_ascii_case(PLATFORM_ANDROID)
 }
 
 pub fn get_supported_keyboard_modes(version: i64, peer_platform: &str) -> Vec<KeyboardMode> {
@@ -3128,6 +3109,13 @@ mod tests {
         self,
         time::{interval, interval_at, sleep, Duration, Instant, Interval},
     };
+
+    #[test]
+    fn zzdesk_session_supports_modern_windows_keyboard_modes() {
+        let modes = get_supported_keyboard_modes(get_version_number("1.0.1"), "Windows");
+        assert!(modes.contains(&KeyboardMode::Map));
+        assert!(modes.contains(&KeyboardMode::Translate));
+    }
 
     #[test]
     fn relay_uuid_rejects_control_bytes_but_not_other_id_formats() {

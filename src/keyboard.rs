@@ -637,12 +637,7 @@ fn can_exit_relative_mouse_mode_from_grab_loop() -> bool {
         return false;
     }
     let lc = session.lc.read().unwrap();
-    if lc.view_only.v {
-        return false;
-    }
-
-    // Peer must support relative mouse mode.
-    crate::common::is_support_relative_mouse_mode_num(lc.version)
+    !lc.view_only.v
 }
 
 #[cfg(feature = "flutter")]

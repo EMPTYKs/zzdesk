@@ -327,13 +327,6 @@ const int kMaxTrackpadSpeed = 1000;
 /// may cause performance issues during rapid window operations.
 const int kDefaultPointerLockCenterThrottleMs = 100;
 
-/// Minimum server version required for relative mouse mode (MOUSE_TYPE_MOVE_RELATIVE).
-/// Servers older than this version will ignore relative mouse events.
-///
-/// IMPORTANT: This value must be kept in sync with the Rust constant
-/// `MIN_VERSION_RELATIVE_MOUSE_MODE` in `src/common.rs`.
-const String kMinVersionForRelativeMouseMode = '1.4.5';
-
 /// Maximum delta value for relative mouse movement.
 /// Large values could cause issues with i32 overflow on server side,
 /// and no reasonable mouse movement should exceed this bound.

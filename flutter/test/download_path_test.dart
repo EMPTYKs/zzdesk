@@ -135,12 +135,12 @@ void main() {
     expect(fetcher.includeHidden, isTrue);
   });
 
-  test('older peers get hidden entries only when the pane shows them',
+  test('ZZDesk 1.0.1 includes hidden files even when the pane hides them',
       () async {
-    session.ffiModel.pi.version = '1.5.5';
+    session.ffiModel.pi.version = '1.0.1';
     await download('proj', directory: true);
-    expect(binding.includeHidden, isFalse);
-    expect(fetcher.includeHidden, isFalse);
+    expect(binding.includeHidden, isTrue);
+    expect(fetcher.includeHidden, isTrue);
 
     destination.options.showHidden = true;
     await download('other', directory: true);

@@ -2741,7 +2741,7 @@ class _KeyboardMenu extends StatelessWidget {
 
   viewMode() {
     final ffiModel = ffi.ffiModel;
-    final enabled = versionCmp(pi.version, '1.2.0') >= 0 && ffiModel.keyboard;
+    final enabled = ffiModel.keyboard;
     return CkbMenuButton(
         value: ffiModel.viewOnly,
         onChanged: enabled
@@ -2791,8 +2791,6 @@ class _KeyboardMenu extends StatelessWidget {
 
   mobileActions() {
     if (pi.platform != kPeerPlatformAndroid) return [];
-    final enabled = versionCmp(pi.version, '1.2.7') >= 0;
-    if (!enabled) return [];
     return [
       Divider(),
       MenuButton(

@@ -1746,7 +1746,7 @@ class ZzdeskImpl {
   }
 
   bool isSupportMultiUiSession({required String version, dynamic hint}) {
-    return versionToNumber(v: version) > versionToNumber(v: '1.2.4');
+    return true;
   }
 
   String mainDefaultPrivacyModeImpl({dynamic hint}) {

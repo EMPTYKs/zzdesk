@@ -17,7 +17,7 @@ use bytes::Bytes;
 use hbb_common::{
     allow_err,
     config::{Config, LocalConfig, PeerConfig},
-    get_version_number, log,
+    log,
     rendezvous_proto::ConnType,
     tokio::{
         self,
@@ -285,13 +285,9 @@ impl<T: InvokeUiSession> Session<T> {
 
         let supported_modes = get_supported_keyboard_modes(peer_version, &platform);
         if let Some(mode) = supported_modes.first() {
-            return mode.to_string();
+            mode.to_string()
         } else {
-            if self.get_peer_version() >= get_version_number("1.2.0") {
-                return KeyboardMode::Map.to_string();
-            } else {
-                return KeyboardMode::Legacy.to_string();
-            }
+            KeyboardMode::Legacy.to_string()
         }
     }
 
@@ -300,11 +296,9 @@ impl<T: InvokeUiSession> Session<T> {
         let mode = self.lc.read().unwrap().keyboard_mode.clone();
         let keyboard_mode = KeyboardMode::from_str(&mode);
 
-        // Note: peer_version is 0 before peer info is received.
         let peer_version = self.get_peer_version();
         let platform = self.peer_platform();
 
-        // Saved keyboard mode still exists in this version.
         if let Ok(mode) = keyboard_mode {
             if is_keyboard_mode_supported(&mode, peer_version, &platform) {
                 return mode.to_string();
@@ -441,13 +435,9 @@ impl<T: InvokeUiSession> Session<T> {
 
     #[cfg(feature = "flutter")]
     pub fn refresh_video(&self, display: i32) {
-        if crate::common::is_support_multi_ui_session_num(self.lc.read().unwrap().version) {
-            self.send(Data::Message(LoginConfigHandler::refresh_display(
-                display as _,
-            )));
-        } else {
-            self.send(Data::Message(LoginConfigHandler::refresh()));
-        }
+        self.send(Data::Message(LoginConfigHandler::refresh_display(
+            display as _,
+        )));
     }
 
     pub fn toggle_virtual_display(&self, index: i32, on: bool) {
@@ -1600,15 +1590,11 @@ impl<T: InvokeUiSession> Session<T> {
             height,
             ..Default::default()
         };
-        if crate::common::is_support_multi_ui_session_num(self.lc.read().unwrap().version) {
-            misc.set_change_display_resolution(DisplayResolution {
-                display,
-                resolution: Some(resolution).into(),
-                ..Default::default()
-            });
-        } else {
-            misc.set_change_resolution(resolution);
-        }
+        misc.set_change_display_resolution(DisplayResolution {
+            display,
+            resolution: Some(resolution).into(),
+            ..Default::default()
+        });
         let mut msg = Message::new();
         msg.set_misc(misc);
         self.send(Data::Message(msg));
@@ -1818,9 +1804,6 @@ impl<T: InvokeUiSession> Interface for Session<T> {
         self.lc.write().unwrap().peer_info = Some(pi.clone());
         if pi.current_display as usize >= pi.displays.len() {
             pi.current_display = 0;
-        }
-        if get_version_number(&pi.version) < get_version_number("1.1.10") {
-            self.set_permission("restart", false);
         }
         if self.is_file_transfer() {
             if pi.username.is_empty() && pi.windows_sessions.sessions.is_empty() {

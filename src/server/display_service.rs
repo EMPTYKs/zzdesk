@@ -4,8 +4,6 @@ use crate::common::SimpleCallOnReturn;
 use crate::platform::linux::is_x11;
 #[cfg(windows)]
 use crate::virtual_display_manager;
-#[cfg(windows)]
-use hbb_common::get_version_number;
 use hbb_common::protobuf::MessageField;
 use scrap::Display;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -557,10 +555,6 @@ pub(super) fn check_display_changed(
     }
 
     let lock = SYNC_DISPLAYS.lock().unwrap();
-    // If plugging out a monitor && lock.displays.get(idx) is None.
-    //  1. The client version < 1.2.4. The client side has to reconnect.
-    //  2. The client version > 1.2.4, The client side can handle the case because sync peer info message will be sent.
-    // But it is acceptable to for the user to reconnect manually, because the monitor is unplugged.
     let d = lock.displays.get(idx)?;
     if ndisplay != lock.displays.len() {
         return Some(d.clone());
@@ -622,8 +616,7 @@ pub fn capture_cursor_embedded() -> bool {
 #[inline]
 #[cfg(windows)]
 pub fn is_privacy_mode_mag_supported() -> bool {
-    return *IS_CAPTURER_MAGNIFIER_SUPPORTED
-        && get_version_number(&crate::VERSION) > get_version_number("1.1.9");
+    *IS_CAPTURER_MAGNIFIER_SUPPORTED
 }
 
 pub fn new() -> GenericService {

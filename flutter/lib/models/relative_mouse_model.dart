@@ -20,7 +20,6 @@ class RelativeMouseModel {
 
   final bool Function() keyboardPerm;
   final bool Function() isViewCamera;
-  final String Function() peerVersion;
   final String? Function() peerPlatform;
 
   final Map<String, dynamic> Function(Map<String, dynamic> msg) modify;
@@ -33,7 +32,6 @@ class RelativeMouseModel {
     required this.enabled,
     required this.keyboardPerm,
     required this.isViewCamera,
-    required this.peerVersion,
     required this.peerPlatform,
     required this.modify,
     required this.getPointerInsideImage,
@@ -199,9 +197,7 @@ class RelativeMouseModel {
     if (platform == kPeerPlatformLinux) {
       return false;
     }
-    final v = peerVersion();
-    if (v.isEmpty) return false;
-    return versionCmp(v, kMinVersionForRelativeMouseMode) >= 0;
+    return true;
   }
 
   Size? get imageWidgetSize => _imageWidgetSize;
@@ -397,7 +393,6 @@ class RelativeMouseModel {
       }
 
       if (!isSupported) {
-        // Check server version support before enabling.
         showToast(translate('rel-mouse-not-supported-peer-tip'));
         return false;
       }
