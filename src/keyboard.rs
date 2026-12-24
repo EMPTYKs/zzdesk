@@ -1265,12 +1265,10 @@ pub fn legacy_keyboard_mode(event: &Event, mut key_event: KeyEvent) -> Vec<KeyEv
             .and_then(|unicode| unicode.name.clone());
         let mut chr = match &name {
             Some(ref s) => {
-                if s.len() <= 2 {
-                    // exclude chinese characters
-                    s.chars().next().unwrap_or('\0')
-                } else {
-                    '\0'
-                }
+                // Take the first character, including multi-byte Unicode so that
+                // CJK/IME input reaches the peer; the peer simulates it via
+                // key_sequence / clipboard, so a multi-byte char is not a loss.
+                s.chars().next().unwrap_or('\0')
             }
             _ => '\0',
         };
