@@ -728,7 +728,8 @@ Future<void> windowOnTop(int? id) async {
   }
   if (id == null &&
       desktopType == DesktopType.cm &&
-      gFFI.serverModel.hideCm) {
+      gFFI.serverModel.hideCm &&
+      !gFFI.serverModel.hasPendingApproval) {
     return;
   }
   print("Bring window '$id' on top");

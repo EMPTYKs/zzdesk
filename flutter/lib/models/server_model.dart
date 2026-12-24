@@ -84,6 +84,10 @@ class ServerModel with ChangeNotifier {
 
   String get approveMode => _approveMode;
 
+  bool get hasPendingApproval =>
+      approveMode != 'password' &&
+      _clients.any((c) => !c.authorized && !c.disconnected);
+
   setVerificationMethod(String method) async {
     await bind.mainSetOption(key: kOptionVerificationMethod, value: method);
     /*
@@ -172,7 +176,11 @@ class ServerModel with ChangeNotifier {
             }
           } else {
             _zeroClientLengthCounter = 0;
-            if (!hideCm) showCmWindow();
+            if (!hideCm || hasPendingApproval) {
+              showCmWindow();
+            } else if (hideCm) {
+              hideCmWindow();
+            }
           }
         }
       }
@@ -522,8 +530,10 @@ class ServerModel with ChangeNotifier {
     if (desktopType == DesktopType.cm) {
       if (_clients.isEmpty) {
         hideCmWindow();
-      } else if (!hideCm) {
+      } else if (!hideCm || hasPendingApproval) {
         showCmWindow();
+      } else if (hideCm) {
+        hideCmWindow();
       }
     }
     if (_clients.length != oldClientLenght) {
@@ -566,7 +576,8 @@ class ServerModel with ChangeNotifier {
         _clients.removeAt(index_disconnected);
         tabController.remove(index_disconnected);
       }
-      if (desktopType == DesktopType.cm && !hideCm) {
+      if (desktopType == DesktopType.cm &&
+          (!hideCm || hasPendingApproval)) {
         showCmWindow();
       }
       scrollToBottom();
@@ -586,12 +597,16 @@ class ServerModel with ChangeNotifier {
         onTap: () {},
         page: desktop.buildConnectionCard(client)));
     Future.delayed(Duration.zero, () async {
-      if (!hideCm) windowOnTop(null);
+      if (!hideCm || hasPendingApproval) windowOnTop(null);
     });
     // Only do the hidden task when on Desktop.
     if (client.authorized && isDesktop) {
       cmHiddenTimer = Timer(const Duration(seconds: 3), () {
-        if (!hideCm) windowManager.minimize();
+        if (!hideCm) {
+          windowManager.minimize();
+        } else if (!hasPendingApproval) {
+          hideCmWindow();
+        }
         cmHiddenTimer = null;
       });
     }
@@ -697,6 +712,13 @@ class ServerModel with ChangeNotifier {
       parent.target?.invokeMethod("cancel_notification", client.id);
       client.authorized = true;
       notifyListeners();
+      if (isDesktop && hideCm) {
+        cmHiddenTimer?.cancel();
+        cmHiddenTimer = Timer(const Duration(seconds: 3), () {
+          if (!hasPendingApproval) hideCmWindow();
+          cmHiddenTimer = null;
+        });
+      }
     } else {
       bind.cmLoginRes(connId: client.id, res: res);
       parent.target?.invokeMethod("cancel_notification", client.id);
@@ -704,6 +726,9 @@ class ServerModel with ChangeNotifier {
       tabController.remove(index);
       _clients.remove(client);
       if (isAndroid) androidUpdatekeepScreenOn();
+      if (isDesktop && hideCm && !hasPendingApproval) {
+        hideCmWindow();
+      }
     }
   }
 
@@ -724,8 +749,10 @@ class ServerModel with ChangeNotifier {
         parent.target?.dialogManager.dismissByTag(getLoginDialogTag(id));
         parent.target?.invokeMethod("cancel_notification", id);
       }
-      if (desktopType == DesktopType.cm && _clients.isEmpty) {
-        hideCmWindow();
+      if (desktopType == DesktopType.cm) {
+        if (_clients.isEmpty || (hideCm && !hasPendingApproval)) {
+          hideCmWindow();
+        }
       }
       if (isAndroid) androidUpdatekeepScreenOn();
       notifyListeners();

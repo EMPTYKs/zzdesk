@@ -297,7 +297,7 @@ void runConnectionManagerScreen() async {
 bool _isCmReadyToShow = false;
 
 showCmWindow({bool isStartup = false}) async {
-  if (gFFI.serverModel.hideCm) {
+  if (gFFI.serverModel.hideCm && !gFFI.serverModel.hasPendingApproval) {
     return;
   }
   if (isStartup) {
@@ -317,13 +317,16 @@ showCmWindow({bool isStartup = false}) async {
         kConnectionManagerWindowSizeClosedChat, Alignment.topRight);
     _isCmReadyToShow = true;
   } else if (_isCmReadyToShow) {
-    if (await windowManager.getOpacity() != 1) {
+    if (await windowManager.getOpacity() != 1 ||
+        !await windowManager.isVisible() ||
+        await windowManager.isMinimized()) {
+      if (await windowManager.isMinimized()) {
+        await windowManager.restore();
+      }
       await windowManager.setOpacity(1);
-      await windowManager.focus();
-      await windowManager.minimize(); //needed
       await windowManager.setSizeAlignment(
           kConnectionManagerWindowSizeClosedChat, Alignment.topRight);
-      windowOnTop(null);
+      await windowOnTop(null);
     }
   }
 }
@@ -339,6 +342,9 @@ hideCmWindow({bool isStartup = false}) async {
     await windowManager.hide();
     _isCmReadyToShow = true;
   } else if (_isCmReadyToShow) {
+    if (gFFI.serverModel.hideCm && gFFI.serverModel.hasPendingApproval) {
+      return;
+    }
     if (await windowManager.getOpacity() != 0 ||
         await windowManager.isVisible()) {
       await windowManager.setOpacity(0);
