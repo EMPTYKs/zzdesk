@@ -1,0 +1,11 @@
+Applicazione open source per desktop remoto, l'alternativa open source a TeamViewer.
+Codice sorgente: https://github.com/zzdesk/zzdesk
+Documentazione: https://zzdesk.com/docs/it/client/android/
+
+Per consentire a un dispositivo remoto di controllare il tuo Android tramite mouse o tocco, devi permettere a ZZDesk di utilizzare il servizio "Accessibilità". ZZDesk utilizza l'API AccessibilityService per implementare il controllo remoto su Android.
+
+Oltre al controllo remoto, puoi anche trasferire facilmente file tra dispositivi Android e PC con ZZDesk.
+
+Hai il controllo totale dei tuoi dati, senza preoccupazioni per la sicurezza. Puoi usare il nostro server rendezvous/relay, optare per l'hosting autonomo, o scrivere il tuo server rendezvous/relay. Il server auto-ospitato è gratuito e open source: https://github.com/zzdesk/zzdesk-server
+
+Scarica e installa la versione per desktop da: https://zzdesk.com — potrai quindi accedere e controllare il tuo computer dal cellulare, o controllare il tuo cellulare dal computer.

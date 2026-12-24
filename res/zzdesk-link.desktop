@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=ZZDesk
+NoDisplay=true
+MimeType=x-scheme-handler/zzdesk;
+TryExec=zzdesk
+Exec=zzdesk %u
+Icon=zzdesk
+Terminal=false
+Type=Application
+StartupNotify=false
+StartupWMClass=zzdesk
