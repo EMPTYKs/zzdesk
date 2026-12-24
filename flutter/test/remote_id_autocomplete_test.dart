@@ -9,7 +9,7 @@ import 'package:zzdesk/models/platform_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 
-class _OutgoingClient extends Fake implements RustdeskImpl {
+class _OutgoingClient extends Fake implements ZzdeskImpl {
   @override
   bool isOutgoingOnly({dynamic hint}) => true;
   @override

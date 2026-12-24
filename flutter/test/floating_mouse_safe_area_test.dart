@@ -10,7 +10,7 @@ class _Input extends Fake implements InputModel {}
 
 class _FFI extends Fake implements FFI {}
 
-class _Binding extends Fake implements RustdeskImpl {
+class _Binding extends Fake implements ZzdeskImpl {
   final options = <String, String>{};
 
   @override

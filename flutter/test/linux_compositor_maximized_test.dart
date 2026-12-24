@@ -8,7 +8,7 @@ import 'package:zzdesk/models/state_model.dart';
 import 'package:flutter_test/flutter_test.dart' hide isLinux;
 import 'package:get/get.dart';
 
-class _Binding extends Fake implements RustdeskImpl {
+class _Binding extends Fake implements ZzdeskImpl {
   @override
   bool isIncomingOnly({dynamic hint}) => false;
   @override

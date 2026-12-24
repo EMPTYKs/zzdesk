@@ -18,7 +18,7 @@ import 'package:zzdesk/models/platform_model.dart';
 import 'package:zzdesk/models/shortcut_model.dart';
 import 'package:uuid/uuid.dart';
 
-class _ChatBinding extends Fake implements RustdeskImpl {
+class _ChatBinding extends Fake implements ZzdeskImpl {
   final sent = <(SessionID, String)>[];
   final cmSent = <(int, String)>[];
 

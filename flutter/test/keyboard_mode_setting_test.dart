@@ -3,7 +3,7 @@ import 'package:zzdesk/generated_bridge.dart';
 import 'package:zzdesk/models/platform_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-class _Binding extends Fake implements RustdeskImpl {
+class _Binding extends Fake implements ZzdeskImpl {
   final String sources;
   _Binding(this.sources);
 

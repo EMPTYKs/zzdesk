@@ -7,7 +7,7 @@ import 'package:zzdesk/generated_bridge.dart';
 import 'package:zzdesk/models/platform_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-class _Binding extends Fake implements RustdeskImpl {
+class _Binding extends Fake implements ZzdeskImpl {
   @override
   String translate(
           {required String name, required String locale, dynamic hint}) =>

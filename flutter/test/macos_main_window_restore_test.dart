@@ -11,7 +11,7 @@ import 'package:flutter_test/flutter_test.dart' hide isMacOS;
 const _mainFrame =
     '{"width":800.0,"height":600.0,"offsetWidth":100.0,"offsetHeight":-758.0,"isMaximized":false,"isFullscreen":false}';
 
-class _Binding extends Fake implements RustdeskImpl {
+class _Binding extends Fake implements ZzdeskImpl {
   @override
   String mainGetEnv({required String key, dynamic hint}) => '';
 
