@@ -327,15 +327,30 @@ class _ViewCameraPageState extends State<ViewCameraPage>
                           futureBuilder(
                               future: gFFI.invokeMethod(
                                   "get_value", "KEY_IS_SUPPORT_VOICE_CALL"),
-                              hasData: (isSupportVoiceCall) => IconButton(
-                                    color: Colors.white,
-                                    icon: isAndroid && isSupportVoiceCall
-                                        ? SvgPicture.asset('assets/voice_call.svg',
-                                            colorFilter: ColorFilter.mode(
-                                                Colors.white, BlendMode.srcIn))
-                                        : Icon(Icons.call),
-                                    onPressed: () => showChatOptions(widget.id),
-                                  ))
+                              hasData: (isSupportVoiceCall) => Obx(() {
+                                    final isInCall = [
+                                      VoiceCallStatus.waitingForResponse,
+                                      VoiceCallStatus.connected
+                                    ].contains(
+                                        gFFI.chatModel.voiceCallStatus.value);
+                                    return IconButton(
+                                      color: Colors.white,
+                                      icon: isAndroid && isSupportVoiceCall
+                                          ? SvgPicture.asset(
+                                              isInCall
+                                                  ? 'assets/call_wait.svg'
+                                                  : 'assets/voice_call.svg',
+                                              colorFilter: ColorFilter.mode(
+                                                  Colors.white,
+                                                  BlendMode.srcIn))
+                                          : Icon(Icons.call),
+                                      onPressed: () => isInCall
+                                          ? bind.sessionCloseVoiceCall(
+                                              sessionId: sessionId)
+                                          : bind.sessionRequestVoiceCall(
+                                              sessionId: sessionId),
+                                    );
+                                  }))
                         ]) +
                   [
                     IconButton(
@@ -486,74 +501,6 @@ class _ViewCameraPageState extends State<ViewCameraPage>
     }();
   }
 
-  showChatOptions(String id) async {
-    onPressVoiceCall() => bind.sessionRequestVoiceCall(sessionId: sessionId);
-    onPressEndVoiceCall() => bind.sessionCloseVoiceCall(sessionId: sessionId);
-
-    makeTextMenu(String label, Widget icon, VoidCallback onPressed,
-            {TextStyle? labelStyle}) =>
-        TTextMenu(
-          child: Text(translate(label), style: labelStyle),
-          trailingIcon: Transform.scale(
-            scale: (isDesktop || isWebDesktop) ? 0.8 : 1,
-            child: IgnorePointer(
-              child: IconButton(
-                onPressed: null,
-                icon: icon,
-              ),
-            ),
-          ),
-          onPressed: onPressed,
-        );
-
-    final isInVoice = [
-      VoiceCallStatus.waitingForResponse,
-      VoiceCallStatus.connected
-    ].contains(gFFI.chatModel.voiceCallStatus.value);
-    if (!isInVoice &&
-        bind.mainGetBuildinOption(key: kOptionHideToolbarVoiceCall) == 'Y') {
-      return;
-    }
-    final menus = [
-      isInVoice
-          ? makeTextMenu(
-              'End voice call',
-              SvgPicture.asset(
-                'assets/call_wait.svg',
-                colorFilter:
-                    ColorFilter.mode(Colors.redAccent, BlendMode.srcIn),
-              ),
-              onPressEndVoiceCall,
-              labelStyle: TextStyle(color: Colors.redAccent))
-          : makeTextMenu(
-              'Voice call',
-              SvgPicture.asset(
-                'assets/call_wait.svg',
-                colorFilter: ColorFilter.mode(MyTheme.accent, BlendMode.srcIn),
-              ),
-              onPressVoiceCall),
-    ];
-
-    final menuItems = menus
-        .asMap()
-        .entries
-        .map((e) => PopupMenuItem<int>(child: e.value.getChild(), value: e.key))
-        .toList();
-    Future.delayed(Duration.zero, () async {
-      final size = MediaQuery.of(context).size;
-      final x = 120.0;
-      final y = size.height;
-      var index = await showMenu(
-        context: context,
-        position: RelativeRect.fromLTRB(x, y, x, y),
-        items: menuItems,
-        elevation: 8,
-      );
-      if (index != null && index < menus.length) {
-        menus[index].onPressed?.call();
-      }
-    });
-  }
 }
 
 class ImagePaint extends StatelessWidget {

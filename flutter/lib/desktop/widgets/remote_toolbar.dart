@@ -2830,86 +2830,33 @@ class _VoiceCallMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    menuChildrenGetter(_IconSubmenuButtonState state) {
-      final audioInput = AudioInput(
-        builder: (devices, currentDevice, setDevice) {
-          return Column(
-            children: devices
-                .map((d) => RdoMenuButton<String>(
-                      child: Container(
-                        child: Text(
-                          d,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        constraints: BoxConstraints(maxWidth: 250),
-                      ),
-                      value: d,
-                      groupValue: currentDevice,
-                      onChanged: (v) {
-                        if (v != null) setDevice(v);
-                      },
-                      ffi: ffi,
-                    ))
-                .toList(),
-          );
-        },
-        isCm: false,
-        isVoiceCall: true,
-      );
-      return [
-        audioInput,
-        Divider(),
-        MenuButton(
-          child: Text(translate('Stop voice call')),
-          onPressed: () => bind.sessionCloseVoiceCall(sessionId: ffi.sessionId),
-          ffi: ffi,
-        ),
-      ];
-    }
-
     return Obx(
       () {
-        switch (ffi.chatModel.voiceCallStatus.value) {
-          case VoiceCallStatus.waitingForResponse:
-            return buildCallWaiting(context);
-          case VoiceCallStatus.connected:
-            return _IconSubmenuButton(
-              tooltip: 'Voice call',
-              svg: 'assets/voice_call.svg',
-              color: _ToolbarTheme.blueColor,
-              hoverColor: _ToolbarTheme.hoverBlueColor,
-              menuChildrenGetter: menuChildrenGetter,
-              ffi: ffi,
-            );
-          default:
-            if (bind.mainGetBuildinOption(key: kOptionHideToolbarVoiceCall) ==
-                'Y') {
-              return Offstage();
-            }
-            return _IconMenuButton(
-              assetName: "assets/voice_call.svg",
-              tooltip: "Voice call",
-              onPressed: () =>
-                  bind.sessionRequestVoiceCall(sessionId: ffi.sessionId),
-              color: _ToolbarTheme.blueColor,
-              hoverColor: _ToolbarTheme.hoverBlueColor,
-            );
+        final isInCall = [
+          VoiceCallStatus.waitingForResponse,
+          VoiceCallStatus.connected
+        ].contains(ffi.chatModel.voiceCallStatus.value);
+        if (!isInCall &&
+            bind.mainGetBuildinOption(key: kOptionHideToolbarVoiceCall) == 'Y') {
+          return Offstage();
         }
+        return _IconMenuButton(
+          assetName:
+              isInCall ? "assets/call_wait.svg" : "assets/voice_call.svg",
+          tooltip: isInCall ? "Voice call" : "Voice call",
+          onPressed: () => isInCall
+              ? bind.sessionCloseVoiceCall(sessionId: ffi.sessionId)
+              : bind.sessionRequestVoiceCall(sessionId: ffi.sessionId),
+          color:
+              isInCall ? _ToolbarTheme.redColor : _ToolbarTheme.blueColor,
+          hoverColor: isInCall
+              ? _ToolbarTheme.hoverRedColor
+              : _ToolbarTheme.hoverBlueColor,
+        );
       },
     );
   }
-
-  Widget buildCallWaiting(BuildContext context) {
-    return _IconMenuButton(
-      assetName: "assets/call_wait.svg",
-      tooltip: "Waiting",
-      onPressed: () => bind.sessionCloseVoiceCall(sessionId: ffi.sessionId),
-      color: _ToolbarTheme.redColor,
-      hoverColor: _ToolbarTheme.hoverRedColor,
-    );
-  }
 }
-
 class _RecordMenu extends StatelessWidget {
   const _RecordMenu({Key? key}) : super(key: key);
 
