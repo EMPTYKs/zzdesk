@@ -545,12 +545,6 @@ class ZzdeskImpl {
         () => js.context.callMethod('setByName', ['input_string', value]));
   }
 
-  Future<void> sessionSendChat(
-      {required UuidValue sessionId, required String text, dynamic hint}) {
-    return Future(
-        () => js.context.callMethod('setByName', ['send_chat', text]));
-  }
-
   Future<void> sessionPeerOption(
       {required UuidValue sessionId,
       required String name,
@@ -1451,11 +1445,6 @@ class ZzdeskImpl {
 
   Future<void> mainCreateShortcut({required String id, dynamic hint}) {
     throw UnimplementedError("mainCreateShortcut");
-  }
-
-  Future<void> cmSendChat(
-      {required int connId, required String msg, dynamic hint}) {
-    throw UnimplementedError("cmSendChat");
   }
 
   Future<void> cmLoginRes(

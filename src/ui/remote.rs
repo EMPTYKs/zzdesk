@@ -362,10 +362,6 @@ impl InvokeUiSession for SciterHandler {
         self.call("cancel_msgbox", &make_args!(tag));
     }
 
-    fn new_message(&self, msg: String) {
-        self.call("newMessage", &make_args!(msg));
-    }
-
     fn switch_display(&self, display: &SwitchDisplay) {
         self.call("switchDisplay", &make_args!(display.display));
     }
@@ -537,7 +533,6 @@ impl sciter::EventHandler for SciterSession {
         fn create_dir(i32, String, bool);
         fn remove_file(i32, String, i32, bool);
         fn read_remote_dir(String, bool);
-        fn send_chat(String);
         fn switch_display(i32);
         fn remove_dir_all(i32, String, bool, bool);
         fn confirm_delete_files(i32, i32);

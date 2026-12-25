@@ -17,7 +17,6 @@ import 'package:window_manager/window_manager.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../common.dart';
-import '../../common/widgets/chat_page.dart';
 import '../../models/file_model.dart';
 import '../../models/platform_model.dart';
 import '../../models/server_model.dart';
@@ -133,13 +132,6 @@ class ConnectionManagerState extends State<ConnectionManager>
         final client =
             gFFI.serverModel.clients.firstWhereOrNull((e) => e.id == client_id);
         if (client != null) {
-          gFFI.chatModel.changeCurrentKey(MessageKey(client.peerId, client.id));
-          if (client.unreadChatMessageCount.value > 0) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              client.unreadChatMessageCount.value = 0;
-              gFFI.chatModel.showChatPage(MessageKey(client.peerId, client.id));
-            });
-          }
           windowManager.setTitle(getWindowNameWithId(client.peerId));
           gFFI.cmFileModel.updateCurrentClientId(client.id);
         }
@@ -217,8 +209,6 @@ class ConnectionManagerState extends State<ConnectionManager>
                         message: key,
                         waitDuration: Duration(seconds: 1),
                         child: label),
-                    unreadMessageCountBuilder(client?.unreadChatMessageCount)
-                        .marginOnly(left: 4),
                   ],
                 );
               },
@@ -284,9 +274,8 @@ class ConnectionManagerState extends State<ConnectionManager>
     final clientType = gFFI.serverModel.clients[selected].type_();
     if (clientType == ClientType.file) {
       return _FileTransferLogPage();
-    } else {
-      return ChatPage(type: ChatPageType.desktopCM);
     }
+    return Offstage();
   }
 
   Widget _buildKeyEventBlock(Widget child) {
@@ -555,22 +544,11 @@ class _CmHeaderState extends State<_CmHeader>
             ),
           ),
           Offstage(
-            offstage: !client.authorized ||
-                (client.type_() != ClientType.remote &&
-                    client.type_() != ClientType.file &&
-                    client.type_() != ClientType.camera),
+            offstage: !client.authorized || client.type_() != ClientType.file,
             child: IconButton(
-              onPressed: () => checkClickTime(client.id, () {
-                if (client.type_() == ClientType.file) {
-                  gFFI.chatModel.toggleCMFilePage();
-                } else {
-                  gFFI.chatModel
-                      .toggleCMChatPage(MessageKey(client.peerId, client.id));
-                }
-              }),
-              icon: SvgPicture.asset(client.type_() == ClientType.file
-                  ? 'assets/file_transfer.svg'
-                  : 'assets/chat2.svg'),
+              onPressed: () =>
+                  checkClickTime(client.id, () => gFFI.chatModel.toggleCMFilePage()),
+              icon: SvgPicture.asset('assets/file_transfer.svg'),
               splashRadius: kDesktopIconButtonSplashRadius,
             ),
           )

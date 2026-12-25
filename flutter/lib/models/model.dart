@@ -357,12 +357,6 @@ class FfiModel with ChangeNotifier {
         Clipboard.setData(ClipboardData(text: evt['content']));
       } else if (name == 'permission') {
         updatePermission(evt, peerId);
-      } else if (name == 'chat_client_mode') {
-        parent.target?.chatModel
-            .receive(ChatModel.clientModeID, evt['text'] ?? '');
-      } else if (name == 'chat_server_mode') {
-        parent.target?.chatModel
-            .receive(int.parse(evt['id'] as String), evt['text'] ?? '');
       } else if (name == 'terminal_response') {
         parent.target?.routeTerminalResponse(evt);
       } else if (name == 'file_dir') {
@@ -4014,7 +4008,6 @@ class FFI {
     } else if (isTerminal) {
       connType = ConnType.terminal;
     } else {
-      chatModel.resetClientMode();
       connType = ConnType.defaultConn;
       canvasModel.id = id;
       imageModel.id = id;
@@ -4249,7 +4242,6 @@ class FFI {
     if (isWeb) {
       platformFFI.clearVideoFrameCallback();
     }
-    chatModel.close();
     // Close all terminal models
     for (final model in _terminalModels.values) {
       model.dispose();

@@ -851,11 +851,9 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
             'Y') {
       toolbarItems.add(_KeyboardMenu(id: widget.id, ffi: widget.ffi));
     }
-    toolbarItems.add(_ChatMenu(id: widget.id, ffi: widget.ffi));
     if (!isWeb) {
       toolbarItems.add(_VoiceCallMenu(id: widget.id, ffi: widget.ffi));
     }
-    if (!isWeb) toolbarItems.add(_RecordMenu());
     toolbarItems.add(_CloseMenu(id: widget.id, ffi: widget.ffi));
     final toolbarBorderRadius = BorderRadius.all(Radius.circular(4.0));
     // innerAxis: how the toolbar icons themselves flow.
@@ -2818,81 +2816,6 @@ class _KeyboardMenu extends StatelessWidget {
           onPressed: () => ffi.inputModel.onMobilePower(),
           ffi: ffi),
     ];
-  }
-}
-
-class _ChatMenu extends StatefulWidget {
-  final String id;
-  final FFI ffi;
-  _ChatMenu({
-    Key? key,
-    required this.id,
-    required this.ffi,
-  }) : super(key: key);
-
-  @override
-  State<_ChatMenu> createState() => _ChatMenuState();
-}
-
-class _ChatMenuState extends State<_ChatMenu> {
-  // Using in StatelessWidget got `Looking up a deactivated widget's ancestor is unsafe`.
-  final chatButtonKey = GlobalKey();
-
-  @override
-  Widget build(BuildContext context) {
-    if (isWeb ||
-        bind.mainGetBuildinOption(key: kOptionHideToolbarVoiceCall) == 'Y') {
-      return buildTextChatButton();
-    } else {
-      return _IconSubmenuButton(
-          tooltip: 'Chat',
-          key: chatButtonKey,
-          svg: 'assets/chat.svg',
-          ffi: widget.ffi,
-          color: _ToolbarTheme.blueColor,
-          hoverColor: _ToolbarTheme.hoverBlueColor,
-          menuChildrenGetter: (_) => [textChat(), voiceCall()]);
-    }
-  }
-
-  buildTextChatButton() {
-    return _IconMenuButton(
-      assetName: 'assets/message_24dp_5F6368.svg',
-      tooltip: 'Text chat',
-      key: chatButtonKey,
-      onPressed: _textChatOnPressed,
-      color: _ToolbarTheme.blueColor,
-      hoverColor: _ToolbarTheme.hoverBlueColor,
-    );
-  }
-
-  textChat() {
-    return MenuButton(
-        child: Text(translate('Text chat')),
-        ffi: widget.ffi,
-        onPressed: _textChatOnPressed);
-  }
-
-  _textChatOnPressed() {
-    RenderBox? renderBox =
-        chatButtonKey.currentContext?.findRenderObject() as RenderBox?;
-    Offset? initPos;
-    if (renderBox != null) {
-      final pos = renderBox.localToGlobal(Offset.zero);
-      initPos = Offset(pos.dx, pos.dy + _ToolbarTheme.dividerHeight);
-    }
-    widget.ffi.chatModel
-        .changeCurrentKey(MessageKey(widget.ffi.id, ChatModel.clientModeID));
-    widget.ffi.chatModel.toggleChatOverlay(chatInitPos: initPos);
-  }
-
-  voiceCall() {
-    return MenuButton(
-      child: Text(translate('Voice call')),
-      ffi: widget.ffi,
-      onPressed: () =>
-          bind.sessionRequestVoiceCall(sessionId: widget.ffi.sessionId),
-    );
   }
 }
 

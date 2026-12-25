@@ -650,17 +650,6 @@ view.on("size", function() {
     });
 });
 
-handler.newMessage = function(text) {
-    chat_msgs.push({text: text, name: pi.username || "", time: getNowStr()});
-    startChat();
-}
-
-function sendMsg(text) {
-    chat_msgs.push({text: text, name: "me", time: getNowStr()});
-    handler.send_chat(text);
-    if (chatbox) chatbox.refresh();
-}
-
 var chatbox;
 function startChat() {
     if (chatbox) {

@@ -711,13 +711,6 @@ pub fn session_input_string(session_id: SessionID, value: String) {
     }
 }
 
-// chat_client_mode
-pub fn session_send_chat(session_id: SessionID, text: String) {
-    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
-        session.send_chat(text);
-    }
-}
-
 // Terminal functions
 pub fn session_open_terminal(session_id: SessionID, terminal_id: i32, rows: u32, cols: u32) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
@@ -2226,11 +2219,6 @@ pub fn main_wol(id: String) {
 pub fn main_create_shortcut(_id: String) {
     #[cfg(windows)]
     create_shortcut(_id);
-}
-
-pub fn cm_send_chat(conn_id: i32, msg: String) {
-    #[cfg(not(any(target_os = "ios")))]
-    crate::ui_cm_interface::send_chat(conn_id, msg);
 }
 
 pub fn cm_login_res(conn_id: i32, res: bool) {

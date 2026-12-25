@@ -142,8 +142,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     gFFI.qualityMonitorModel.checkShowQualityMonitor(sessionId);
     keyboardSubscription =
         keyboardVisibilityController.onChange.listen(onSoftKeyboardChanged);
-    gFFI.chatModel
-        .changeCurrentKey(MessageKey(widget.id, ChatModel.clientModeID));
     _blockableOverlayState.applyFfi(gFFI);
     gFFI.imageModel.addCallbackOnFirstImage((String peerId) {
       gFFI.recordingModel
@@ -163,7 +161,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         // Mobile has no DesktopTabController, so tab-switch shortcuts will
         // log a no-handler debug line if a user binds one.
         registerSessionShortcutActions(gFFI);
-        _registerMobileChatShortcut();
         registerToolbarShortcuts(context, widget.id, gFFI);
       }
     });
@@ -287,8 +284,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (!visible) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       // [pi.version.isNotEmpty] -> check ready or not, avoid login without soft-keyboard
-      if (gFFI.chatModel.chatWindowOverlayEntry == null &&
-          gFFI.ffiModel.pi.version.isNotEmpty) {
+      if (gFFI.ffiModel.pi.version.isNotEmpty) {
         gFFI.invokeMethod("enable_soft_keyboard", false);
       }
 
@@ -298,10 +294,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       if (isIOS) {
         _iosKeyboardWorkaroundTimer?.cancel();
         _iosKeyboardWorkaroundTimer = Timer(Duration(milliseconds: 100), () {
-          if (!mounted || gFFI.chatModel.inputNode.hasFocus) return;
+          if (!mounted) return;
           _physicalFocusNode.unfocus();
           _iosKeyboardWorkaroundTimer = Timer(Duration(milliseconds: 50), () {
-            if (!mounted || gFFI.chatModel.inputNode.hasFocus) return;
+            if (!mounted) return;
             _physicalFocusNode.requestFocus();
           });
         });
@@ -674,14 +670,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               hasData: (isSupportVoiceCall) => IconButton(
                                     color: Colors.white,
                                     icon: isAndroid && isSupportVoiceCall
-                                        ? SvgPicture.asset('assets/chat.svg',
+                                        ? SvgPicture.asset('assets/voice_call.svg',
                                             colorFilter: ColorFilter.mode(
                                                 Colors.white, BlendMode.srcIn))
-                                        : Icon(Icons.message),
-                                    onPressed: () =>
-                                        isAndroid && isSupportVoiceCall
-                                            ? showChatOptions(widget.id)
-                                            : onPressedTextChat(widget.id),
+                                        : Icon(Icons.call),
+                                    onPressed: () => showChatOptions(widget.id),
                                   ))
                         ]) +
                   [
@@ -720,11 +713,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Widget withKeyHelpTools(Widget body) => Stack(children: [
         Positioned.fill(child: body),
         Obx(() {
-          final chatKeyboardRequested =
-              gFFI.chatModel.softKeyboardRequested.value;
           return KeyHelpTools(
-              keyboardIsVisible: keyboardVisibilityController.isVisible &&
-                  (_showEdit || chatKeyboardRequested),
+              keyboardIsVisible:
+                  keyboardVisibilityController.isVisible && _showEdit,
               showGestureHelp: _showGestureHelp);
         }),
         if (showCursorPaint) CursorPaint(widget.id),
@@ -874,20 +865,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }();
   }
 
-  void _registerMobileChatShortcut() {
-    if (!isMobile) return;
-    gFFI.shortcutModel.register(kShortcutActionToggleChat,
-        () => onPressedTextChat(widget.id, requestSoftKeyboard: false));
-  }
-
-  onPressedTextChat(String id, {bool requestSoftKeyboard = true}) {
-    if (gFFI.chatModel.chatWindowOverlayEntry == null) {
-      setState(() => _showEdit = false);
-    }
-    gFFI.chatModel.changeCurrentKey(MessageKey(id, ChatModel.clientModeID));
-    gFFI.chatModel.toggleChatOverlay(requestSoftKeyboard: requestSoftKeyboard);
-  }
-
   showChatOptions(String id) async {
     onPressVoiceCall() => bind.sessionRequestVoiceCall(sessionId: sessionId);
     onPressEndVoiceCall() => bind.sessionCloseVoiceCall(sessionId: sessionId);
@@ -914,12 +891,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     ].contains(gFFI.chatModel.voiceCallStatus.value);
     if (!isInVoice &&
         bind.mainGetBuildinOption(key: kOptionHideToolbarVoiceCall) == 'Y') {
-      onPressedTextChat(id);
       return;
     }
     final menus = [
-      makeTextMenu('Text chat', Icon(Icons.message, color: MyTheme.accent),
-          () => onPressedTextChat(widget.id)),
       isInVoice
           ? makeTextMenu(
               'End voice call',

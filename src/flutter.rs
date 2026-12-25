@@ -1020,10 +1020,6 @@ impl InvokeUiSession for FlutterHandler {
         self.push_event("cancel_msgbox", &[("tag", tag)], &[]);
     }
 
-    fn new_message(&self, msg: String) {
-        self.push_event("chat_client_mode", &[("text", &msg)], &[]);
-    }
-
     fn switch_display(&self, display: &SwitchDisplay) {
         let resolutions = serialize_resolutions(&display.resolutions.resolutions);
         self.push_event(
@@ -1549,13 +1545,6 @@ pub mod connection_manager {
             self.push_event(
                 "on_client_remove",
                 &[("id", &id.to_string()), ("close", &close.to_string())],
-            );
-        }
-
-        fn new_message(&self, id: i32, text: String) {
-            self.push_event(
-                "chat_server_mode",
-                &[("id", &id.to_string()), ("text", &text)],
             );
         }
 

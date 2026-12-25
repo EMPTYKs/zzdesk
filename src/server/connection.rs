@@ -435,7 +435,6 @@ pub struct Connection<'a> {
     login_scope: Option<[u8; 32]>,
     peer_argb: u32,
     session_last_recv_time: Option<Arc<Mutex<Instant>>>,
-    chat_unanswered: bool,
     file_transferred: bool,
     #[cfg(windows)]
     portable: PortableState,
@@ -656,7 +655,6 @@ impl Connection<'_> {
             login_scope: None,
             peer_argb: 0u32,
             session_last_recv_time: None,
-            chat_unanswered: false,
             file_transferred: false,
             #[cfg(windows)]
             portable: Default::default(),
@@ -796,7 +794,6 @@ impl Connection<'_> {
                             }
                         }
                         ipc::Data::Close => {
-                            conn.chat_unanswered = false; // seen
                             conn.file_transferred = false; //seen
                             manual_disconnect = true;
                             conn.send_close_reason_no_retry("").await;
@@ -810,7 +807,6 @@ impl Connection<'_> {
                         // what puts the peer back on the login screen a moment later.
                         #[cfg(target_os = "linux")]
                         ipc::Data::CmWindowClosed => {
-                            conn.chat_unanswered = false; // seen
                             conn.file_transferred = false; //seen
                             conn.on_close("connection manager window closed", true).await;
                             break;
@@ -821,17 +817,6 @@ impl Connection<'_> {
                                 conn.on_close(&format!("connection manager error: {}", e), false).await;
                                 break;
                             }
-                        }
-                        ipc::Data::ChatMessage{text} => {
-                            let mut misc = Misc::new();
-                            misc.set_chat_message(ChatMessage {
-                                text,
-                                ..Default::default()
-                            });
-                            let mut msg_out = Message::new();
-                            msg_out.set_misc(misc);
-                            conn.send(msg_out).await;
-                            conn.chat_unanswered = false;
                         }
                         ipc::Data::SwitchPermission{name, enabled} => {
                             log::info!("Change permission {} -> {}", name, enabled);
@@ -3779,11 +3764,7 @@ impl Connection<'_> {
                             self.toggle_privacy_mode(t).await;
                         }
                     }
-                    Some(misc::Union::ChatMessage(c)) => {
-                        self.send_to_cm(ipc::Data::ChatMessage { text: c.text });
-                        self.chat_unanswered = true;
-                        self.update_auto_disconnect_timer();
-                    }
+                    Some(misc::Union::ChatMessage(_)) => {}
                     Some(misc::Union::Option(o)) => {
                         if self.authed_conn_type() == Some(AuthConnType::Remote) {
                             self.update_options(&o).await;
@@ -5237,7 +5218,7 @@ impl Connection<'_> {
             privacy_mode::linux::wait_locked(self.inner.id()).await;
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let data = if self.chat_unanswered || self.file_transferred && cfg!(feature = "flutter") {
+        let data = if self.file_transferred && cfg!(feature = "flutter") {
             ipc::Data::Disconnected
         } else {
             ipc::Data::Close
@@ -6097,7 +6078,6 @@ impl Connection<'_> {
 
     fn misc_message_family(misc: &Misc) -> &'static str {
         match misc.union.as_ref() {
-            Some(misc::Union::ChatMessage(_)) => "misc.chat_message",
             Some(misc::Union::SwitchDisplay(_)) => "misc.switch_display",
             Some(misc::Union::Option(_)) => "misc.option",
             Some(misc::Union::AudioFormat(_)) => "misc.audio_format",

@@ -161,7 +161,6 @@ final List<KeyboardShortcutActionGroup> kKeyboardShortcutActionGroups = [
         kShortcutActionToggleSwapLeftRightMouse, 'swap-left-right-mouse'),
   ]),
   KeyboardShortcutActionGroup('Chat', [
-    KeyboardShortcutActionEntry(kShortcutActionToggleChat, 'Text chat'),
     KeyboardShortcutActionEntry(kShortcutActionToggleVoiceCall, 'Voice call'),
   ]),
   // "Other" collects single-icon toolbar buttons that have no dropdown

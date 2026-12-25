@@ -11,7 +11,7 @@ import '../common/widgets/toolbar.dart'
     show allowDisplaySwitchInPrivacyMode, showVirtualDisplayMenu;
 import '../consts.dart';
 import '../desktop/widgets/remote_toolbar.dart' show ToolbarState;
-import 'chat_model.dart' show ChatModel, MessageKey, VoiceCallStatus;
+import 'chat_model.dart' show ChatModel, VoiceCallStatus;
 import '../desktop/widgets/tabbar_widget.dart' show DesktopTabController;
 import '../models/model.dart';
 import '../models/platform_model.dart';
@@ -453,15 +453,6 @@ void registerSessionShortcutActions(
       toolbarState.switchPin();
     });
   }
-
-  // Toggle Chat overlay (open/close the chat panel for this session).
-  // _ChatMenu is a standalone toolbar icon — not part of any toolbar
-  // helper that returns a TToggleMenu list — so its handler is wired
-  // here rather than picked up by helper auto-register.
-  ffi.shortcutModel.register(kShortcutActionToggleChat, () {
-    ffi.chatModel.changeCurrentKey(MessageKey(ffi.id, ChatModel.clientModeID));
-    ffi.chatModel.toggleChatOverlay();
-  });
 
   // Toggle Voice Call — start when idle, hang up when active. Mirrors the
   // toolbar's `_VoiceCallMenu` state-driven button. Web bridge throws

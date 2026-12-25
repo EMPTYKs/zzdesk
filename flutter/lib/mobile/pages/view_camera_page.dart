@@ -106,8 +106,6 @@ class _ViewCameraPageState extends State<ViewCameraPage>
     _physicalFocusNode.requestFocus();
     gFFI.inputModel.listenToMouse(true);
     gFFI.qualityMonitorModel.checkShowQualityMonitor(sessionId);
-    gFFI.chatModel
-        .changeCurrentKey(MessageKey(widget.id, ChatModel.clientModeID));
     _blockableOverlayState.applyFfi(gFFI);
     gFFI.imageModel.addCallbackOnFirstImage((String peerId) {
       gFFI.recordingModel
@@ -332,14 +330,11 @@ class _ViewCameraPageState extends State<ViewCameraPage>
                               hasData: (isSupportVoiceCall) => IconButton(
                                     color: Colors.white,
                                     icon: isAndroid && isSupportVoiceCall
-                                        ? SvgPicture.asset('assets/chat.svg',
+                                        ? SvgPicture.asset('assets/voice_call.svg',
                                             colorFilter: ColorFilter.mode(
                                                 Colors.white, BlendMode.srcIn))
-                                        : Icon(Icons.message),
-                                    onPressed: () =>
-                                        isAndroid && isSupportVoiceCall
-                                            ? showChatOptions(widget.id)
-                                            : onPressedTextChat(widget.id),
+                                        : Icon(Icons.call),
+                                    onPressed: () => showChatOptions(widget.id),
                                   ))
                         ]) +
                   [
@@ -491,11 +486,6 @@ class _ViewCameraPageState extends State<ViewCameraPage>
     }();
   }
 
-  onPressedTextChat(String id) {
-    gFFI.chatModel.changeCurrentKey(MessageKey(id, ChatModel.clientModeID));
-    gFFI.chatModel.toggleChatOverlay();
-  }
-
   showChatOptions(String id) async {
     onPressVoiceCall() => bind.sessionRequestVoiceCall(sessionId: sessionId);
     onPressEndVoiceCall() => bind.sessionCloseVoiceCall(sessionId: sessionId);
@@ -522,12 +512,9 @@ class _ViewCameraPageState extends State<ViewCameraPage>
     ].contains(gFFI.chatModel.voiceCallStatus.value);
     if (!isInVoice &&
         bind.mainGetBuildinOption(key: kOptionHideToolbarVoiceCall) == 'Y') {
-      onPressedTextChat(id);
       return;
     }
     final menus = [
-      makeTextMenu('Text chat', Icon(Icons.message, color: MyTheme.accent),
-          () => onPressedTextChat(widget.id)),
       isInVoice
           ? makeTextMenu(
               'End voice call',

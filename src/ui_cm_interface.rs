@@ -189,8 +189,6 @@ pub trait InvokeUiCM: Send + Clone + 'static + Sized {
 
     fn remove_connection(&self, id: i32, close: bool);
 
-    fn new_message(&self, id: i32, text: String);
-
     fn change_theme(&self, dark: String);
 
     fn change_language(&self);
@@ -398,15 +396,6 @@ pub fn remove(id: i32) {
 // server mode send chat to peer
 #[inline]
 #[cfg(not(any(target_os = "ios")))]
-pub fn send_chat(id: i32, text: String) {
-    let clients = CLIENTS.read().unwrap();
-    if let Some(client) = clients.get(&id) {
-        allow_err!(client.tx.send(Data::ChatMessage { text }));
-    }
-}
-
-#[inline]
-#[cfg(not(any(target_os = "ios")))]
 pub fn switch_permission(id: i32, name: String, enabled: bool) {
     #[cfg(target_os = "android")]
     let is_keyboard_permission = name == "keyboard";
@@ -589,9 +578,7 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                 Data::ClickTime(ms) => {
                                     CLICK_TIME.store(ms, Ordering::SeqCst);
                                 }
-                                Data::ChatMessage { text } => {
-                                    self.cm.new_message(self.conn_id, text);
-                                }
+                                Data::ChatMessage { .. } => {}
                                 Data::SwitchPermission { name, enabled } => {
                                     // Keep this branch scoped to privacy mode rollback.
                                     // Other CM permission toggles are updated optimistically by the UI itself.
@@ -951,9 +938,7 @@ pub async fn start_listen<T: InvokeUiCM>(
                     tx.clone(),
                 );
             }
-            Some(Data::ChatMessage { text }) => {
-                cm.new_message(current_id, text);
-            }
+            Some(Data::ChatMessage { .. }) => {}
             Some(Data::FS(fs)) => {
                 // Android doesn't need CM-side file reading (no need_validate_file_read_access)
                 let mut read_jobs_placeholder: Vec<fs::TransferJob> = Vec::new();
@@ -1913,7 +1898,6 @@ mod tests {
         impl InvokeUiCM for Progress {
             fn add_connection(&self, _: &Client) {}
             fn remove_connection(&self, _: i32, _: bool) {}
-            fn new_message(&self, _: i32, _: String) {}
             fn change_theme(&self, _: String) {}
             fn change_language(&self) {}
             fn show_elevation(&self, _: bool) {}
@@ -1998,7 +1982,6 @@ mod tests {
         impl InvokeUiCM for NoUi {
             fn add_connection(&self, _: &Client) {}
             fn remove_connection(&self, _: i32, _: bool) {}
-            fn new_message(&self, _: i32, _: String) {}
             fn change_theme(&self, _: String) {}
             fn change_language(&self) {}
             fn show_elevation(&self, _: bool) {}
