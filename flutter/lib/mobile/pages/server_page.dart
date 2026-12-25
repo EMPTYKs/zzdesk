@@ -551,8 +551,6 @@ class ConnectionManager extends StatelessWidget {
                   client.authorized
                       ? _buildDisconnectButton(client)
                       : _buildNewConnectionHint(serverModel, client),
-                  if (client.incomingVoiceCall && !client.inVoiceCall)
-                    ..._buildNewVoiceCallHint(context, serverModel, client),
                 ])))
             .toList());
   }

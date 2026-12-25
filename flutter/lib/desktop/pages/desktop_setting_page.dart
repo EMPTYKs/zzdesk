@@ -448,7 +448,6 @@ class _GeneralState extends State<_General> {
               await ShortcutModel.setPassThrough(v);
               setLocalState(() {});
             },
-            trailing: const InfoTooltipIcon(tipKey: 'shortcut-passthrough-tip'),
           ),
           _ShortcutsConfigureRow(),
         ],
@@ -523,7 +522,6 @@ class _GeneralState extends State<_General> {
           'Enable Unicode input',
           kOptionAllowUnicodeInput,
           isServer: false,
-          trailing: const InfoTooltipIcon(tipKey: 'unicode-input-tip'),
         ),
       if (!isWeb && !incomingOnly)
         _OptionCheckBox(context, 'Confirm before closing multiple tabs',
@@ -1839,31 +1837,13 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
       String tooltipMessage = '',
     }) {
       final titleWidget = showTooltip
-          ? Row(
-              children: [
-                Tooltip(
-                  waitDuration: Duration(milliseconds: 1000),
-                  message: translate(tooltipMessage),
-                  child: Row(
-                    children: [
-                      Text(
-                        translate(title),
-                        style: TextStyle(fontSize: _kContentFontSize),
-                      ),
-                      SizedBox(width: 5),
-                      Icon(
-                        Icons.help_outline,
-                        size: 14,
-                        color: Theme.of(context)
-                            .textTheme
-                            .titleLarge
-                            ?.color
-                            ?.withOpacity(0.7),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+          ? Tooltip(
+              waitDuration: Duration(milliseconds: 1000),
+              message: translate(tooltipMessage),
+              child: Text(
+                translate(title),
+                style: TextStyle(fontSize: _kContentFontSize),
+              ),
             )
           : Text(
               translate(title),
@@ -3229,19 +3209,6 @@ void changeSocks5Proxy() async {
                           children: [
                             Text(
                               translate('Server'),
-                            ).marginOnly(right: 4),
-                            Tooltip(
-                              waitDuration: Duration(milliseconds: 0),
-                              message: translate("default_proxy_tip"),
-                              child: Icon(
-                                Icons.help_outline_outlined,
-                                size: 16,
-                                color: Theme.of(context)
-                                    .textTheme
-                                    .titleLarge
-                                    ?.color
-                                    ?.withOpacity(0.5),
-                              ),
                             ),
                           ],
                         )).marginOnly(right: 10),

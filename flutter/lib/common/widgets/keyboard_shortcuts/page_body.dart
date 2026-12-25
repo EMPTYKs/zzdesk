@@ -260,8 +260,7 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
   }
 
   Widget _toggleRow(
-      bool value, String labelKey, Future<void> Function(bool) onChanged,
-      {String? tooltipKey}) {
+      bool value, String labelKey, Future<void> Function(bool) onChanged) {
     return Row(
       children: [
         Checkbox(
@@ -279,7 +278,6 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
             child: Text(translate(labelKey)),
           ),
         ),
-        if (tooltipKey != null) InfoTooltipIcon(tipKey: tooltipKey),
       ],
     );
   }
@@ -448,33 +446,6 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
           else
             const SizedBox(width: 48),
         ],
-      ),
-    );
-  }
-}
-
-/// Small help-icon tooltip used for inline explanations next to a checkbox /
-/// row. Triggers on hover (desktop) and tap (mobile). Public so the desktop
-/// General settings tab can reuse it.
-class InfoTooltipIcon extends StatelessWidget {
-  final String tipKey;
-  const InfoTooltipIcon({Key? key, required this.tipKey}) : super(key: key);
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: translate(tipKey),
-      triggerMode: TooltipTriggerMode.tap,
-      preferBelow: false,
-      waitDuration: const Duration(milliseconds: 250),
-      showDuration: const Duration(seconds: 6),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6),
-        child: Icon(
-          Icons.help_outline,
-          size: 16,
-          color: Theme.of(context).hintColor,
-        ),
       ),
     );
   }
