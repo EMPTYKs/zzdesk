@@ -301,7 +301,7 @@ showCmWindow({bool isStartup = false}) async {
   }
   if (isStartup) {
     WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
-        size: kConnectionManagerWindowSizeClosedChat,
+        size: kConnectionManagerWindowSizeCollapsed,
         alwaysOnTop: true,
         skipTaskbar: true);
     await windowManager.waitUntilReadyToShow(windowOptions, null);
@@ -313,7 +313,7 @@ showCmWindow({bool isStartup = false}) async {
     ]);
     // ensure initial window size to be changed
     await windowManager.setSizeAlignment(
-        kConnectionManagerWindowSizeClosedChat, Alignment.topRight);
+        kConnectionManagerWindowSizeCollapsed, Alignment.topRight);
     _isCmReadyToShow = true;
   } else if (_isCmReadyToShow) {
     if (await windowManager.getOpacity() != 1 ||
@@ -324,7 +324,7 @@ showCmWindow({bool isStartup = false}) async {
       }
       await windowManager.setOpacity(1);
       await windowManager.setSizeAlignment(
-          kConnectionManagerWindowSizeClosedChat, Alignment.topRight);
+          kConnectionManagerWindowSizeCollapsed, Alignment.topRight);
       await windowOnTop(null);
     }
   }
@@ -333,7 +333,7 @@ showCmWindow({bool isStartup = false}) async {
 hideCmWindow({bool isStartup = false}) async {
   if (isStartup) {
     WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
-        size: kConnectionManagerWindowSizeClosedChat, skipTaskbar: true);
+        size: kConnectionManagerWindowSizeCollapsed, skipTaskbar: true);
     windowManager.setOpacity(0);
     await windowManager.waitUntilReadyToShow(windowOptions, null);
     bind.mainHideDock();

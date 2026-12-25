@@ -9,7 +9,7 @@ import 'package:zzdesk/common/widgets/keyboard_shortcuts/shortcut_constants.dart
 import 'package:zzdesk/common/widgets/toolbar.dart';
 import 'package:zzdesk/generated_bridge.dart';
 import 'package:zzdesk/consts.dart';
-import 'package:zzdesk/models/chat_model.dart';
+import 'package:zzdesk/models/session_ui_model.dart';
 import 'package:zzdesk/models/input_model.dart';
 import 'package:zzdesk/models/local_flutter_shortcuts.dart';
 import 'package:zzdesk/models/model.dart';
@@ -17,14 +17,14 @@ import 'package:zzdesk/models/platform_model.dart';
 import 'package:zzdesk/models/shortcut_model.dart';
 import 'package:uuid/uuid.dart';
 
-class _ChatBinding extends Fake implements ZzdeskImpl {
+class _FakeBinding extends Fake implements ZzdeskImpl {
   @override
   String translate(
           {required String name, required String locale, dynamic hint}) =>
       name;
 }
 
-class _ToolbarBinding extends _ChatBinding {
+class _ToolbarBinding extends _FakeBinding {
   String option = '';
   int voiceCallRequests = 0;
   @override
@@ -51,7 +51,7 @@ class _ToolbarBinding extends _ChatBinding {
       key == 'is_screenshot_supported' ? 'true' : null;
 }
 
-class _LegacyBinding extends _ChatBinding {
+class _LegacyBinding extends _FakeBinding {
   @override
   String mainGetBuildinOption({required String key, dynamic hint}) => '';
 
@@ -170,7 +170,7 @@ class _Session extends Fake implements FFI {
   @override
   late final FfiModel ffiModel = FfiModel(WeakReference(this));
   @override
-  late final ChatModel chatModel = ChatModel(WeakReference(this));
+  late final SessionUiModel sessionUiModel = SessionUiModel(WeakReference(this));
   @override
   late final ElevationModel elevationModel = ElevationModel(WeakReference(this));
   @override

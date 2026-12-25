@@ -11,7 +11,7 @@ import '../common/widgets/toolbar.dart'
     show allowDisplaySwitchInPrivacyMode, showVirtualDisplayMenu;
 import '../consts.dart';
 import '../desktop/widgets/remote_toolbar.dart' show ToolbarState;
-import 'chat_model.dart' show ChatModel, VoiceCallStatus;
+import 'session_ui_model.dart' show VoiceCallStatus;
 import '../desktop/widgets/tabbar_widget.dart' show DesktopTabController;
 import '../models/model.dart';
 import '../models/platform_model.dart';
@@ -460,7 +460,7 @@ void registerSessionShortcutActions(
   // sessionCloseVoiceCall; iOS has no audio capture implementation.
   if (!isWeb && !isIOS) {
     ffi.shortcutModel.register(kShortcutActionToggleVoiceCall, () {
-      final status = ffi.chatModel.voiceCallStatus.value;
+      final status = ffi.sessionUiModel.voiceCallStatus.value;
       if (status == VoiceCallStatus.connected ||
           status == VoiceCallStatus.waitingForResponse) {
         bind.sessionCloseVoiceCall(sessionId: sessionId);

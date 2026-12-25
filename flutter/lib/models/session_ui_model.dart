@@ -10,8 +10,8 @@ import '../consts.dart';
 import '../common.dart';
 import 'model.dart';
 
-class ChatModel with ChangeNotifier {
-  // True when this ChatModel instance backs the connection-manager window.
+class SessionUiModel with ChangeNotifier {
+  // True when this instance backs the connection-manager window.
   bool isConnManager = false;
 
   late bool _isShowCMSidePage = false;
@@ -24,7 +24,7 @@ class ChatModel with ChangeNotifier {
 
   late final SessionID sessionId;
 
-  ChatModel(this.parent) {
+  SessionUiModel(this.parent) {
     sessionId = parent.target!.sessionId;
   }
 
@@ -42,18 +42,18 @@ class ChatModel with ChangeNotifier {
       notifyListeners();
       await windowManager.show();
       if (isWindows) {
-        await setWindowsCmWindowBounds(kConnectionManagerWindowSizeClosedChat);
+        await setWindowsCmWindowBounds(kConnectionManagerWindowSizeCollapsed);
       } else {
         await windowManager.setSizeAlignment(
-            kConnectionManagerWindowSizeClosedChat, Alignment.topRight);
+            kConnectionManagerWindowSizeCollapsed, Alignment.topRight);
       }
     } else {
       await windowManager.show();
       if (isWindows) {
-        await setWindowsCmWindowBounds(kConnectionManagerWindowSizeOpenChat);
+        await setWindowsCmWindowBounds(kConnectionManagerWindowSizeExpanded);
       } else {
         await windowManager.setSizeAlignment(
-            kConnectionManagerWindowSizeOpenChat, Alignment.topRight);
+            kConnectionManagerWindowSizeExpanded, Alignment.topRight);
       }
       _isShowCMSidePage = !_isShowCMSidePage;
       notifyListeners();

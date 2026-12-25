@@ -25,7 +25,7 @@ class KeyboardShortcutActionSubgroup extends KeyboardShortcutActionGroupChild {
   const KeyboardShortcutActionSubgroup(this.titleKey, this.entries);
 }
 
-/// A top-level group ("Display", "Keyboard", "Chat", …). `children` is an
+/// A top-level group ("Display", "Keyboard", "Other", …). `children` is an
 /// *ordered* mix of direct entries and subgroups, so layouts like
 /// "subgroups first → direct items → trailing subgroup" — exactly the
 /// shape `_DisplayMenu` uses (Privacy mode lives after the cursor / display
@@ -160,15 +160,13 @@ final List<KeyboardShortcutActionGroup> kKeyboardShortcutActionGroups = [
     KeyboardShortcutActionEntry(
         kShortcutActionToggleSwapLeftRightMouse, 'swap-left-right-mouse'),
   ]),
-  KeyboardShortcutActionGroup('Chat', [
-    KeyboardShortcutActionEntry(kShortcutActionToggleVoiceCall, 'Voice call'),
-  ]),
   // "Other" collects single-icon toolbar buttons that have no dropdown
   // (Pin, Close), plus actions with no toolbar entry at all (Fullscreen —
   // driven by callback, not menu; Toggle Toolbar / tab navigation — tab
   // right-click menu, not toolbar). Combined into one group rather than
   // several 1-item groups for cleaner visual hierarchy.
   KeyboardShortcutActionGroup('Other', [
+    KeyboardShortcutActionEntry(kShortcutActionToggleVoiceCall, 'Voice call'),
     KeyboardShortcutActionEntry(kShortcutActionPinToolbar, 'Pin Toolbar'),
     KeyboardShortcutActionEntry(
         kShortcutActionToggleFullscreen, 'Toggle fullscreen'),

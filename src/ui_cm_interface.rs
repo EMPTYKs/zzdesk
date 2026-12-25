@@ -393,7 +393,6 @@ pub fn remove(id: i32) {
     CLIENTS.write().unwrap().remove(&id);
 }
 
-// server mode send chat to peer
 #[inline]
 #[cfg(not(any(target_os = "ios")))]
 pub fn switch_permission(id: i32, name: String, enabled: bool) {
@@ -578,7 +577,6 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                 Data::ClickTime(ms) => {
                                     CLICK_TIME.store(ms, Ordering::SeqCst);
                                 }
-                                Data::ChatMessage { .. } => {}
                                 Data::SwitchPermission { name, enabled } => {
                                     // Keep this branch scoped to privacy mode rollback.
                                     // Other CM permission toggles are updated optimistically by the UI itself.
@@ -938,7 +936,6 @@ pub async fn start_listen<T: InvokeUiCM>(
                     tx.clone(),
                 );
             }
-            Some(Data::ChatMessage { .. }) => {}
             Some(Data::FS(fs)) => {
                 // Android doesn't need CM-side file reading (no need_validate_file_read_access)
                 let mut read_jobs_placeholder: Vec<fs::TransferJob> = Vec::new();

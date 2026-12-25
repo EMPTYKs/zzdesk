@@ -377,9 +377,6 @@ pub enum Data {
         privacy_mode: bool,
         from_switch: bool,
     },
-    ChatMessage {
-        text: String,
-    },
     SwitchPermission {
         name: String,
         enabled: bool,

@@ -3269,37 +3269,6 @@ Widget preventMouseKeyBuilder({required Widget child, required bool block}) {
       excluding: block, child: AbsorbPointer(child: child, absorbing: block));
 }
 
-Widget unreadMessageCountBuilder(RxInt? count,
-    {double? size, double? fontSize}) {
-  return Obx(() => Offstage(
-      offstage: !((count?.value ?? 0) > 0),
-      child: Container(
-        width: size ?? 16,
-        height: size ?? 16,
-        decoration: BoxDecoration(
-          color: Colors.red,
-          shape: BoxShape.circle,
-        ),
-        child: Center(
-          child: Text("${count?.value ?? 0}",
-              maxLines: 1,
-              style: TextStyle(color: Colors.white, fontSize: fontSize ?? 10)),
-        ),
-      )));
-}
-
-Widget unreadTopRightBuilder(RxInt? count, {Widget? icon}) {
-  return Stack(
-    children: [
-      icon ?? Icon(Icons.chat),
-      Positioned(
-          top: 0,
-          right: 0,
-          child: unreadMessageCountBuilder(count, size: 12, fontSize: 8))
-    ],
-  );
-}
-
 String toCapitalized(String s) {
   if (s.isEmpty) {
     return s;

@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:zzdesk/desktop/pages/desktop_home_page.dart';
 import 'package:zzdesk/mobile/widgets/dialog.dart';
-import 'package:zzdesk/models/chat_model.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 

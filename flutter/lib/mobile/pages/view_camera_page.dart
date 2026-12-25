@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:zzdesk/common/shared_state.dart';
 import 'package:zzdesk/common/widgets/toolbar.dart';
 import 'package:zzdesk/consts.dart';
-import 'package:zzdesk/models/chat_model.dart';
+import 'package:zzdesk/models/session_ui_model.dart';
 import 'package:flutter_keyboard_visibility/flutter_keyboard_visibility.dart';
 import 'package:flutter_svg/svg.dart';
 import 'package:get/get.dart';
@@ -81,7 +81,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
 
   _ViewCameraPageState(String id) {
     initSharedStates(id);
-    gFFI.chatModel.voiceCallStatus.value = VoiceCallStatus.notStarted;
+    gFFI.sessionUiModel.voiceCallStatus.value = VoiceCallStatus.notStarted;
     gFFI.dialogManager.loadMobileActionsOverlayVisible();
   }
 
@@ -139,7 +139,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
         overlays: SystemUiOverlay.values);
     WakelockManager.disable(_uniqueKey);
     removeSharedStates(widget.id);
-    gFFI.chatModel.onVoiceCallClosed("End connection");
+    gFFI.sessionUiModel.onVoiceCallClosed("End connection");
   }
 
   @override
@@ -329,7 +329,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
                                       VoiceCallStatus.waitingForResponse,
                                       VoiceCallStatus.connected
                                     ].contains(
-                                        gFFI.chatModel.voiceCallStatus.value);
+                                        gFFI.sessionUiModel.voiceCallStatus.value);
                                     return IconButton(
                                       color: Colors.white,
                                       icon: isAndroid && isSupportVoiceCall

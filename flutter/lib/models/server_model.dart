@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:zzdesk/consts.dart';
 import 'package:zzdesk/main.dart';
 import 'package:zzdesk/mobile/pages/settings_page.dart';
-import 'package:zzdesk/models/chat_model.dart';
 import 'package:zzdesk/models/platform_model.dart';
 import 'package:get/get.dart';
 import 'package:window_manager/window_manager.dart';

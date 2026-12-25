@@ -12,7 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:zzdesk/common/widgets/peers_view.dart';
 import 'package:zzdesk/consts.dart';
-import 'package:zzdesk/models/chat_model.dart';
+import 'package:zzdesk/models/session_ui_model.dart';
 import 'package:zzdesk/models/cm_file_model.dart';
 import 'package:zzdesk/models/file_model.dart';
 import 'package:zzdesk/models/peer_model.dart';
@@ -407,17 +407,17 @@ class FfiModel with ChangeNotifier {
         onUrlSchemeReceived(evt);
       } else if (name == 'on_voice_call_waiting') {
         // Waiting for the response from the peer.
-        parent.target?.chatModel.onVoiceCallWaiting();
+        parent.target?.sessionUiModel.onVoiceCallWaiting();
       } else if (name == 'on_voice_call_started') {
         // Voice call is connected.
-        parent.target?.chatModel.onVoiceCallStarted();
+        parent.target?.sessionUiModel.onVoiceCallStarted();
       } else if (name == 'on_voice_call_closed') {
         // Voice call is closed with reason.
         final reason = evt['reason'].toString();
-        parent.target?.chatModel.onVoiceCallClosed(reason);
+        parent.target?.sessionUiModel.onVoiceCallClosed(reason);
       } else if (name == 'on_voice_call_incoming') {
         // Voice call is requested by the peer.
-        parent.target?.chatModel.onVoiceCallIncoming();
+        parent.target?.sessionUiModel.onVoiceCallIncoming();
       } else if (name == 'update_voice_call_state') {
         parent.target?.serverModel.updateVoiceCallState(evt);
       } else if (name == 'fingerprint') {
@@ -1205,7 +1205,7 @@ class FfiModel with ChangeNotifier {
 
   /// Handle the peer info event based on [evt].
   handlePeerInfo(Map<String, dynamic> evt, String peerId, bool isCache) async {
-    parent.target?.chatModel.voiceCallStatus.value = VoiceCallStatus.notStarted;
+    parent.target?.sessionUiModel.voiceCallStatus.value = VoiceCallStatus.notStarted;
 
     // Map clone is required here, otherwise "evt" may be changed by other threads through the reference.
     // Because this function is asynchronous, there's an "await" in this function.
@@ -3912,7 +3912,7 @@ class FFI {
   late final CursorModel cursorModel; // session
   late final CanvasModel canvasModel; // session
   late final ServerModel serverModel; // global
-  late final ChatModel chatModel; // session
+  late final SessionUiModel sessionUiModel; // session
   late final FileModel fileModel; // session
   late final PeerTabModel peerTabModel; // global
   late final QualityMonitorModel qualityMonitorModel; // session
@@ -3939,7 +3939,7 @@ class FFI {
     cursorModel = CursorModel(WeakReference(this));
     canvasModel = CanvasModel(WeakReference(this));
     serverModel = ServerModel(WeakReference(this));
-    chatModel = ChatModel(WeakReference(this));
+    sessionUiModel = SessionUiModel(WeakReference(this));
     fileModel = FileModel(WeakReference(this));
     peerTabModel = PeerTabModel(WeakReference(this));
     qualityMonitorModel = QualityMonitorModel(WeakReference(this));

@@ -7,7 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:zzdesk/common/widgets/audio_input.dart';
 import 'package:zzdesk/consts.dart';
 import 'package:zzdesk/desktop/widgets/tabbar_widget.dart';
-import 'package:zzdesk/models/chat_model.dart';
+import 'package:zzdesk/models/session_ui_model.dart';
 import 'package:zzdesk/models/cm_file_model.dart';
 import 'package:zzdesk/utils/platform_channel.dart';
 import 'package:get/get.dart';
@@ -88,7 +88,7 @@ class _DesktopServerPageState extends State<DesktopServerPage>
     return MultiProvider(
       providers: [
         ChangeNotifierProvider.value(value: gFFI.serverModel),
-        ChangeNotifierProvider.value(value: gFFI.chatModel),
+        ChangeNotifierProvider.value(value: gFFI.sessionUiModel),
       ],
       child: Consumer<ServerModel>(
         builder: (context, serverModel, child) {
@@ -137,7 +137,7 @@ class ConnectionManagerState extends State<ConnectionManager>
         }
       }
     };
-    gFFI.chatModel.isConnManager = true;
+    gFFI.sessionUiModel.isConnManager = true;
   }
 
   @override
@@ -216,27 +216,27 @@ class ConnectionManagerState extends State<ConnectionManager>
                 builder: (context, constrains) {
                   var borderWidth = 0.0;
                   if (constrains.maxWidth >
-                      kConnectionManagerWindowSizeClosedChat.width) {
-                    borderWidth = kConnectionManagerWindowSizeOpenChat.width -
+                      kConnectionManagerWindowSizeCollapsed.width) {
+                    borderWidth = kConnectionManagerWindowSizeExpanded.width -
                         constrains.maxWidth;
                   } else {
-                    borderWidth = kConnectionManagerWindowSizeClosedChat.width -
+                    borderWidth = kConnectionManagerWindowSizeCollapsed.width -
                         constrains.maxWidth;
                   }
                   if (borderWidth < 0 || borderWidth > 50) {
                     borderWidth = 0;
                   }
                   final realClosedWidth =
-                      kConnectionManagerWindowSizeClosedChat.width -
+                      kConnectionManagerWindowSizeCollapsed.width -
                           borderWidth;
-                  final realChatPageWidth =
+                  final sidePageWidth =
                       constrains.maxWidth - realClosedWidth;
                   final row = Row(children: [
                     if (constrains.maxWidth >
-                        kConnectionManagerWindowSizeClosedChat.width)
-                      Consumer<ChatModel>(
+                        kConnectionManagerWindowSizeCollapsed.width)
+                      Consumer<SessionUiModel>(
                           builder: (_, model, child) => SizedBox(
-                                width: realChatPageWidth,
+                                width: sidePageWidth,
                                 child: allowRemoteCMModification()
                                     ? buildSidePage()
                                     : buildRemoteBlock(
@@ -547,7 +547,7 @@ class _CmHeaderState extends State<_CmHeader>
             offstage: !client.authorized || client.type_() != ClientType.file,
             child: IconButton(
               onPressed: () =>
-                  checkClickTime(client.id, () => gFFI.chatModel.toggleCMFilePage()),
+                  checkClickTime(client.id, () => gFFI.sessionUiModel.toggleCMFilePage()),
               icon: SvgPicture.asset('assets/file_transfer.svg'),
               splashRadius: kDesktopIconButtonSplashRadius,
             ),
@@ -918,7 +918,7 @@ class _CmControlPanel extends StatelessWidget {
                                   ),
                                   constraints: BoxConstraints(
                                       maxWidth:
-                                          kConnectionManagerWindowSizeClosedChat
+                                          kConnectionManagerWindowSizeCollapsed
                                                   .width -
                                               80),
                                 ),

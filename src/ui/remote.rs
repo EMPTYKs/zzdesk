@@ -523,7 +523,6 @@ impl sciter::EventHandler for SciterSession {
         fn tunnel();
         fn lock_screen();
         fn reconnect(bool);
-        fn get_chatbox();
         fn get_icon();
         fn get_home_dir();
         fn get_next_job_id();

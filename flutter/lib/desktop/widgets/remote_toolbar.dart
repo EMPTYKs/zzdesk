@@ -7,7 +7,7 @@ import 'package:zzdesk/common/widgets/audio_input.dart';
 import 'package:zzdesk/common/widgets/dialog.dart';
 import 'package:zzdesk/common/widgets/keyboard_shortcuts/display.dart';
 import 'package:zzdesk/common/widgets/toolbar.dart';
-import 'package:zzdesk/models/chat_model.dart';
+import 'package:zzdesk/models/session_ui_model.dart';
 import 'package:zzdesk/models/state_model.dart';
 import 'package:zzdesk/consts.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -2835,7 +2835,7 @@ class _VoiceCallMenu extends StatelessWidget {
         final isInCall = [
           VoiceCallStatus.waitingForResponse,
           VoiceCallStatus.connected
-        ].contains(ffi.chatModel.voiceCallStatus.value);
+        ].contains(ffi.sessionUiModel.voiceCallStatus.value);
         if (!isInCall &&
             bind.mainGetBuildinOption(key: kOptionHideToolbarVoiceCall) == 'Y') {
           return Offstage();
