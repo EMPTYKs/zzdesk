@@ -2882,7 +2882,18 @@ class _VoiceCallMenu extends StatelessWidget {
               ffi: ffi,
             );
           default:
-            return Offstage();
+            if (bind.mainGetBuildinOption(key: kOptionHideToolbarVoiceCall) ==
+                'Y') {
+              return Offstage();
+            }
+            return _IconMenuButton(
+              assetName: "assets/voice_call.svg",
+              tooltip: "Voice call",
+              onPressed: () =>
+                  bind.sessionRequestVoiceCall(sessionId: ffi.sessionId),
+              color: _ToolbarTheme.blueColor,
+              hoverColor: _ToolbarTheme.hoverBlueColor,
+            );
         }
       },
     );
