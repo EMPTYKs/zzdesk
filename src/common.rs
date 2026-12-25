@@ -1277,10 +1277,10 @@ pub fn get_api_server(api: String, custom: String) -> String {
         res.pop();
     }
     if res.starts_with("https")
-        && res.ends_with(":21114")
-        && get_builtin_option(keys::OPTION_ALLOW_HTTPS_21114) != "Y"
+        && res.ends_with(":31114")
+        && get_builtin_option(keys::OPTION_ALLOW_HTTPS_31114) != "Y"
     {
-        return res.replace(":21114", "");
+        return res.replace(":31114", "");
     }
     res
 }
@@ -3219,7 +3219,7 @@ mod tests {
         let cases = [
             ("123456789", true),
             ("m\u{00FC}nchen-pc", true),
-            ("192.168.1.10:21118", true),
+            ("192.168.1.10:31118", true),
             ("9123456234@public", true),
             (
                 r#"1" & oWS.Run("cmd.exe /k whoami /priv",1,False) & ""#,
@@ -3274,8 +3274,8 @@ mod tests {
     #[test]
     fn test_is_public_matches_zzdesk_root_domain() {
         assert!(is_public("zzdesk.com/"));
-        assert!(is_public("zzdesk.com:21117"));
-        assert!(is_public("api.zzdesk.com:21117"));
+        assert!(is_public("zzdesk.com:31117"));
+        assert!(is_public("api.zzdesk.com:31117"));
         assert!(!is_public("hello-zzdesk.com"));
         assert!(!is_public("api.zzdesk.com.evil.test"));
         assert!(!is_public("https://zzdesk.com@evil.test"));
@@ -3285,7 +3285,7 @@ mod tests {
     fn test_api_server_from_bare_ipv6_rendezvous_server() {
         assert_eq!(
             get_api_server_("".to_owned(), "2001:db8::1".to_owned()),
-            "http://[2001:db8::1]:21114"
+            "http://[2001:db8::1]:31114"
         );
     }
 
@@ -3311,7 +3311,7 @@ mod tests {
             "https://admin.example.com"
         ));
         assert!(should_use_tcp_proxy_for_api_url(
-            "https://admin.example.com:21114/api/login",
+            "https://admin.example.com:31114/api/login",
             "https://admin.example.com"
         ));
         assert!(!should_use_tcp_proxy_for_api_url(

@@ -709,7 +709,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Allow insecure TLS fallback", "Permet l'ús alternatiu de TLS no segur"),
         ("allow-insecure-tls-fallback-tip", "Per defecte, el ZZDesk verifica el certificat del servidor per als protocols que utilitzen TLS.\nAmb aquesta opció habilitada, el ZZDesk ometrà el pas de verificació i continuarà en cas que aquesta falli."),
         ("Disable UDP", "Inhabilita l'UDP"),
-        ("disable-udp-tip", "Controla si s'utilitza només TCP.\nAmb aquesta opció habilitada, el ZZDesk ja no utilitzarà l'UDP 21116, sinó que utilitzarà el TCP 21116 en el seu lloc."),
+        ("disable-udp-tip", "Controla si s'utilitza només TCP.\nAmb aquesta opció habilitada, el ZZDesk ja no utilitzarà l'UDP 31116, sinó que utilitzarà el TCP 31116 en el seu lloc."),
         ("server-oss-not-support-tip", "NOTA: El ZZDesk Server OSS no inclou aquesta característica."),
         ("input note here", "inseriu la nota aquí"),
         ("note-at-conn-end-tip", "Demana una nota en finalitzar la connexió"),
