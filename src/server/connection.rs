@@ -4742,6 +4742,7 @@ impl Connection<'_> {
     }
 
     pub async fn close_voice_call(&mut self) {
+        self.voice_call_request_timestamp = None;
         crate::audio_service::set_voice_call_input_device(None, true);
         // Notify the connection manager that the voice call has been closed.
         self.send_to_cm(Data::CloseVoiceCall("".to_owned()));

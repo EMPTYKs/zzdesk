@@ -139,9 +139,6 @@ class _ViewCameraPageState extends State<ViewCameraPage>
         overlays: SystemUiOverlay.values);
     WakelockManager.disable(_uniqueKey);
     removeSharedStates(widget.id);
-    // `on_voice_call_closed` should be called when the connection is ended.
-    // The inner logic of `on_voice_call_closed` will check if the voice call is active.
-    // Only one client is considered here for now.
     gFFI.chatModel.onVoiceCallClosed("End connection");
   }
 
