@@ -19,7 +19,7 @@ jobs:
   build-zzdesk-ios:
     name: Build ZZDesk iOS (unsigned)
     needs: [generate-bridge]
-    runs-on: macos-13
+    runs-on: macos-14
     steps:
       - name: Checkout source code
         uses: actions/checkout@v4
