@@ -16,7 +16,17 @@
 1. 编译 Rust 动态库：
 
    ```bash
-   cargo build --locked --features flutter --lib --release
+   # Use vcpkg.json + res/vcpkg overlays and the CI static triplet.
+   # On x64, FFmpeg must include amf,nvcodec,qsv; plain Flutter-only DLLs lack H.26x.
+   # Check the selected features before packaging:
+   python build.py --flutter --print-features
+   # Always use the Windows static libsodium archive, not the shared
+   # target/sodium-libs directory (which can contain a DLL import library).
+   export SODIUM_LIB_DIR="$VCPKG_ROOT/installed/x64-windows-static/lib"
+   # Match build.py and the official Windows target; do not omit codec features.
+   FEATURES="$(python build.py --flutter --print-features)" || exit 1
+   cargo build --locked --features "$FEATURES" --lib --release
+   python .github/scripts/check_windows_native_loader.py target/release/libzzdesk.dll || exit 1
    ```
 
    产出 `target/release/libzzdesk.dll`。

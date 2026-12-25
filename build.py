@@ -123,17 +123,18 @@ def make_parser():
              'Available: [Not used for now]. Special value is "ALL" and empty "". Default is empty.')
     parser.add_argument('--flutter', action='store_true',
                         help='Build flutter package', default=False)
-    parser.add_argument(
-        '--hwcodec',
-        action='store_true',
-        help='Enable feature hwcodec' + (
-            '' if windows or osx else ', need libva-dev.')
-    )
-    parser.add_argument(
-        '--vram',
-        action='store_true',
-        help='Enable feature vram, only available on windows now.'
-    )
+    codec_group = parser.add_mutually_exclusive_group()
+    codec_group.add_argument('--hwcodec', dest='hwcodec', action='store_true',
+                             help='Build hardware codecs (default; Linux needs libva-dev).')
+    codec_group.add_argument('--no-hwcodec', dest='hwcodec', action='store_false',
+                             help='Build a software-only binary.')
+    parser.set_defaults(hwcodec=None)
+    vram_group = parser.add_mutually_exclusive_group()
+    vram_group.add_argument('--vram', dest='vram', action='store_true',
+                            help='Enable the Windows x86/x64 GPU texture codec path.')
+    vram_group.add_argument('--no-vram', dest='vram', action='store_false',
+                            help='Disable the GPU texture path; retain ordinary hardware codecs.')
+    parser.set_defaults(vram=None)
     parser.add_argument(
         '--portable',
         action='store_true',
@@ -318,9 +319,15 @@ def linux_packaging_branch():
 
 def get_features(args):
     features = ['inline'] if not args.flutter else []
-    if args.hwcodec:
+    arch = platform.machine().lower()
+    # Match the CI software-only RISC-V target and the legacy Linux ARMv7 Sciter build.
+    default_hwcodec = not (not (windows or osx) and
+                           (arch.startswith('riscv') or (arch.startswith('armv7') and not args.flutter)))
+    hwcodec = default_hwcodec if args.hwcodec is None else args.hwcodec
+    if hwcodec:
         features.append('hwcodec')
-    if args.vram:
+    vram_default = windows and arch in ('amd64', 'x86_64', 'x86', 'i386', 'i686')
+    if hwcodec and (args.vram if args.vram is not None else vram_default):
         features.append('vram')
     if args.flutter:
         features.append('flutter')
@@ -879,6 +886,10 @@ def build_flutter_windows(version, features, skip_portable_pack):
     os.chdir('..')
     shutil.copy2('target/release/deps/dylib_virtual_display.dll',
                  flutter_build_dir_2)
+    # Verify the actual package's DLL on the native x64 builder before creating
+    # the installer. ARM64 CI may use an emulated Python and needs its own loader.
+    if platform.machine().lower() in ('amd64', 'x86_64'):
+        system2(f'"{sys.executable}" .github/scripts/check_windows_native_loader.py "{flutter_build_dir_2}libzzdesk.dll"')
     if skip_portable_pack:
         return
     os.chdir('libs/portable')
