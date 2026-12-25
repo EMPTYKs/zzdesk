@@ -501,13 +501,16 @@ class BlockableOverlay extends StatelessWidget {
 
       /// middle layer
       OverlayEntry(
-          builder: (context) => Obx(() => Listener(
-              onPointerDown: (_) {
-                state.onMiddleBlockedClick?.call();
-              },
-              child: Container(
-                  color:
-                      state.middleBlocked.value ? Colors.transparent : null)))),
+          builder: (context) => Obx(() => IgnorePointer(
+              ignoring: !state.middleBlocked.value,
+              child: Listener(
+                  onPointerDown: (_) {
+                    state.onMiddleBlockedClick?.call();
+                  },
+                  child: Container(
+                      color: state.middleBlocked.value
+                          ? Colors.transparent
+                          : null))))),
     ];
 
     if (upperLayer != null) {
