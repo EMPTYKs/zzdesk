@@ -75,7 +75,7 @@ jobs:
         env:
           VCPKG_ROOT: /Users/runner/work/zzdesk/zzdesk/vcpkg
         run: |
-          $VCPKG_ROOT/vcpkg install --triplet arm64-ios --x-install-root="$VCPKG_ROOT/installed"
+          brew install nasm && $VCPKG_ROOT/vcpkg install --triplet arm64-ios --x-install-root="$VCPKG_ROOT/installed"
 
       - name: Install dependencies
         run: |
