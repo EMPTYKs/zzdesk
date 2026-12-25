@@ -727,12 +727,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   // stack. The mouse-mode virtual mouse stays inside the region: see getBodyForMobile.
   Widget withKeyHelpTools(Widget body) => Stack(children: [
         Positioned.fill(child: body),
-        Obx(() {
-          return KeyHelpTools(
-              keyboardIsVisible:
-                  keyboardVisibilityController.isVisible && _showEdit,
-              showGestureHelp: _showGestureHelp);
-        }),
+        KeyHelpTools(
+            keyboardIsVisible: keyboardVisibilityController.isVisible && _showEdit,
+            showGestureHelp: _showGestureHelp),
         if (showCursorPaint) CursorPaint(widget.id),
         if (gFFI.ffiModel.touchMode)
           FloatingMouse(
