@@ -36,15 +36,6 @@ class _Binding extends Fake implements ZzdeskImpl {
   String getLocalFlutterOption({required String k, dynamic hint}) => '';
 
   @override
-  bool isDisableAccount({dynamic hint}) => false;
-
-  @override
-  bool isDisableAb({dynamic hint}) => false;
-
-  @override
-  bool isDisableGroupPanel({dynamic hint}) => false;
-
-  @override
   bool isCustomClient({dynamic hint}) => false;
 }
 

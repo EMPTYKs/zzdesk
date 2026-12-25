@@ -41,10 +41,39 @@ if(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm" AND VCPKG_TARGET_IS_LINUX)
   set(aom_target_cpu "-DENABLE_NEON=OFF")
 endif()
 
+# The Android NDK ships clang as the assembler driver, but aom's CMake
+# hard-codes the GNU assembler name `as` for non-Darwin/Windows targets and
+# that binary does not exist in modern NDKs. Point ASM at the NDK clang so
+# the enable_language(ASM) probe succeeds on Android.
+set(aom_asm_opt "")
+if(VCPKG_TARGET_IS_ANDROID)
+  if(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm64")
+    set(aom_asm_triplet "aarch64-linux-android")
+  elseif(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm")
+    set(aom_asm_triplet "armv7a-linux-androideabi")
+  elseif(VCPKG_TARGET_ARCHITECTURE STREQUAL "x64")
+    set(aom_asm_triplet "x86_64-linux-android")
+  elseif(VCPKG_TARGET_ARCHITECTURE STREQUAL "x86")
+    set(aom_asm_triplet "i686-linux-android")
+  endif()
+  if(VCPKG_HOST_IS_WINDOWS)
+    set(aom_asm_glob_suffix ".cmd")
+  else()
+    set(aom_asm_glob_suffix "")
+  endif()
+  file(GLOB aom_asm_compiler_list
+       "$ENV{ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/*/bin/${aom_asm_triplet}*-clang${aom_asm_glob_suffix}")
+  if(aom_asm_compiler_list)
+    list(GET aom_asm_compiler_list 0 aom_asm_compiler)
+    set(aom_asm_opt "-DCMAKE_ASM_COMPILER=${aom_asm_compiler}")
+  endif()
+endif()
+
 vcpkg_cmake_configure(
     SOURCE_PATH ${SOURCE_PATH}
     OPTIONS
         ${aom_target_cpu}
+        ${aom_asm_opt}
         -DENABLE_DOCS=OFF
         -DENABLE_EXAMPLES=OFF
         -DENABLE_TESTDATA=OFF

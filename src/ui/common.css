@@ -252,55 +252,6 @@ header caption {
 }
 }
 
-div.chatbox {
-  size: *;
-}
-
-div.chatbox div.send svg {
-  size: 16px;
-}
-
-div.chatbox div.send span:active {
-  opacity: 0.5;
-}
-
-div.chatbox div.send span {
-  display: inline-block;
-  padding: 6px;
-}
-
-div.chatbox .msgs {
-  border: none;
-  size: *;
-  border-bottom: color(border) 1px solid;
-  overflow-x: hidden;
-  overflow-y: scroll-indicator;
-  border-spacing: 1em;
-  padding: 1em;
-}
-
-div.chatbox div.send {
-  flow: horizontal;
-  height: 30px;
-  padding: 5px;
-}
-
-div.chatbox div.send input {
-  height: 20px !important;
-}
-
-div.chatbox div.name {
-  color: color(dark-green);
-}
-
-div.chatbox div.right-side div {
-  text-align: right;
-}
-
-div.chatbox div.text {
-    margin-top: 0.5em;
-}
-
 @media platform != "OSX" {
 header .window-toolbar {
   width: max-content;

@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:zzdesk/common/widgets/api_server_warning.dart';
 import 'package:zzdesk/common/widgets/setting_widgets.dart';
 import 'package:zzdesk/common/widgets/toolbar.dart';
 import 'package:get/get.dart';
@@ -164,32 +163,6 @@ void showServerSettingsWithValue(
                         relayServerMsg.value),
                     SizedBox(height: 8),
                   ],
-                  buildField(
-                    translate('API Server'),
-                    apiCtrl,
-                    apiServerMsg.value,
-                    validator: (v) {
-                      if (v != null && v.isNotEmpty) {
-                        if (!(v.startsWith('http://') ||
-                            v.startsWith("https://"))) {
-                          return translate("invalid_http");
-                        }
-                      }
-                      return null;
-                    },
-                  ),
-                  Padding(
-                    padding: EdgeInsetsDirectional.only(
-                      start: isDesktop || isWeb ? labelWidth + labelSpacing : 0,
-                    ),
-                    child: ApiServerWarning(
-                      controller: apiCtrl,
-                      idController: idCtrl,
-                      message: translate('api_server_connection_tip'),
-                      emptyMessage: translate('api_server_empty_tip'),
-                    ),
-                  ),
-                  SizedBox(height: 8),
                   buildField('Key', keyCtrl, ''),
                   if (isInProgress)
                     Padding(

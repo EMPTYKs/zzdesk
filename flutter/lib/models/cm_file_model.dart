@@ -70,7 +70,6 @@ class CmFileModel {
     if (job == null) {
       job = CmFileLog();
       jobTable.add(job);
-      _addUnread(data.connId);
     }
     job.id = data.id;
     job.action =
@@ -109,49 +108,16 @@ class CmFileModel {
     try {
       dynamic d = jsonDecode(log);
       FileActionLog data = FileActionLog.fromJson(d);
-      Client? client =
-          gFFI.serverModel.clients.firstWhereOrNull((e) => e.id == data.connId);
       var jobTable = _jobTables[data.connId];
       if (jobTable == null) {
         debugPrint("jobTable should not be null");
         return;
-      }
-      int removeUnreadCount = 0;
-      if (data.dir) {
-        bool isChild(String parent, String child) {
-          if (child.startsWith(parent) && child.length > parent.length) {
-            final suffix = child.substring(parent.length);
-            return suffix.startsWith('/') || suffix.startsWith('\\');
-          }
-          return false;
-        }
-
-        removeUnreadCount = jobTable
-            .where((e) =>
-                e.action == CmFileAction.remove &&
-                isChild(data.path, e.fileName))
-            .length;
-        jobTable.removeWhere((e) =>
-            e.action == CmFileAction.remove && isChild(data.path, e.fileName));
       }
       jobTable.add(CmFileLog()
         ..id = data.id
         ..fileName = data.path
         ..action = CmFileAction.remove
         ..state = JobState.done);
-      final currentSelectedTab =
-          gFFI.serverModel.tabController.state.value.selectedTabInfo;
-      if (!(gFFI.chatModel.isShowCMSidePage &&
-          currentSelectedTab.key == data.connId.toString())) {
-        // Wrong number if unreadCount changes during deletion, which rarely happens
-        RxInt? rx = client?.unreadChatMessageCount;
-        if (rx != null) {
-          if (rx.value >= removeUnreadCount) {
-            rx.value -= removeUnreadCount;
-          }
-          rx.value += 1;
-        }
-      }
       jobTable.refresh();
     } catch (e) {
       debugPrint('$e');
@@ -172,7 +138,6 @@ class CmFileModel {
         ..fileName = data.path
         ..action = CmFileAction.createDir
         ..state = JobState.done);
-      _addUnread(data.connId);
       jobTable.refresh();
     } catch (e) {
       debugPrint('$e');
@@ -194,23 +159,12 @@ class CmFileModel {
         ..fileName = fileName
         ..action = CmFileAction.rename
         ..state = JobState.done);
-      _addUnread(data.connId);
       jobTable.refresh();
     } catch (e) {
       debugPrint('$e');
     }
   }
 
-  _addUnread(int connId) {
-    Client? client =
-        gFFI.serverModel.clients.firstWhereOrNull((e) => e.id == connId);
-    final currentSelectedTab =
-        gFFI.serverModel.tabController.state.value.selectedTabInfo;
-    if (!(gFFI.chatModel.isShowCMSidePage &&
-        currentSelectedTab.key == connId.toString())) {
-      client?.unreadChatMessageCount.value += 1;
-    }
-  }
 }
 
 enum CmFileAction {

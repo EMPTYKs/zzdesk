@@ -47,8 +47,8 @@ https://github.com/zzdesk/zzdesk/blob/master/AGENTS.md#end-to-end-tests-on-a-pla
 - A direct connection between two peers on the same runner needs no server: before
   the first start of the controlled peer, write `password` in its ZZDesk.toml and
   `direct-server = 'Y'`, `custom-rendezvous-server = '127.0.0.1'` in its ZZDesk2.toml,
-  start it, then connect to 127.0.0.1:21118 with `--connect ... --password <pw>`. An
-  Android emulator connects to a peer on its runner at 10.0.2.2:21118.
+  start it, then connect to 127.0.0.1:31118 with `--connect ... --password <pw>`. An
+  Android emulator connects to a peer on its runner at 10.0.2.2:31118.
 - If this PR changes what one peer sends to another (protocol fields, clipboard data,
   option values), also connect an official older release to this build, in each direction
   the change affects, and say which release you used.

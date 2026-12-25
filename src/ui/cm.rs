@@ -49,10 +49,6 @@ impl InvokeUiCM for SciterHandler {
         }
     }
 
-    fn new_message(&self, id: i32, text: String) {
-        self.call("newMessage", &make_args!(id, text));
-    }
-
     fn change_theme(&self, dark: String) {
         self.call("changeTheme", &make_args!(dark));
     }
@@ -138,10 +134,6 @@ impl SciterConnectionManager {
         crate::ui_cm_interface::authorize(id);
     }
 
-    fn send_msg(&self, id: i32, text: String) {
-        crate::ui_cm_interface::send_chat(id, text);
-    }
-
     fn t(&self, name: String) -> String {
         crate::client::translate(name)
     }
@@ -187,7 +179,6 @@ impl sciter::EventHandler for SciterConnectionManager {
         fn quit();
         fn authorize(i32);
         fn switch_permission(i32, String, bool);
-        fn send_msg(i32, String);
         fn can_elevate();
         fn elevate_portable(i32);
         fn get_option(String);

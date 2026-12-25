@@ -119,10 +119,10 @@ pub const RENDEZVOUS_SERVERS: &[&str] = &["101.132.158.66"];
 // so clients connect without entering a key manually.
 pub const RS_PUB_KEY: &str = "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=";
 
-pub const RENDEZVOUS_PORT: i32 = 21116;
-pub const RELAY_PORT: i32 = 21117;
-pub const WS_RENDEZVOUS_PORT: i32 = 21118;
-pub const WS_RELAY_PORT: i32 = 21119;
+pub const RENDEZVOUS_PORT: i32 = 31116;
+pub const RELAY_PORT: i32 = 31117;
+pub const WS_RENDEZVOUS_PORT: i32 = 31118;
+pub const WS_RELAY_PORT: i32 = 31119;
 
 #[inline]
 pub fn is_service_ipc_postfix(postfix: &str) -> bool {
@@ -498,6 +498,21 @@ fn patch(path: PathBuf) -> PathBuf {
     path
 }
 
+/// Move a cached rendezvous address off the legacy default port so existing configs
+/// keep working after the port change.
+fn migrate_legacy_rendezvous_port(rendezvous_server: &mut String) -> bool {
+    const LEGACY_RENDEZVOUS_PORT: i32 = 21116;
+    if let Some((host, port)) =
+        crate::socket_client::split_host_port(rendezvous_server.as_str())
+    {
+        if port == LEGACY_RENDEZVOUS_PORT {
+            *rendezvous_server = format!("{}:{}", host, RENDEZVOUS_PORT);
+            return true;
+        }
+    }
+    false
+}
+
 impl Config2 {
     fn load() -> Config2 {
         let mut config = Config::load_::<Config2>("2");
@@ -513,6 +528,7 @@ impl Config2 {
             decrypt_str_or_original(&config.unlock_pin, PASSWORD_ENC_VERSION);
         config.unlock_pin = unlock_pin;
         store |= store2;
+        store |= migrate_legacy_rendezvous_port(&mut config.rendezvous_server);
         if store {
             config.store();
         }

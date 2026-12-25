@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:dash_chat_2/dash_chat_2.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,7 +9,7 @@ import 'package:zzdesk/common/widgets/keyboard_shortcuts/shortcut_constants.dart
 import 'package:zzdesk/common/widgets/toolbar.dart';
 import 'package:zzdesk/generated_bridge.dart';
 import 'package:zzdesk/consts.dart';
-import 'package:zzdesk/models/chat_model.dart';
+import 'package:zzdesk/models/session_ui_model.dart';
 import 'package:zzdesk/models/input_model.dart';
 import 'package:zzdesk/models/local_flutter_shortcuts.dart';
 import 'package:zzdesk/models/model.dart';
@@ -18,31 +17,14 @@ import 'package:zzdesk/models/platform_model.dart';
 import 'package:zzdesk/models/shortcut_model.dart';
 import 'package:uuid/uuid.dart';
 
-class _ChatBinding extends Fake implements ZzdeskImpl {
-  final sent = <(SessionID, String)>[];
-  final cmSent = <(int, String)>[];
-
+class _FakeBinding extends Fake implements ZzdeskImpl {
   @override
   String translate(
           {required String name, required String locale, dynamic hint}) =>
       name;
-
-  @override
-  Future<void> sessionSendChat(
-      {required SessionID sessionId,
-      required String text,
-      dynamic hint}) async {
-    sent.add((sessionId, text));
-  }
-
-  @override
-  Future<void> cmSendChat(
-      {required int connId, required String msg, dynamic hint}) async {
-    cmSent.add((connId, msg));
-  }
 }
 
-class _ToolbarBinding extends _ChatBinding {
+class _ToolbarBinding extends _FakeBinding {
   String option = '';
   int voiceCallRequests = 0;
   @override
@@ -54,8 +36,6 @@ class _ToolbarBinding extends _ChatBinding {
   @override
   String mainGetBuildinOption({required String key, dynamic hint}) =>
       key == option ? 'Y' : '';
-  @override
-  bool isDisableAccount({dynamic hint}) => false;
   @override
   int versionToNumber({required String v, dynamic hint}) => 1;
   @override
@@ -71,19 +51,7 @@ class _ToolbarBinding extends _ChatBinding {
       key == 'is_screenshot_supported' ? 'true' : null;
 }
 
-class _Chat extends ChatModel {
-  _Chat(FFI session) : super(WeakReference(session));
-
-  final opened = <MessageKey>[];
-
-  @override
-  void toggleChatOverlay(
-      {Offset? chatInitPos, bool requestSoftKeyboard = true}) {
-    opened.add(currentKey);
-  }
-}
-
-class _LegacyBinding extends _ChatBinding {
+class _LegacyBinding extends _FakeBinding {
   @override
   String mainGetBuildinOption({required String key, dynamic hint}) => '';
 
@@ -202,7 +170,7 @@ class _Session extends Fake implements FFI {
   @override
   late final FfiModel ffiModel = FfiModel(WeakReference(this));
   @override
-  late final _Chat chatModel = _Chat(this);
+  late final SessionUiModel sessionUiModel = SessionUiModel(WeakReference(this));
   @override
   late final ElevationModel elevationModel = ElevationModel(WeakReference(this));
   @override
@@ -426,20 +394,17 @@ void main() {
     (kOptionHideToolbarDisplaySettings, kShortcutActionToggleMute),
     (kOptionHideToolbarKeyboardSettings, kShortcutActionKeyboardModeMap),
   ]) {
-    test('$option blocks $action but allows text chat',
-        () async {
+    test('$option blocks $action', () async {
       final binding = _ToolbarBinding();
       platformFFI.setBindingForTesting(binding);
       final calls = <String>[];
       model.register(action, () => calls.add(action));
-      model.register(kShortcutActionToggleChat, () => calls.add('chat'));
       model.onTriggered(action);
       await pumpEventQueue();
       binding.option = option;
       model.onTriggered(action);
-      model.onTriggered(kShortcutActionToggleChat);
       await pumpEventQueue();
-      expect(calls, [action, 'chat']);
+      expect(calls, [action]);
     });
   }
 
@@ -454,32 +419,6 @@ void main() {
     model.onTriggered(kShortcutActionToggleVoiceCall);
     await pumpEventQueue();
     expect(binding.voiceCallRequests, 1);
-  });
-
-  test('fresh Chat shortcut sends through its outgoing session', () async {
-    final binding = _ChatBinding();
-    platformFFI.setBindingForTesting(binding);
-    final chat = session.chatModel;
-    addTearDown(() {
-      chat.dispose();
-      chat.inputNode.dispose();
-      session.ffiModel.dispose();
-    });
-    expect(chat.currentKey.isOut, isFalse);
-    expect(chat.messages, isEmpty);
-    registerSessionShortcutActions(session);
-
-    model.onTriggered(kShortcutActionToggleChat);
-    await pumpEventQueue();
-    chat.send(ChatMessage(
-        text: 'first message', user: chat.me, createdAt: DateTime.now()));
-    await pumpEventQueue();
-
-    expect(binding.sent, [(session.sessionId, 'first message')]);
-    expect(binding.cmSent, isEmpty);
-    expect(chat.opened, [MessageKey(session.id, ChatModel.clientModeID)]);
-    expect(
-        chat.messages.keys, [MessageKey(session.id, ChatModel.clientModeID)]);
   });
 
   test('a removed menu action cannot run its cached callback', () async {

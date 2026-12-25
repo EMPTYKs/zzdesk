@@ -7,7 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:zzdesk/common/widgets/audio_input.dart';
 import 'package:zzdesk/consts.dart';
 import 'package:zzdesk/desktop/widgets/tabbar_widget.dart';
-import 'package:zzdesk/models/chat_model.dart';
+import 'package:zzdesk/models/session_ui_model.dart';
 import 'package:zzdesk/models/cm_file_model.dart';
 import 'package:zzdesk/utils/platform_channel.dart';
 import 'package:get/get.dart';
@@ -17,7 +17,6 @@ import 'package:window_manager/window_manager.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../common.dart';
-import '../../common/widgets/chat_page.dart';
 import '../../models/file_model.dart';
 import '../../models/platform_model.dart';
 import '../../models/server_model.dart';
@@ -89,7 +88,7 @@ class _DesktopServerPageState extends State<DesktopServerPage>
     return MultiProvider(
       providers: [
         ChangeNotifierProvider.value(value: gFFI.serverModel),
-        ChangeNotifierProvider.value(value: gFFI.chatModel),
+        ChangeNotifierProvider.value(value: gFFI.sessionUiModel),
       ],
       child: Consumer<ServerModel>(
         builder: (context, serverModel, child) {
@@ -133,19 +132,12 @@ class ConnectionManagerState extends State<ConnectionManager>
         final client =
             gFFI.serverModel.clients.firstWhereOrNull((e) => e.id == client_id);
         if (client != null) {
-          gFFI.chatModel.changeCurrentKey(MessageKey(client.peerId, client.id));
-          if (client.unreadChatMessageCount.value > 0) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              client.unreadChatMessageCount.value = 0;
-              gFFI.chatModel.showChatPage(MessageKey(client.peerId, client.id));
-            });
-          }
           windowManager.setTitle(getWindowNameWithId(client.peerId));
           gFFI.cmFileModel.updateCurrentClientId(client.id);
         }
       }
     };
-    gFFI.chatModel.isConnManager = true;
+    gFFI.sessionUiModel.isConnManager = true;
   }
 
   @override
@@ -217,8 +209,6 @@ class ConnectionManagerState extends State<ConnectionManager>
                         message: key,
                         waitDuration: Duration(seconds: 1),
                         child: label),
-                    unreadMessageCountBuilder(client?.unreadChatMessageCount)
-                        .marginOnly(left: 4),
                   ],
                 );
               },
@@ -226,27 +216,27 @@ class ConnectionManagerState extends State<ConnectionManager>
                 builder: (context, constrains) {
                   var borderWidth = 0.0;
                   if (constrains.maxWidth >
-                      kConnectionManagerWindowSizeClosedChat.width) {
-                    borderWidth = kConnectionManagerWindowSizeOpenChat.width -
+                      kConnectionManagerWindowSizeCollapsed.width) {
+                    borderWidth = kConnectionManagerWindowSizeExpanded.width -
                         constrains.maxWidth;
                   } else {
-                    borderWidth = kConnectionManagerWindowSizeClosedChat.width -
+                    borderWidth = kConnectionManagerWindowSizeCollapsed.width -
                         constrains.maxWidth;
                   }
                   if (borderWidth < 0 || borderWidth > 50) {
                     borderWidth = 0;
                   }
                   final realClosedWidth =
-                      kConnectionManagerWindowSizeClosedChat.width -
+                      kConnectionManagerWindowSizeCollapsed.width -
                           borderWidth;
-                  final realChatPageWidth =
+                  final sidePageWidth =
                       constrains.maxWidth - realClosedWidth;
                   final row = Row(children: [
                     if (constrains.maxWidth >
-                        kConnectionManagerWindowSizeClosedChat.width)
-                      Consumer<ChatModel>(
+                        kConnectionManagerWindowSizeCollapsed.width)
+                      Consumer<SessionUiModel>(
                           builder: (_, model, child) => SizedBox(
-                                width: realChatPageWidth,
+                                width: sidePageWidth,
                                 child: allowRemoteCMModification()
                                     ? buildSidePage()
                                     : buildRemoteBlock(
@@ -284,9 +274,8 @@ class ConnectionManagerState extends State<ConnectionManager>
     final clientType = gFFI.serverModel.clients[selected].type_();
     if (clientType == ClientType.file) {
       return _FileTransferLogPage();
-    } else {
-      return ChatPage(type: ChatPageType.desktopCM);
     }
+    return Offstage();
   }
 
   Widget _buildKeyEventBlock(Widget child) {
@@ -555,22 +544,11 @@ class _CmHeaderState extends State<_CmHeader>
             ),
           ),
           Offstage(
-            offstage: !client.authorized ||
-                (client.type_() != ClientType.remote &&
-                    client.type_() != ClientType.file &&
-                    client.type_() != ClientType.camera),
+            offstage: !client.authorized || client.type_() != ClientType.file,
             child: IconButton(
-              onPressed: () => checkClickTime(client.id, () {
-                if (client.type_() == ClientType.file) {
-                  gFFI.chatModel.toggleCMFilePage();
-                } else {
-                  gFFI.chatModel
-                      .toggleCMChatPage(MessageKey(client.peerId, client.id));
-                }
-              }),
-              icon: SvgPicture.asset(client.type_() == ClientType.file
-                  ? 'assets/file_transfer.svg'
-                  : 'assets/chat2.svg'),
+              onPressed: () =>
+                  checkClickTime(client.id, () => gFFI.sessionUiModel.toggleCMFilePage()),
+              icon: SvgPicture.asset('assets/file_transfer.svg'),
               splashRadius: kDesktopIconButtonSplashRadius,
             ),
           )
@@ -940,7 +918,7 @@ class _CmControlPanel extends StatelessWidget {
                                   ),
                                   constraints: BoxConstraints(
                                       maxWidth:
-                                          kConnectionManagerWindowSizeClosedChat
+                                          kConnectionManagerWindowSizeCollapsed
                                                   .width -
                                               80),
                                 ),
@@ -968,39 +946,6 @@ class _CmControlPanel extends StatelessWidget {
                     size: 14,
                   ),
                   text: "Stop voice call",
-                  textColor: Colors.white,
-                ),
-              )
-            ],
-          ),
-        ),
-        Offstage(
-          offstage: !client.incomingVoiceCall,
-          child: Row(
-            children: [
-              Expanded(
-                child: buildButton(context,
-                    color: MyTheme.accent,
-                    onClick: () => handleVoiceCall(true),
-                    icon: Icon(
-                      Icons.call_rounded,
-                      color: Colors.white,
-                      size: 14,
-                    ),
-                    text: "Accept",
-                    textColor: Colors.white),
-              ),
-              Expanded(
-                child: buildButton(
-                  context,
-                  color: Colors.red,
-                  onClick: () => handleVoiceCall(false),
-                  icon: Icon(
-                    Icons.phone_disabled_rounded,
-                    color: Colors.white,
-                    size: 14,
-                  ),
-                  text: "Dismiss",
                   textColor: Colors.white,
                 ),
               )

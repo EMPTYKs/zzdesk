@@ -26,7 +26,6 @@ remote = open('src/ui/remote.html').read() \
     .replace('include "port_forward.tis";', open('src/ui/port_forward.tis').read()) \
     .replace('include "printer.tis";', open('src/ui/printer.tis').read())
 
-chatbox = open('src/ui/chatbox.html').read()
 install = open('src/ui/install.html').read().replace('include "install.tis";', open('src/ui/install.tis').read())
 
 cm = open('src/ui/cm.html').read() \
@@ -46,7 +45,6 @@ with open('src/ui/inline.rs', 'wt') as fh:
     fh.write('const _COMMON_TIS: ' + compress(strip(common_tis)) + ';\n')
     fh.write('const _INDEX: ' + compress(strip(index)) + ';\n')
     fh.write('const _REMOTE: ' + compress(strip(remote)) + ';\n')
-    fh.write('const _CHATBOX: ' + compress(strip(chatbox)) + ';\n')
     fh.write('const _INSTALL: ' + compress(strip(install)) + ';\n')
     fh.write('const _CONNECTION_MANAGER: ' + compress(strip(cm)) + ';\n')
     fh.write('''
@@ -70,10 +68,6 @@ pub fn get_remote() -> String {
 #[inline]
 pub fn get_install() -> String {
     replace(&_INSTALL[..])
-}
-#[inline]
-pub fn get_chatbox() -> String {
-    replace(&_CHATBOX[..])
 }
 #[inline]
 pub fn get_cm() -> String {

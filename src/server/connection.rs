@@ -54,7 +54,7 @@ use base::{
 use scrap::android::{call_main_service_key_event, call_main_service_pointer_input};
 use scrap::camera;
 use serde_derive::Serialize;
-use serde_json::{json, value::Value};
+use serde_json::json;
 use std::{
     collections::HashSet,
     net::{IpAddr, Ipv6Addr},
@@ -335,33 +335,19 @@ impl AuthConnType {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(i64)]
-enum ConnAuditPrimaryAuth {
-    None = 0,
-    Click = 1,
-    TemporaryPassword = 2,
-    PermanentPassword = 3,
-    SwitchSides = 4,
-}
-
-impl ConnAuditPrimaryAuth {
-    fn as_i64(self) -> i64 {
-        self as i64
-    }
+enum PrimaryAuthMethod {
+    None,
+    Click,
+    TemporaryPassword,
+    PermanentPassword,
+    SwitchSides,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(i64)]
-enum ConnAuditTwoFactor {
-    None = 0,
-    Totp = 1,
-    TrustedDevice = 2,
-}
-
-impl ConnAuditTwoFactor {
-    fn as_i64(self) -> i64 {
-        self as i64
-    }
+enum TwoFactorMethod {
+    None,
+    Totp,
+    TrustedDevice,
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -443,16 +429,12 @@ pub struct Connection<'a> {
     tx_input: std_mpsc::Sender<MessageInput>,
     // handle input messages
     video_ack_required: bool,
-    server_audit_conn: String,
-    server_audit_file: String,
-    controlled_context: Option<ControlledContext>,
     lr: LoginRequest,
     // Authentication retries may update credentials, but not the requested session scope.
     // A digest, so no peer-controlled strings are retained.
     login_scope: Option<[u8; 32]>,
     peer_argb: u32,
     session_last_recv_time: Option<Arc<Mutex<Instant>>>,
-    chat_unanswered: bool,
     file_transferred: bool,
     #[cfg(windows)]
     portable: PortableState,
@@ -479,11 +461,8 @@ pub struct Connection<'a> {
     multi_ui_session: bool,
     tx_from_authed: mpsc::UnboundedSender<ipc::Data>,
     printer_data: Vec<(Instant, String, Vec<u8>)>,
-    // For post requests that need to be sent sequentially.
-    // eg. post_conn_audit
-    tx_post_seq: mpsc::UnboundedSender<(String, Value)>,
-    conn_audit_primary_auth: ConnAuditPrimaryAuth,
-    conn_audit_two_factor: ConnAuditTwoFactor,
+    primary_auth_method: PrimaryAuthMethod,
+    two_factor_method: TwoFactorMethod,
     // Tracks read job IDs delegated to CM process.
     // When a read job is delegated to CM (via FS::ReadFile), the job id is added here.
     // Used to filter stale responses (FileBlockFromCM, FileReadDone, etc.) for
@@ -589,7 +568,7 @@ impl Connection<'_> {
     ) -> (Option<Duration>, Option<UnauthorizedID>) {
         let super::ConnectionMeta {
             control_permissions,
-            controlled_context,
+            controlled_context: _,
             is_kcp,
         } = meta;
         // Android is not supported yet, so we always set control_permissions to None.
@@ -613,10 +592,6 @@ impl Connection<'_> {
         let (tx_input, _rx_input) = std_mpsc::channel();
         let (tx_from_authed, mut rx_from_authed) = mpsc::unbounded_channel::<ipc::Data>();
         let mut hbbs_rx = crate::hbbs_http::sync::signal_receiver();
-        let (tx_post_seq, rx_post_seq) = mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            Self::post_seq_loop(rx_post_seq).await;
-        });
 
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let tx_cloned = tx.clone();
@@ -676,14 +651,10 @@ impl Connection<'_> {
             show_my_cursor: false,
             tx_input,
             video_ack_required: false,
-            server_audit_conn: "".to_owned(),
-            server_audit_file: "".to_owned(),
-            controlled_context,
             lr: Default::default(),
             login_scope: None,
             peer_argb: 0u32,
             session_last_recv_time: None,
-            chat_unanswered: false,
             file_transferred: false,
             #[cfg(windows)]
             portable: Default::default(),
@@ -711,7 +682,6 @@ impl Connection<'_> {
             retina: Retina::default(),
             tx_from_authed,
             printer_data: Vec::new(),
-            tx_post_seq,
             cm_read_job_ids: HashSet::new(),
             terminal_service_id: "".to_owned(),
             terminal_persistent: false,
@@ -719,8 +689,8 @@ impl Connection<'_> {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             terminal_user_token: None,
             terminal_generic_service: None,
-            conn_audit_primary_auth: ConnAuditPrimaryAuth::None,
-            conn_audit_two_factor: ConnAuditTwoFactor::None,
+            primary_auth_method: PrimaryAuthMethod::None,
+            two_factor_method: TwoFactorMethod::None,
         };
         let addr = hbb_common::try_into_v4(addr);
         if !conn.on_open(addr).await {
@@ -813,7 +783,7 @@ impl Connection<'_> {
                 Some(data) = rx_from_cm.recv() => {
                     match data {
                         ipc::Data::Authorize => {
-                            conn.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::Click);
+                            conn.set_primary_auth_method(PrimaryAuthMethod::Click);
                             conn.trusted_device = None;
                             conn.require_2fa.take();
                             if !conn.send_logon_response_and_keep_alive().await {
@@ -824,7 +794,6 @@ impl Connection<'_> {
                             }
                         }
                         ipc::Data::Close => {
-                            conn.chat_unanswered = false; // seen
                             conn.file_transferred = false; //seen
                             manual_disconnect = true;
                             conn.send_close_reason_no_retry("").await;
@@ -838,7 +807,6 @@ impl Connection<'_> {
                         // what puts the peer back on the login screen a moment later.
                         #[cfg(target_os = "linux")]
                         ipc::Data::CmWindowClosed => {
-                            conn.chat_unanswered = false; // seen
                             conn.file_transferred = false; //seen
                             conn.on_close("connection manager window closed", true).await;
                             break;
@@ -849,17 +817,6 @@ impl Connection<'_> {
                                 conn.on_close(&format!("connection manager error: {}", e), false).await;
                                 break;
                             }
-                        }
-                        ipc::Data::ChatMessage{text} => {
-                            let mut misc = Misc::new();
-                            misc.set_chat_message(ChatMessage {
-                                text,
-                                ..Default::default()
-                            });
-                            let mut msg_out = Message::new();
-                            msg_out.set_misc(misc);
-                            conn.send(msg_out).await;
-                            conn.chat_unanswered = false;
                         }
                         ipc::Data::SwitchPermission{name, enabled} => {
                             log::info!("Change permission {} -> {}", name, enabled);
@@ -999,17 +956,7 @@ impl Connection<'_> {
                                 continue;
                             }
                             match clip {
-                                clipboard::ClipboardFile::Files { files } => {
-                                    let files = files.into_iter().map(|(f, s)| {
-                                        (f, s as i64)
-                                    }).collect::<Vec<_>>();
-                                    conn.post_file_audit(
-                                        FileAuditType::RemoteSend,
-                                        "",
-                                        files,
-                                        json!({}),
-                                    );
-                                }
+                                clipboard::ClipboardFile::Files { .. } => {}
                                 _ => {
                                     allow_err!(conn.stream.send(&clip_2_msg(clip)).await);
                                 }
@@ -1348,9 +1295,6 @@ impl Connection<'_> {
             raii::AuthedConnID::check_remove_session(conn.inner.id(), conn.session_key());
         }
 
-        conn.post_conn_audit(json!({
-            "action": "close",
-        }));
         if let Some(s) = conn.server.upgrade() {
             let mut s = s.write().unwrap();
             s.remove_connection(&conn.inner);
@@ -1454,13 +1398,6 @@ impl Connection<'_> {
         log::debug!("Input thread exited");
     }
 
-    async fn post_seq_loop(mut rx: mpsc::UnboundedReceiver<(String, Value)>) {
-        while let Some((url, v)) = rx.recv().await {
-            allow_err!(Self::post_audit_async(url, v).await);
-        }
-        log::debug!("post_seq_loop exited");
-    }
-
     async fn try_port_forward_loop(
         &mut self,
         rx_from_cm: &mut mpsc::UnboundedReceiver<Data>,
@@ -1553,7 +1490,6 @@ impl Connection<'_> {
         let option = |k: &str| options.get(k).map(String::as_str).unwrap_or_default();
         if is_ip_blacklisted(addr.ip(), option(keys::OPTION_IP_BLACKLIST)) {
             self.send_login_error("Your ip is blocked by the peer").await;
-            self.post_alarm_audit(AlarmAuditType::IpBlacklist, json!({ "ip": addr.ip() }));
             return false;
         }
 
@@ -1572,10 +1508,6 @@ impl Connection<'_> {
         {
             self.send_login_error("Your ip is blocked by the peer")
                 .await;
-            self.post_alarm_audit(
-                AlarmAuditType::IpWhitelist, //"ip whitelist",
-                json!({ "ip":addr.ip() }),
-            );
             return false;
         }
         true
@@ -1606,10 +1538,6 @@ impl Connection<'_> {
         self.update_failure(failure, false, FAILURE_IDX_ID_WHITELIST);
         self.send_login_error_before_close("Your ID is blocked by the peer")
             .await;
-        self.post_alarm_audit(
-            AlarmAuditType::IdWhitelist,
-            json!({ "id": self.lr.my_id.clone(), "ip": self.ip.clone(), "name": self.lr.my_name.clone() }),
-        );
         false
     }
 
@@ -1657,270 +1585,23 @@ impl Connection<'_> {
         let mut msg_out = Message::new();
         msg_out.set_hash(self.hash.clone());
         self.send(msg_out).await;
-        self.get_api_server();
-        let mut audit = json!({
-            "ip": addr.ip(),
-            "action": "new",
-        });
-        if let Some(audit_ref) = self.conn_audit_ref() {
-            audit["conn_audit_ref"] = json!(audit_ref);
-        }
-        self.post_conn_audit(audit);
         true
     }
 
-    fn get_api_server(&mut self) {
-        self.server_audit_conn = crate::get_audit_server(
-            Config::get_option("api-server"),
-            Config::get_option("custom-rendezvous-server"),
-            "conn".to_owned(),
-        );
-        self.server_audit_file = crate::get_audit_server(
-            Config::get_option("api-server"),
-            Config::get_option("custom-rendezvous-server"),
-            "file".to_owned(),
-        );
+    fn set_primary_auth_method(&mut self, method: PrimaryAuthMethod) {
+        self.primary_auth_method = method;
     }
 
-    fn conn_audit_ref(&self) -> Option<&str> {
-        let audit_ref = self
-            .controlled_context
-            .as_ref()
-            .map(|c| c.conn_audit_ref.as_str())?;
-        if audit_ref.is_empty() {
-            None
-        } else {
-            Some(audit_ref)
-        }
+    fn set_two_factor_method(&mut self, two_factor: TwoFactorMethod) {
+        self.two_factor_method = two_factor;
     }
 
-    fn post_conn_audit(&self, v: Value) {
-        if self.server_audit_conn.is_empty() {
-            return;
-        }
-        let url = self.server_audit_conn.clone();
-        let mut v = v;
-        v["id"] = json!(Config::get_id());
-        v["uuid"] = json!(crate::encode64(hbb_common::get_uuid()));
-        v["conn_id"] = json!(self.inner.id);
-        v["session_id"] = json!(self.lr.session_id);
-        // Unique per record; the api server dedups retried posts by it.
-        v["nonce"] = json!(uuid::Uuid::new_v4().to_string());
-        allow_err!(self.tx_post_seq.send((url, v)));
-    }
-
-    fn get_files_for_audit(job_type: fs::JobType, mut files: Vec<FileEntry>) -> Vec<(String, i64)> {
-        files
-            .drain(..)
-            .map(|f| {
-                (
-                    if job_type == fs::JobType::Printer {
-                        "Remote print".to_owned()
-                    } else {
-                        f.name
-                    },
-                    f.size as _,
-                )
-            })
-            .collect()
-    }
-
-    fn post_file_audit(
-        &self,
-        r#type: FileAuditType,
-        path: &str,
-        files: Vec<(String, i64)>,
-        info: Value,
-    ) {
-        if self.server_audit_file.is_empty() {
-            return;
-        }
-        let url = self.server_audit_file.clone();
-        let file_num = files.len();
-        let mut files = files;
-        files.sort_by(|a, b| b.1.cmp(&a.1));
-        files.truncate(10);
-        let is_file = files.len() == 1 && files[0].0.is_empty();
-        let mut info = info;
-        info["ip"] = json!(self.ip.clone());
-        info["name"] = json!(self.lr.my_name.clone());
-        info["num"] = json!(file_num);
-        info["files"] = json!(files);
-        let v = json!({
-            "id":json!(Config::get_id()),
-            "uuid":json!(crate::encode64(hbb_common::get_uuid())),
-            "peer_id":json!(self.lr.my_id),
-            "conn_id":json!(self.inner.id()),
-            "type": r#type as i8,
-            "path":path,
-            "is_file":is_file,
-            "info":json!(info).to_string(),
-            "nonce": uuid::Uuid::new_v4().to_string(),
-        });
-        tokio::spawn(async move {
-            allow_err!(Self::post_audit_async(url, v).await);
-        });
-    }
-
-    fn post_alarm_audit(&self, typ: AlarmAuditType, info: Value) {
-        let url = crate::get_audit_server(
-            Config::get_option("api-server"),
-            Config::get_option("custom-rendezvous-server"),
-            "alarm".to_owned(),
-        );
-        if url.is_empty() {
-            return;
-        }
-        let mut v = Value::default();
-        v["id"] = json!(Config::get_id());
-        v["uuid"] = json!(crate::encode64(hbb_common::get_uuid()));
-        v["typ"] = json!(typ as i8);
-        v["info"] = serde_json::Value::String(info.to_string());
-        v["conn_id"] = json!(self.inner.id());
-        v["nonce"] = json!(uuid::Uuid::new_v4().to_string());
+    fn normalize_auth_fields(&mut self) {
         if matches!(
-            typ,
-            AlarmAuditType::IpWhitelist | AlarmAuditType::IdWhitelist | AlarmAuditType::IpBlacklist
+            self.primary_auth_method,
+            PrimaryAuthMethod::Click | PrimaryAuthMethod::SwitchSides
         ) {
-            if let Some(audit_ref) = self.conn_audit_ref() {
-                v["conn_audit_ref"] = json!(audit_ref);
-            }
-        }
-        tokio::spawn(async move {
-            allow_err!(Self::post_audit_async(url, v).await);
-        });
-    }
-
-    fn post_session_scope_violation_alarm(&self, message: &'static str) {
-        let conn_type = self
-            .authed_conn_type()
-            .map(AuthConnType::as_str)
-            .unwrap_or("unknown");
-        self.post_alarm_audit(
-            AlarmAuditType::SessionScopeViolation,
-            json!({
-                "id": self.lr.my_id.clone(),
-                "name": self.lr.my_name.clone(),
-                "ip": &self.ip,
-                "conn_type": conn_type,
-                "message": message,
-            }),
-        );
-    }
-
-    async fn post_audit_async(url: String, v: Value) -> ResultType<String> {
-        // Audit records are compliance evidence; retry transport errors and
-        // 5xx (e.g. a reverse proxy answering while the api server restarts)
-        // so transient failures don't silently drop them. A 4xx is a
-        // deterministic rejection and fails immediately.
-        //
-        // The delays, not the attempt count, are what cover the case this exists
-        // for: a proxy answering 502 during a restart fails fast, so without them
-        // every attempt lands within a few seconds and none outlives the restart.
-        //
-        // The window is bounded on the other side: the api server only remembers a
-        // record's nonce for five minutes, so a retry arriving after that expired
-        // would be stored a second time. Counting attempts cannot bound it - one
-        // attempt is already up to 84s (post_request_ retries the TLS handshake up
-        // to four times at 12s each, then the TCP-proxy fallback adds 36s), and a
-        // suspend between attempts stretches the wall clock without limit. So stop
-        // by elapsed time instead, early enough that the last attempt still lands
-        // inside the server's window.
-        const RETRY_DEADLINE: Duration = Duration::from_secs(120);
-        // One delay per retry, so the attempt count follows from the table and the
-        // two cannot drift apart.
-        const RETRY_BACKOFF_SECS: [u64; 2] = [10, 30];
-        const ATTEMPTS: usize = RETRY_BACKOFF_SECS.len() + 1;
-        let body = v.to_string();
-        let started = Instant::now();
-        let mut attempt = 0usize;
-        loop {
-            attempt += 1;
-            let (retryable, err) =
-                match crate::post_request_with_status(url.clone(), body.clone(), "").await {
-                    Ok((status, text)) => {
-                        if (200..300).contains(&status) {
-                            // Success is an empty body. hbbs reports handler
-                            // failures (e.g. a db write error) as 200 with an
-                            // {"error": ...} body - retryable: the server
-                            // releases the record's nonce when its write fails,
-                            // so trying again is what stores the record. Any
-                            // other nonempty body did not come from the audit
-                            // handler (a proxy interposing a 2xx maintenance
-                            // page, a malformed error) and must not be mistaken
-                            // for storage, so it is retried rather than dropped.
-                            if text.trim().is_empty() {
-                                return Ok(text);
-                            }
-                            let server_err = serde_json::from_str::<Value>(&text)
-                                .ok()
-                                .and_then(|v| v.get("error")?.as_str().map(|s| s.to_owned()))
-                                .filter(|e| !e.is_empty());
-                            let (label, detail) = match &server_err {
-                                Some(e) => ("server error", e.as_str()),
-                                None => ("unexpected response body", text.as_str()),
-                            };
-                            let brief: String = detail.chars().take(128).collect();
-                            (true, format!("{}: {}", label, brief))
-                        } else {
-                            let brief: String = text.chars().take(128).collect();
-                            // 408 and 429 are the transient 4xx: the request timed
-                            // out upstream, or a proxy is shedding load. Every other
-                            // 4xx is a deterministic rejection and retrying it would
-                            // only delay the log line.
-                            let transient = status >= 500 || status == 408 || status == 429;
-                            (transient, format!("status {}: {}", status, brief))
-                        }
-                    }
-                    Err(e) => (true, e.to_string()),
-                };
-            let elapsed = started.elapsed();
-            if !retryable || attempt >= ATTEMPTS || elapsed >= RETRY_DEADLINE {
-                log::error!(
-                    "Audit post dropped (attempt {}/{}, {:?} elapsed): {}",
-                    attempt,
-                    ATTEMPTS,
-                    elapsed,
-                    err
-                );
-                bail!("{}", err);
-            }
-            log::warn!(
-                "Audit post failed (attempt {}/{}): {}",
-                attempt,
-                ATTEMPTS,
-                err
-            );
-            // In range by construction: the guard above returns at ATTEMPTS.
-            time::sleep(Duration::from_secs(RETRY_BACKOFF_SECS[attempt - 1])).await;
-            // Re-checked after the delay so no attempt starts past the deadline;
-            // the check above alone would let one begin up to a backoff later.
-            if started.elapsed() >= RETRY_DEADLINE {
-                log::error!(
-                    "Audit post dropped (attempt {}/{}, deadline passed during backoff): {}",
-                    attempt,
-                    ATTEMPTS,
-                    err
-                );
-                bail!("{}", err);
-            }
-        }
-    }
-
-    fn set_conn_audit_primary_auth(&mut self, method: ConnAuditPrimaryAuth) {
-        self.conn_audit_primary_auth = method;
-    }
-
-    fn set_conn_audit_two_factor(&mut self, two_factor: ConnAuditTwoFactor) {
-        self.conn_audit_two_factor = two_factor;
-    }
-
-    fn normalize_conn_audit_auth_fields(&mut self) {
-        if matches!(
-            self.conn_audit_primary_auth,
-            ConnAuditPrimaryAuth::Click | ConnAuditPrimaryAuth::SwitchSides
-        ) {
-            self.conn_audit_two_factor = ConnAuditTwoFactor::None;
+            self.two_factor_method = TwoFactorMethod::None;
         }
     }
 
@@ -2055,16 +1736,16 @@ impl Connection<'_> {
         // Releases the budget `check_id_whitelist` charges against this address: only a peer
         // that got this far proved more than a self-reported id.
         self.clear_id_whitelist_failures();
-        let (conn_type, auth_conn_type) = if self.file_transfer.is_some() {
-            (1, AuthConnType::FileTransfer)
+        let auth_conn_type = if self.file_transfer.is_some() {
+            AuthConnType::FileTransfer
         } else if self.is_port_forward() {
-            (2, AuthConnType::PortForward)
+            AuthConnType::PortForward
         } else if self.view_camera {
-            (3, AuthConnType::ViewCamera)
+            AuthConnType::ViewCamera
         } else if self.terminal {
-            (4, AuthConnType::Terminal)
+            AuthConnType::Terminal
         } else {
-            (0, AuthConnType::Remote)
+            AuthConnType::Remote
         };
         self.authed_conn_id = Some(self::raii::AuthedConnID::new(
             self.inner.id(),
@@ -2078,15 +1759,7 @@ impl Connection<'_> {
             .unwrap()
             .get(&self.session_key())
             .map(|s| s.last_recv_time.clone());
-        self.normalize_conn_audit_auth_fields();
-        let mut audit = json!({"peer": ((&self.lr.my_id, &self.lr.my_name)), "type": conn_type});
-        if self.conn_audit_primary_auth != ConnAuditPrimaryAuth::None {
-            audit["primary_auth"] = json!(self.conn_audit_primary_auth.as_i64());
-        }
-        if self.conn_audit_two_factor != ConnAuditTwoFactor::None {
-            audit["two_factor"] = json!(self.conn_audit_two_factor.as_i64());
-        }
-        self.post_conn_audit(audit);
+        self.normalize_auth_fields();
         #[allow(unused_mut)]
         let mut username = crate::platform::get_active_username();
         let mut res = LoginResponse::new();
@@ -2811,7 +2484,7 @@ impl Connection<'_> {
         if password::temporary_enabled() {
             let password = password::temporary_password();
             if self.validate_password_plain(&password) {
-                self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::TemporaryPassword);
+                self.set_primary_auth_method(PrimaryAuthMethod::TemporaryPassword);
                 raii::AuthedConnID::update_or_insert_session(
                     self.session_key(),
                     Some(password),
@@ -2835,7 +2508,7 @@ impl Connection<'_> {
                 if local_permanent_password_storage_is_usable_for_auth(&local_storage, &local_salt)
                     && self.validate_password_storage(&local_storage)
                 {
-                    self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::PermanentPassword);
+                    self.set_primary_auth_method(PrimaryAuthMethod::PermanentPassword);
                     print_fallback();
                     return true;
                 }
@@ -2844,7 +2517,7 @@ impl Connection<'_> {
                 if preset_permanent_password_storage_is_usable_for_auth(&hard, &salt)
                     && self.validate_preset_password_storage(&hard, &salt)
                 {
-                    self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::PermanentPassword);
+                    self.set_primary_auth_method(PrimaryAuthMethod::PermanentPassword);
                     print_fallback();
                     return true;
                 }
@@ -2870,9 +2543,9 @@ impl Connection<'_> {
                     || !tfa && self.validate_password_plain(&session.random_password))
             {
                 if tfa {
-                    self.set_conn_audit_two_factor(ConnAuditTwoFactor::Totp);
+                    self.set_two_factor_method(TwoFactorMethod::Totp);
                 } else {
-                    self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::TemporaryPassword);
+                    self.set_primary_auth_method(PrimaryAuthMethod::TemporaryPassword);
                 }
                 log::info!("is recent session");
                 return true;
@@ -3295,7 +2968,7 @@ impl Connection<'_> {
                     if res {
                         self.update_failure(failure, true, 1);
                         self.require_2fa.take();
-                        self.set_conn_audit_two_factor(ConnAuditTwoFactor::Totp);
+                        self.set_two_factor_method(TwoFactorMethod::Totp);
                         if let Some(attempt) = self.trusted_device.as_mut() {
                             attempt.enroll = tfa.trust_this_device;
                         }
@@ -3360,7 +3033,7 @@ impl Connection<'_> {
                             }
                             self.from_switch = true;
                             self.trusted_device = None;
-                            self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::SwitchSides);
+                            self.set_primary_auth_method(PrimaryAuthMethod::SwitchSides);
                             if !self.send_logon_response_and_keep_alive().await {
                                 return false;
                             }
@@ -3632,17 +3305,7 @@ impl Connection<'_> {
                 }
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
                 Some(message::Union::Cliprdr(clip)) => {
-                    if let Some(cliprdr::Union::Files(files)) = &clip.union {
-                        self.post_file_audit(
-                            FileAuditType::RemoteReceive,
-                            "",
-                            files
-                                .files
-                                .iter()
-                                .map(|f| (f.name.clone(), f.size as i64))
-                                .collect::<Vec<(String, i64)>>(),
-                            json!({}),
-                        );
+                    if let Some(cliprdr::Union::Files(_)) = &clip.union {
                     } else if is_file_data_request(&clip)
                         && crate::get_builtin_option(keys::OPTION_ONE_WAY_FILE_TRANSFER) == "Y"
                     {
@@ -3689,19 +3352,7 @@ impl Connection<'_> {
 
                             for msg in out_msgs.into_iter() {
                                 if let Some(message::Union::Cliprdr(cliprdr)) = msg.union.as_ref() {
-                                    if let Some(cliprdr::Union::Files(files)) =
-                                        cliprdr.union.as_ref()
-                                    {
-                                        self.post_file_audit(
-                                            FileAuditType::RemoteSend,
-                                            "",
-                                            files
-                                                .files
-                                                .iter()
-                                                .map(|f| (f.name.clone(), f.size as i64))
-                                                .collect::<Vec<(String, i64)>>(),
-                                            json!({}),
-                                        );
+                                    if matches!(cliprdr.union.as_ref(), Some(cliprdr::Union::Files(_))) {
                                         continue;
                                     }
                                 }
@@ -3974,12 +3625,6 @@ impl Connection<'_> {
                                     total_size: r.total_size,
                                     conn_id: self.inner.id(),
                                 });
-                                self.post_file_audit(
-                                    FileAuditType::RemoteReceive,
-                                    &r.path,
-                                    Self::get_files_for_audit(fs::JobType::Generic, r.files),
-                                    json!({}),
-                                );
                                 self.file_transferred = true;
                             }
                             Some(file_action::Union::RemoveDir(d)) => {
@@ -4119,11 +3764,7 @@ impl Connection<'_> {
                             self.toggle_privacy_mode(t).await;
                         }
                     }
-                    Some(misc::Union::ChatMessage(c)) => {
-                        self.send_to_cm(ipc::Data::ChatMessage { text: c.text });
-                        self.chat_unanswered = true;
-                        self.update_auto_disconnect_timer();
-                    }
+                    Some(misc::Union::ChatMessage(_)) => {}
                     Some(misc::Union::Option(o)) => {
                         if self.authed_conn_type() == Some(AuthConnType::Remote) {
                             self.update_options(&o).await;
@@ -4518,14 +4159,6 @@ impl Connection<'_> {
                         );
                         self.send_login_error("Please try 1 minute later").await;
                         sleep(1.).await;
-                        self.post_alarm_audit(
-                            AlarmAuditType::TerminalOsLoginConcurrency,
-                            json!({
-                                "ip": self.ip,
-                                "id": self.lr.my_id.clone(),
-                                "name": self.lr.my_name.clone(),
-                            }),
-                        );
                         return Some(false);
                     }
                     guard.ok()
@@ -4715,14 +4348,6 @@ impl Connection<'_> {
                 prefix_num
             ))
             .await;
-            self.post_alarm_audit(
-                AlarmAuditType::ExceedIPv6PrefixAttempts,
-                json!({
-                            "ip": self.ip,
-                            "id": self.lr.my_id.clone(),
-                            "name": self.lr.my_name.clone(),
-                }),
-            );
             Some(((failure_prefix, time), false))
         } else {
             None
@@ -4757,18 +4382,6 @@ impl Connection<'_> {
                     // Rare branch and currently temporary response copy; translation can be added later if needed.
                     self.send_login_error(login_error).await;
                 }
-                if let Some(audit) = decision.audit {
-                    // For OS blocked/backoff events, we currently emit one alarm report per blocked attempt.
-                    // TODO: Add unified cumulative/aggregation fields across alarm producers.
-                    self.post_alarm_audit(
-                        audit,
-                        json!({
-                                    "ip": self.ip,
-                                    "id": self.lr.my_id.clone(),
-                                    "name": self.lr.my_name.clone(),
-                        }),
-                    );
-                }
                 false
             };
             return (((0, 0, 0), time), res);
@@ -4797,25 +4410,9 @@ impl Connection<'_> {
 
         let res = if failure.2 > 30 {
             self.send_login_error("Too many wrong attempts").await;
-            self.post_alarm_audit(
-                AlarmAuditType::ExceedThirtyAttempts,
-                json!({
-                            "ip": self.ip,
-                            "id": self.lr.my_id.clone(),
-                            "name": self.lr.my_name.clone(),
-                }),
-            );
             false
         } else if time == failure.0 && failure.1 > 6 {
             self.send_login_error("Please try 1 minute later").await;
-            self.post_alarm_audit(
-                AlarmAuditType::SixAttemptsWithinOneMinute,
-                json!({
-                            "ip": self.ip,
-                            "id": self.lr.my_id.clone(),
-                            "name": self.lr.my_name.clone(),
-                }),
-            );
             false
         } else {
             true
@@ -5145,6 +4742,7 @@ impl Connection<'_> {
     }
 
     pub async fn close_voice_call(&mut self) {
+        self.voice_call_request_timestamp = None;
         crate::audio_service::set_voice_call_input_device(None, true);
         // Notify the connection manager that the voice call has been closed.
         self.send_to_cm(Data::CloseVoiceCall("".to_owned()));
@@ -5621,7 +5219,7 @@ impl Connection<'_> {
             privacy_mode::linux::wait_locked(self.inner.id()).await;
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let data = if self.chat_unanswered || self.file_transferred && cfg!(feature = "flutter") {
+        let data = if self.file_transferred && cfg!(feature = "flutter") {
             ipc::Data::Disconnected
         } else {
             ipc::Data::Close
@@ -5692,14 +5290,6 @@ impl Connection<'_> {
                 // Send file directory to client
                 self.send(fs::new_dir(id, path_str.clone(), file_entries.clone()))
                     .await;
-
-                // Post audit for file transfer
-                self.post_file_audit(
-                    FileAuditType::RemoteSend,
-                    &path_str,
-                    Self::get_files_for_audit(fs::JobType::Generic, file_entries),
-                    json!({}),
-                );
 
                 // CM will handle the actual file reading and send blocks via IPC
                 self.file_transferred = true;
@@ -5812,24 +5402,12 @@ impl Connection<'_> {
 
     async fn process_new_read_job(&mut self, mut job: fs::TransferJob, path: String) {
         let files = job.files().to_owned();
-        let job_type = job.r#type;
         self.send(fs::new_dir(job.id, path.clone(), files.clone()))
             .await;
         job.is_remote = true;
         job.conn_id = self.inner.id();
         self.read_jobs.push(job);
         self.file_timer = crate::zzdesk_interval(time::interval(MILLI1));
-        let audit_path = if job_type == fs::JobType::Printer {
-            "Remote print".to_owned()
-        } else {
-            path
-        };
-        self.post_file_audit(
-            FileAuditType::RemoteSend,
-            &audit_path,
-            Self::get_files_for_audit(job_type, files),
-            json!({}),
-        );
     }
 
     async fn handle_all_files_result(
@@ -6163,9 +5741,6 @@ impl Connection<'_> {
                 conn_type,
                 message
             );
-        }
-        if is_first && Config::get_bool_option(keys::OPTION_ALLOW_SCOPE_VIOLATION_ALARM) {
-            self.post_session_scope_violation_alarm(message);
         }
         if Config::get_bool_option(keys::OPTION_ALLOW_SCOPE_VIOLATION_CLOSE) {
             self.send_close_reason_no_retry("Connection not allowed")
@@ -6504,7 +6079,6 @@ impl Connection<'_> {
 
     fn misc_message_family(misc: &Misc) -> &'static str {
         match misc.union.as_ref() {
-            Some(misc::Union::ChatMessage(_)) => "misc.chat_message",
             Some(misc::Union::SwitchDisplay(_)) => "misc.switch_display",
             Some(misc::Union::Option(_)) => "misc.option",
             Some(misc::Union::AudioFormat(_)) => "misc.audio_format",
@@ -6834,27 +6408,6 @@ fn try_activate_screen() {
         std::thread::sleep(std::time::Duration::from_millis(30));
         mouse_move_relative(6, 6);
     });
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum AlarmAuditType {
-    IpWhitelist = 0,
-    ExceedThirtyAttempts = 1,
-    SixAttemptsWithinOneMinute = 2,
-    // ExceedThirtyLoginAttempts = 3,
-    // MultipleLoginsAttemptsWithinOneMinute = 4,
-    // MultipleLoginsAttemptsWithinOneHour = 5,
-    ExceedIPv6PrefixAttempts = 6,
-    TerminalOsLoginBackoff = 7,
-    TerminalOsLoginConcurrency = 8,
-    SessionScopeViolation = 9,
-    IdWhitelist = 10,
-    IpBlacklist = 11,
-}
-
-pub enum FileAuditType {
-    RemoteSend = 0,
-    RemoteReceive = 1,
 }
 
 #[derive(Debug, Serialize)]
@@ -7961,31 +7514,31 @@ mod test {
         // Cross server: the peer appends its own server, which must not reject it.
         assert!(id_whitelist_allows(
             &list(&["123456789"]),
-            "123456789@example.com:21116"
+            "123456789@example.com:31116"
         ));
         // Cross server from web, whose server is a WebSocket URI.
         assert!(id_whitelist_allows(
             &list(&["123456789"]),
-            "123456789@wss://example.com:21118/ws/id"
+            "123456789@wss://example.com:31118/ws/id"
         ));
         // A different id is still rejected, suffix or not.
         assert!(!id_whitelist_allows(
             &list(&["123456789"]),
-            "987654321@example.com:21116"
+            "987654321@example.com:31116"
         ));
 
         // An entry pinned to one server keeps matching that exact form.
         assert!(id_whitelist_allows(
-            &list(&["123456789@example.com:21116"]),
-            "123456789@example.com:21116"
+            &list(&["123456789@example.com:31116"]),
+            "123456789@example.com:31116"
         ));
         assert!(!id_whitelist_allows(
-            &list(&["123456789@example.com:21116"]),
-            "123456789@other.com:21116"
+            &list(&["123456789@example.com:31116"]),
+            "123456789@other.com:31116"
         ));
         // ... and no longer matches the bare id, which is the point of pinning.
         assert!(!id_whitelist_allows(
-            &list(&["123456789@example.com:21116"]),
+            &list(&["123456789@example.com:31116"]),
             "123456789"
         ));
 
@@ -7993,17 +7546,17 @@ mod test {
         assert!(id_whitelist_allows(&list(&["abc*"]), "abcdef"));
         assert!(id_whitelist_allows(
             &list(&["abc*"]),
-            "abcdef@example.com:21116"
+            "abcdef@example.com:31116"
         ));
         assert!(id_whitelist_allows(
             &list(&["*"]),
-            "123456789@example.com:21116"
+            "123456789@example.com:31116"
         ));
 
         // Any entry of the list is enough.
         assert!(id_whitelist_allows(
             &list(&["111111111", "123456789", "222222222"]),
-            "123456789@example.com:21116"
+            "123456789@example.com:31116"
         ));
     }
 

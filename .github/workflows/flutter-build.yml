@@ -2571,7 +2571,8 @@ jobs:
     name: build zzdesk linux riscv64
     runs-on: ubuntu-24.04
     env:
-      BUILD_ARGS: "--flutter --unix-file-copy-paste"
+      # RISC-V has no vcpkg/FFmpeg hardware backend in this cross-build.
+      BUILD_ARGS: "--flutter --unix-file-copy-paste --no-hwcodec"
       TARGET: riscv64gc-unknown-linux-gnu
       FLUTTER_ROOT: /opt/flutter
       # Static libvpx and libaom; keep in step with res/vcpkg/libvpx and res/vcpkg/aom.

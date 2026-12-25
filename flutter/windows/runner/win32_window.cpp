@@ -183,6 +183,13 @@ bool Win32Window::CreateAndShow(const std::wstring& title,
   }
 
   if (!showOnTaskBar) {
+    // Keep the window off the taskbar and Alt+Tab. window_manager's
+    // skipTaskbar option defaults to false, which would re-add the tab via
+    // ITaskbarList::AddTab.
+    LONG_PTR ex_style = GetWindowLongPtr(window, GWL_EXSTYLE);
+    ex_style = (ex_style & ~static_cast<LONG_PTR>(WS_EX_APPWINDOW)) |
+               static_cast<LONG_PTR>(WS_EX_TOOLWINDOW);
+    SetWindowLongPtr(window, GWL_EXSTYLE, ex_style);
     // hide from taskbar
     HRESULT hr;
     ITaskbarList* pTaskbarList;

@@ -110,7 +110,6 @@ void main() {
 
   for (final action in [
     kShortcutActionToggleViewOnly,
-    kShortcutActionToggleChat,
     if (!kIsWeb) kShortcutActionSendClipboardKeystrokes,
   ]) {
     test('$action cleanup skips released keys and cancels after session close',
@@ -145,7 +144,7 @@ void main() {
       match: (event) => modifiersPressed
           ? event.physicalKey == PhysicalKeyboardKey.keyP
               ? 'screenshot'
-              : 'chat'
+              : 'toggle_mute'
           : null,
       releaseModifiers: () async {},
       onTriggered: actions.add,
@@ -159,7 +158,7 @@ void main() {
     expect(dispatcher.tryDispatch(down(PhysicalKeyboardKey.keyP)), isFalse);
     expect(dispatcher.tryDispatch(up(PhysicalKeyboardKey.keyC)), isTrue);
     await Future<void>.value();
-    expect(actions, ['screenshot', 'chat']);
+    expect(actions, ['screenshot', 'toggle_mute']);
   });
 
   test('binding changes do not forward a previously consumed key', () async {
@@ -454,7 +453,7 @@ void main() {
     final second = dispatcherFor((_) {});
     first.tryDispatch(down(PhysicalKeyboardKey.keyP),
         match: () => 'screenshot');
-    second.tryDispatch(down(PhysicalKeyboardKey.keyC), match: () => 'chat');
+    second.tryDispatch(down(PhysicalKeyboardKey.keyC), match: () => 'toggle_mute');
 
     second.clear();
     expect(second.tryDispatch(repeat(PhysicalKeyboardKey.keyP)), isTrue);

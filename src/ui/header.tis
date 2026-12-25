@@ -1,5 +1,4 @@
 var pi = handler.get_default_pi(); // peer information
-var chat_msgs = [];
 
 var svg_fullscreen = <svg viewBox="0 0 357 357">
     <path d="M51,229.5H0V357h127.5v-51H51V229.5z M0,127.5h51V51h76.5V0H0V127.5z M306,306h-76.5v51H357V229.5h-51V306z M229.5,0v51    H306v76.5h51V0H229.5z"/>
@@ -147,7 +146,6 @@ class Header: Reactor.Component {
                 <div style="flow:horizontal;border-spacing: 0.5em;">{screens}</div>
                 {this.renderGlobalScreens()}
             </div>
-            <span #chat>{svg_chat}</span>
             <span #action>{svg_action}</span>
             {handler.get_builtin_option("hide-toolbar-display-settings") != "Y" ? <span #display>{svg_display}</span> : ""}
             {handler.get_builtin_option("hide-toolbar-keyboard-settings") != "Y" ? <span #keyboard>{svg_keyboard}</span> : ""}
@@ -226,7 +224,6 @@ class Header: Reactor.Component {
                 {keyboard_enabled && handler.get_builtin_option("hide-toolbar-os-password") != "Y" ? <li #os-password>{translate('OS Password')}<EditOsPassword /></li> : ""}
                 <li #transfer-file>{translate('Transfer file')}</li> 
                 {handler.get_builtin_option("hide-toolbar-tcp-tunneling") != "Y" && handler.get_builtin_option("hide-tcp-tunneling-menu") != "Y" ? <li #tunnel>{translate('TCP tunneling')}</li> : ""}
-                {handler.get_audit_server("conn") && <li #note>{translate('Note')}</li>}
                 <div .separator />
                 {keyboard_enabled && (pi.platform == "Linux" || pi.sas_enabled) ? <li #ctrl-alt-del>{translate('Insert')} Ctrl + Alt + Del</li> : ""}
                 {restart_enabled && (pi.platform == "Linux" || pi.platform == "Windows" || pi.platform == "Mac OS") ? <li #restart_remote_device>{translate('Restart remote device')}</li> : ""}
@@ -291,10 +288,6 @@ class Header: Reactor.Component {
         }
     }
     
-    event click $(#chat) {
-        startChat();
-    }
-    
     event click $(#action) (_, me) {
         var menu = $(menu#action-options);
         me.popup(menu);
@@ -346,18 +339,6 @@ class Header: Reactor.Component {
 
     event click $(#tunnel) {
         handler.tunnel();
-    }
-
-    event click $(#note) {
-        var self = this;
-        msgbox("custom", "Note", <div .form>
-         <textarea .outline-focus spellcheck="false" name="text" novalue="input note here" style="overflow: scroll-indicator; width:*; height: 140px; font-size: 1.2em; padding: 0.5em;">{self.conn_note}</textarea>
-          </div>, "", function(res=null) {
-            if (!res) return;
-            if (res.text == null || res.text == undefined) return;
-            self.conn_note = res.text ?? "";
-            handler.send_note(res.text);
-          }, 280);
     }
 
     event click $(#ctrl-alt-del) {
@@ -662,46 +643,6 @@ view.on("size", function() {
         adaptDisplay();
     });
 });
-
-handler.newMessage = function(text) {
-    chat_msgs.push({text: text, name: pi.username || "", time: getNowStr()});
-    startChat();
-}
-
-function sendMsg(text) {
-    chat_msgs.push({text: text, name: "me", time: getNowStr()});
-    handler.send_chat(text);
-    if (chatbox) chatbox.refresh();
-}
-
-var chatbox;
-function startChat() {
-    if (chatbox) {
-        chatbox.windowState = View.WINDOW_SHOWN;
-        chatbox.refresh();
-        return;
-    }
-    var icon = handler.get_icon();
-    var (sx, sy, sw, sh) = view.screenBox(#workarea, #rectw);
-    var w = scaleIt(300);
-    var h = scaleIt(400);
-    var x = (sx + sw - w) / 2;
-    var y = sy + scaleIt(80);
-    var params = {
-        type: View.FRAME_WINDOW,
-        x: x,
-        y: y,
-        width: w,
-        height: h,
-        client: true,
-        parameters: { msgs: chat_msgs, callback: sendMsg, icon: icon },
-        caption: get_id(),
-    };
-    var html = handler.get_chatbox();
-    if (html) params.html = html;
-    else params.url = self.url("chatbox.html");
-    chatbox = view.window(params);
-}
 
 handler.setConnectionType = function(secured, direct, stream_type) {
     header.update({

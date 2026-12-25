@@ -1,0 +1,93 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+import 'package:window_manager/window_manager.dart';
+import 'package:zzdesk/desktop/widgets/windows_cm_window_position.dart';
+import 'package:zzdesk/models/platform_model.dart';
+
+import '../consts.dart';
+import '../common.dart';
+import 'model.dart';
+
+class SessionUiModel with ChangeNotifier {
+  // True when this instance backs the connection-manager window.
+  bool isConnManager = false;
+
+  late bool _isShowCMSidePage = false;
+  bool get isShowCMSidePage => _isShowCMSidePage;
+
+  final Rx<VoiceCallStatus> _voiceCallStatus = Rx(VoiceCallStatus.notStarted);
+  Rx<VoiceCallStatus> get voiceCallStatus => _voiceCallStatus;
+
+  final WeakReference<FFI> parent;
+
+  late final SessionID sessionId;
+
+  SessionUiModel(this.parent) {
+    sessionId = parent.target!.sessionId;
+  }
+
+  Future<void> toggleCMFilePage() async {
+    await toggleCMSidePage();
+  }
+
+  var _togglingCMSidePage = false; // protect order for await
+  Future<void> toggleCMSidePage() async {
+    if (_togglingCMSidePage) return;
+    if (isConnManager && gFFI.serverModel.hideCm) return;
+    _togglingCMSidePage = true;
+    if (_isShowCMSidePage) {
+      _isShowCMSidePage = !_isShowCMSidePage;
+      notifyListeners();
+      await windowManager.show();
+      if (isWindows) {
+        await setWindowsCmWindowBounds(kConnectionManagerWindowSizeCollapsed);
+      } else {
+        await windowManager.setSizeAlignment(
+            kConnectionManagerWindowSizeCollapsed, Alignment.topRight);
+      }
+    } else {
+      await windowManager.show();
+      if (isWindows) {
+        await setWindowsCmWindowBounds(kConnectionManagerWindowSizeExpanded);
+      } else {
+        await windowManager.setSizeAlignment(
+            kConnectionManagerWindowSizeExpanded, Alignment.topRight);
+      }
+      _isShowCMSidePage = !_isShowCMSidePage;
+      notifyListeners();
+    }
+    _togglingCMSidePage = false;
+  }
+
+  void onVoiceCallWaiting() {
+    _voiceCallStatus.value = VoiceCallStatus.waitingForResponse;
+  }
+
+  void onVoiceCallStarted() {
+    _voiceCallStatus.value = VoiceCallStatus.connected;
+  }
+
+  void onVoiceCallClosed(String reason) {
+    _voiceCallStatus.value = VoiceCallStatus.notStarted;
+  }
+
+  void onVoiceCallIncoming() {
+    if (isConnManager) {
+      _voiceCallStatus.value = VoiceCallStatus.incoming;
+    }
+  }
+
+  void closeVoiceCall() {
+    bind.sessionCloseVoiceCall(sessionId: sessionId);
+  }
+}
+
+enum VoiceCallStatus {
+  notStarted,
+  waitingForResponse,
+  connected,
+  // Connection manager only.
+  incoming
+}

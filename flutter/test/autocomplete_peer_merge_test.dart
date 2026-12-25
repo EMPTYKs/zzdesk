@@ -30,11 +30,10 @@ Peer _peer({
 }
 
 void main() {
-  test('merged autocomplete peers keep address book metadata and online state',
-      () {
+  test('merged autocomplete peers keep recent metadata and online state', () {
     final peers = mergeAutocompletePeers(
-      addressBookPeers: [
-        _peer(id: '123456789', alias: 'Office PC', username: 'ab-user'),
+      recentPeers: [
+        _peer(id: '123456789', alias: 'Office PC', username: 'recent-user'),
       ],
       lanPeers: [
         _peer(id: '123456789', username: 'lan-user', online: true),
@@ -44,7 +43,7 @@ void main() {
     expect(peers, hasLength(1));
     expect(peers.single.id, '123456789');
     expect(peers.single.alias, 'Office PC');
-    expect(peers.single.username, 'ab-user');
+    expect(peers.single.username, 'recent-user');
     expect(peers.single.online, isTrue);
   });
 

@@ -15,34 +15,6 @@ div.left-panel {
     position: relative;
 }
 
-div.chaticon svg {
-    size: 24px;
-    margin: 4px;
-    opacity: 0.66;
-}
-
-div.chaticon {
-    position: absolute;
-    right: 0;
-    top: 0;
-    size: 32px;
-    background-color: color(gray-bg);
-}
-
-div.chaticon:hover svg {
-    opacity: 1;
-}
-
-div.chaticon:active {
-    background: white;
-}
-
-div.right-panel {
-    background: white;
-    border-left: color(border) 1px solid;
-    size: *;
-}
-
 div.icon-and-id {
     flow: horizontal;
     border-spacing: 1em;
@@ -243,17 +215,6 @@ div.active-tab {
     border: color(border) 1px solid;
     border-bottom: none;
     font-weight: bold;
-}
-
-span.unreaded {
-    position: absolute;
-    font-size: 11px;
-    size: 15px;
-    border-radius: 15px;
-    line-height: 15px;
-    background: color(blood-red);
-    display: inline-block;
-    color: white;
 }
 
 div.left-panel {

@@ -6,7 +6,6 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:zzdesk/common.dart';
 import 'package:zzdesk/common/shared_state.dart';
-import 'package:zzdesk/common/widgets/dialog.dart';
 import 'package:zzdesk/consts.dart';
 import 'package:zzdesk/models/input_model.dart';
 import 'package:zzdesk/models/state_model.dart';
@@ -73,7 +72,6 @@ class _ViewCameraTabPageState extends State<ViewCameraTabPage> {
         }
         WindowController.fromWindowId(params['windowId'])
             .setTitle(getWindowNameWithId(id));
-        UnreadChatCountState.find(id).value = 0;
       };
       tabController.add(TabInfo(
         key: peerId!,
@@ -81,12 +79,6 @@ class _ViewCameraTabPageState extends State<ViewCameraTabPage> {
         selectedIcon: selectedIcon,
         unselectedIcon: unselectedIcon,
         onTabCloseButton: () async {
-          if (await desktopTryShowTabAuditDialogCloseCancelled(
-            id: peerId!,
-            tabController: tabController,
-          )) {
-            return;
-          }
           tabController.closeBy(peerId!);
         },
         page: ViewCameraPage(
@@ -183,8 +175,6 @@ class _ViewCameraTabPageState extends State<ViewCameraTabPage> {
                   ).paddingOnly(right: 5),
                 ),
                 label,
-                unreadMessageCountBuilder(UnreadChatCountState.find(key))
-                    .marginOnly(left: 4),
               ],
             );
 
@@ -298,12 +288,6 @@ class _ViewCameraTabPageState extends State<ViewCameraTabPage> {
           style: style,
         ),
         proc: () async {
-          if (await desktopTryShowTabAuditDialogCloseCancelled(
-            id: key,
-            tabController: tabController,
-          )) {
-            return;
-          }
           tabController.closeBy(key);
           cancelFunc();
         },
@@ -356,14 +340,6 @@ class _ViewCameraTabPageState extends State<ViewCameraTabPage> {
 
   Future<bool> handleWindowCloseButton() async {
     final connLength = tabController.length;
-    if (connLength == 1) {
-      if (await desktopTryShowTabAuditDialogCloseCancelled(
-        id: tabController.state.value.tabs[0].key,
-        tabController: tabController,
-      )) {
-        return false;
-      }
-    }
     if (connLength <= 1) {
       tabController.clear();
       return true;
@@ -418,12 +394,6 @@ class _ViewCameraTabPageState extends State<ViewCameraTabPage> {
         selectedIcon: selectedIcon,
         unselectedIcon: unselectedIcon,
         onTabCloseButton: () async {
-          if (await desktopTryShowTabAuditDialogCloseCancelled(
-            id: id,
-            tabController: tabController,
-          )) {
-            return;
-          }
           tabController.closeBy(id);
         },
         page: ViewCameraPage(
