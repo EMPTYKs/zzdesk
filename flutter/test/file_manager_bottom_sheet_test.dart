@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:zzdesk/common/widgets/brand_icon.dart';
 import 'package:zzdesk/mobile/pages/file_manager_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -44,13 +45,15 @@ void main() {
       Icons.save_alt,
       Icons.compare_arrows,
       Icons.delete_forever,
-      Icons.cancel_outlined,
     ]) {
       expect(tester.getBottomRight(find.byIcon(icon)).dy,
           lessThanOrEqualTo(752.0));
     }
 
-    await tester.tap(find.byIcon(Icons.cancel_outlined));
+    final cancel = find.byWidgetPredicate(
+        (widget) => widget is ZZDeskIcon && widget.glyph == ZZDeskGlyph.close);
+    expect(tester.getBottomRight(cancel).dy, lessThanOrEqualTo(752.0));
+    await tester.tap(cancel);
     await tester.pump();
     expect(canceled, isTrue);
   });

@@ -30,6 +30,7 @@ import '../../../common.dart';
 import '../../../consts.dart';
 import '../../../models/platform_model.dart';
 import '../../../models/shortcut_model.dart';
+import '../brand_icon.dart';
 import 'display.dart';
 import 'recording_dialog.dart';
 import 'shortcut_actions.dart';
@@ -295,23 +296,36 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
   /// the same indent (a subgroup is a sibling of the direct items, just
   /// with its own nested entries below).
   Widget _buildGroup(BuildContext context, KeyboardShortcutActionGroup group) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const SizedBox(height: 12),
-        _buildHeading(context, group.titleKey, isSub: false),
-        const SizedBox(height: 4),
-        for (final child in group.children)
-          switch (child) {
-            KeyboardShortcutActionEntry() => Padding(
-                padding: const EdgeInsets.only(left: _kIndentStep),
-                child: _buildEntryRow(context, child),
-              ),
-            KeyboardShortcutActionSubgroup() =>
-              _buildSubgroup(context, child),
-          },
-      ],
-    );
+    final theme = Theme.of(context);
+    return Padding(
+        padding: const EdgeInsets.only(bottom: 16),
+        child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surface,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                  color: (theme.brightness == Brightness.dark
+                      ? const Color(0xFF383A44)
+                      : const Color(0xFFE8E8EC))),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const SizedBox(height: 12),
+                _buildHeading(context, group.titleKey, isSub: false),
+                const SizedBox(height: 4),
+                for (final child in group.children)
+                  switch (child) {
+                    KeyboardShortcutActionEntry() => Padding(
+                        padding: const EdgeInsets.only(left: _kIndentStep),
+                        child: _buildEntryRow(context, child),
+                      ),
+                    KeyboardShortcutActionSubgroup() =>
+                      _buildSubgroup(context, child),
+                  },
+                const SizedBox(height: 8),
+              ],
+            )));
   }
 
   Widget _buildSubgroup(
@@ -341,20 +355,14 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
     final indent = isSub ? _kIndentStep : 0.0;
     return Padding(
       padding: EdgeInsets.only(left: 8 + indent, right: 8),
-      child: Row(
-        children: [
-          Text(
-            translate(titleKey),
-            style: TextStyle(
-              fontWeight: isSub ? FontWeight.w500 : FontWeight.w600,
-              color: isSub
-                  ? Theme.of(context).hintColor
-                  : Theme.of(context).colorScheme.primary,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(child: Divider(thickness: isSub ? 0.5 : 1)),
-        ],
+      child: Text(
+        translate(titleKey),
+        style: TextStyle(
+          fontWeight: isSub ? FontWeight.w500 : FontWeight.w600,
+          color: isSub
+              ? Theme.of(context).colorScheme.onSurfaceVariant
+              : Theme.of(context).colorScheme.onSurface,
+        ),
       ),
     );
   }
@@ -381,20 +389,15 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
           ),
           Expanded(
             flex: 4,
-            child: Text(
-              shortcut ?? '—',
-              style: TextStyle(
-                fontFamily: defaultTargetPlatform == TargetPlatform.windows
-                    ? 'Consolas'
-                    : 'monospace',
-                color: hasBinding ? null : Theme.of(context).hintColor,
-              ),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: _ShortcutValue(shortcut: shortcut, hasBinding: hasBinding),
             ),
           ),
           IconButton(
             tooltip: widget.editButtonHint ?? translate('Edit'),
             onPressed: () => _onEdit(entry),
-            icon: const Icon(Icons.edit_outlined, size: 18),
+            icon: const ZZDeskIcon(ZZDeskGlyph.edit, size: 18),
           ),
           SizedBox(
             width: 40,
@@ -402,7 +405,7 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
                 ? IconButton(
                     tooltip: translate('Clear'),
                     onPressed: () => _onClear(entry),
-                    icon: const Icon(Icons.close, size: 18),
+                    icon: const ZZDeskIcon(ZZDeskGlyph.close, size: 18),
                   )
                 : const SizedBox.shrink(),
           ),
@@ -420,14 +423,9 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
       dense: false,
       contentPadding: const EdgeInsets.symmetric(horizontal: 8),
       title: Text(translate(entry.labelKey)),
-      subtitle: Text(
-        shortcut ?? '—',
-        style: TextStyle(
-          fontFamily: defaultTargetPlatform == TargetPlatform.windows
-              ? 'Consolas'
-              : 'monospace',
-          color: hasBinding ? null : Theme.of(context).hintColor,
-        ),
+      subtitle: Align(
+        alignment: Alignment.centerLeft,
+        child: _ShortcutValue(shortcut: shortcut, hasBinding: hasBinding),
       ),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
@@ -435,18 +433,42 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
           IconButton(
             tooltip: widget.editButtonHint ?? translate('Edit'),
             onPressed: () => _onEdit(entry),
-            icon: const Icon(Icons.edit_outlined),
+            icon: const ZZDeskIcon(ZZDeskGlyph.edit, size: 19),
           ),
           if (hasBinding)
             IconButton(
               tooltip: translate('Clear'),
               onPressed: () => _onClear(entry),
-              icon: const Icon(Icons.close),
+              icon: const ZZDeskIcon(ZZDeskGlyph.close, size: 19),
             )
           else
             const SizedBox(width: 48),
         ],
       ),
+    );
+  }
+}
+
+class _ShortcutValue extends StatelessWidget {
+  const _ShortcutValue({required this.shortcut, required this.hasBinding});
+  final String? shortcut;
+  final bool hasBinding;
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.onSurface.withOpacity(.055),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(shortcut ?? '—',
+          style: TextStyle(
+            fontFamily: defaultTargetPlatform == TargetPlatform.windows
+                ? 'Consolas'
+                : 'monospace',
+            color: hasBinding ? theme.colorScheme.onSurface : theme.hintColor,
+          )),
     );
   }
 }

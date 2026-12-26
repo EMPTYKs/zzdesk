@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:zzdesk/common/widgets/brand_icon.dart';
 import 'package:zzdesk/common.dart';
 import 'package:zzdesk/desktop/widgets/install_directory_confirmation.dart';
 import 'package:zzdesk/desktop/widgets/tabbar_widget.dart';
@@ -76,7 +77,8 @@ class _InstallPageBodyState extends State<_InstallPageBody>
   // todo move to theme.
   final buttonStyle = OutlinedButton.styleFrom(
     textStyle: TextStyle(fontSize: 14, fontWeight: FontWeight.normal),
-    padding: EdgeInsets.symmetric(vertical: 15, horizontal: 12),
+    padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
   );
 
   _InstallPageBodyState() {
@@ -130,33 +132,37 @@ class _InstallPageBodyState extends State<_InstallPageBody>
     windowManager.close();
   }
 
-  InkWell Option(RxBool option, {String label = ''}) {
-    return InkWell(
-      // todo mouseCursor: "SystemMouseCursors.forbidden" or no cursor on btnEnabled == false
-      borderRadius: BorderRadius.circular(6),
-      onTap: () => btnEnabled.value ? option.value = !option.value : null,
-      child: Row(
-        children: [
-          Obx(
-            () => Checkbox(
+  Widget Option(BuildContext context, RxBool option, {String label = ''}) {
+    return Obx(() {
+      final enabled = btnEnabled.value;
+      return InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: enabled ? () => option.value = !option.value : null,
+        child: Row(
+          children: [
+            Checkbox(
               visualDensity: VisualDensity(horizontal: -4, vertical: -4),
               value: option.value,
-              onChanged: (v) =>
-                  btnEnabled.value ? option.value = !option.value : null,
+              onChanged: enabled ? (v) => option.value = !option.value : null,
             ).marginOnly(right: 8),
-          ),
-          Expanded(
-            child: Text(translate(label)),
-          ),
-        ],
-      ),
-    );
+            Expanded(
+              child: Text(
+                translate(label),
+                style: TextStyle(
+                  color: enabled ? null : Theme.of(context).disabledColor,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final double em = 13;
-    final isDarkTheme = MyTheme.currentThemeMode() == ThemeMode.dark;
+    final colors = Theme.of(context).colorScheme;
     return Scaffold(
         backgroundColor: null,
         body: SingleChildScrollView(
@@ -164,7 +170,10 @@ class _InstallPageBodyState extends State<_InstallPageBody>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(translate('Installation'),
-                  style: Theme.of(context).textTheme.headlineMedium),
+                  style: Theme.of(context)
+                      .textTheme
+                      .headlineSmall
+                      ?.copyWith(fontWeight: FontWeight.normal)),
               Table(
                 columnWidths: const {
                   0: IntrinsicColumnWidth(),
@@ -185,7 +194,7 @@ class _InstallPageBodyState extends State<_InstallPageBody>
                       ).workaroundFreezeLinuxMint().marginOnly(right: 10),
                       Obx(
                         () => OutlinedButton.icon(
-                          icon: Icon(Icons.folder_outlined, size: 16),
+                          icon: const ZZDeskIcon(ZZDeskGlyph.folder, size: 18),
                           onPressed:
                               btnEnabled.value ? selectInstallPath : null,
                           style: buttonStyle,
@@ -207,76 +216,78 @@ class _InstallPageBodyState extends State<_InstallPageBody>
                   ),
                 ],
               ).marginSymmetric(vertical: 2 * em),
-              Option(startmenu, label: 'Create start menu shortcuts')
+              Option(context, startmenu, label: 'Create start menu shortcuts')
                   .marginOnly(bottom: 7),
-              Option(desktopicon, label: 'Create desktop icon')
+              Option(context, desktopicon, label: 'Create desktop icon')
                   .marginOnly(bottom: 7),
-              Option(printer, label: 'Install {$appName} Printer'),
+              Option(context, printer, label: 'Install {$appName} Printer'),
               Container(
                   padding: EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: isDarkTheme
-                        ? Color.fromARGB(135, 87, 87, 90)
-                        : Colors.grey[100],
+                    color: Color.alphaBlend(
+                        MyTheme.accent.withOpacity(0.05), colors.surface),
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.grey),
+                    border: Border.all(color: Theme.of(context).dividerColor),
                   ),
                   child: Row(
                     children: [
-                      Icon(Icons.info_outline_rounded, size: 32)
-                          .marginOnly(right: 16),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(translate('agreement_tip'))
-                              .marginOnly(bottom: em),
-                        ],
-                      )
+                      const ZZDeskIcon(ZZDeskGlyph.info,
+                              size: 24, color: MyTheme.accent)
+                          .marginOnly(right: 12),
+                      Expanded(
+                        child: Text(translate('agreement_tip')),
+                      ),
                     ],
                   )).marginSymmetric(vertical: 2 * em),
-              Row(
-                children: [
-                  Expanded(
-                    // NOT use Offstage to wrap LinearProgressIndicator
-                    child: Obx(() => showProgress.value
-                        ? LinearProgressIndicator().marginOnly(right: 10)
-                        : Offstage()),
-                  ),
-                  Obx(
-                    () => OutlinedButton.icon(
-                      icon: Icon(Icons.close_rounded, size: 16),
-                      label: Text(translate('Cancel')),
-                      onPressed: cancelEnabled.value
-                          ? () => windowManager.close()
-                          : null,
-                      style: buttonStyle,
-                    ).marginOnly(right: 10),
-                  ),
-                  Obx(
-                    () => ElevatedButton.icon(
-                      icon: Icon(Icons.done_rounded, size: 16),
-                      label: Text(translate('Accept and Install')),
-                      onPressed: btnEnabled.value ? install : null,
-                      style: buttonStyle,
-                    ),
-                  ),
-                  Offstage(
-                    offstage: bind.installShowRunWithoutInstall(),
-                    child: Obx(
+              Obx(() => showProgress.value
+                  ? const Padding(
+                      padding: EdgeInsets.only(bottom: 12),
+                      child: LinearProgressIndicator(minHeight: 8),
+                    )
+                  : const SizedBox.shrink()),
+              Align(
+                alignment: Alignment.centerRight,
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    Obx(
                       () => OutlinedButton.icon(
-                        icon: Icon(Icons.screen_share_outlined, size: 16),
-                        label: Text(translate('Run without install')),
-                        onPressed: btnEnabled.value
-                            ? () => bind.installRunWithoutInstall()
+                        icon: const ZZDeskIcon(ZZDeskGlyph.close, size: 18),
+                        label: Text(translate('Cancel')),
+                        onPressed: cancelEnabled.value
+                            ? () => windowManager.close()
                             : null,
                         style: buttonStyle,
-                      ).marginOnly(left: 10),
+                      ),
                     ),
-                  ),
-                ],
+                    Obx(
+                      () => ElevatedButton.icon(
+                        icon: const ZZDeskIcon(ZZDeskGlyph.check, size: 18),
+                        label: Text(translate('Accept and Install')),
+                        onPressed: btnEnabled.value ? install : null,
+                        style: buttonStyle,
+                      ),
+                    ),
+                    Offstage(
+                      offstage: bind.installShowRunWithoutInstall(),
+                      child: Obx(
+                        () => OutlinedButton.icon(
+                          icon: const ZZDeskIcon(ZZDeskGlyph.display, size: 18),
+                          label: Text(translate('Run without install')),
+                          onPressed: btnEnabled.value
+                              ? () => bind.installRunWithoutInstall()
+                              : null,
+                          style: buttonStyle,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               )
             ],
-          ).paddingSymmetric(horizontal: 4 * em, vertical: 3 * em),
+          ).paddingSymmetric(horizontal: 3 * em, vertical: 2 * em),
         ));
   }
 

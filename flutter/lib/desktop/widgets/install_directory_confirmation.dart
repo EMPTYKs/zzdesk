@@ -86,9 +86,13 @@ class _InstallDirectoryWarningState extends State<InstallDirectoryWarning> {
                   ? '${translate('Error')}: ${snapshot.error}'
                   : translate(_nonemptyDirectoryWarning),
               style: TextStyle(
+                  fontSize: 12,
+                  height: 1.4,
                   color: snapshot.hasError
                       ? Theme.of(context).colorScheme.error
-                      : Colors.orange.shade700)),
+                      : Theme.of(context).brightness == Brightness.dark
+                          ? Colors.orange.shade200
+                          : Colors.orange.shade800)),
         );
       },
     );

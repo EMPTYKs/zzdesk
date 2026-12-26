@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:zzdesk/common/widgets/peer_card.dart';
+import 'package:zzdesk/common/widgets/brand_icon.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -37,7 +38,8 @@ void main() {
           ),
         ),
       ));
-      final button = find.byIcon(Icons.more_vert);
+      final button = find.byWidgetPredicate(
+          (widget) => widget is ZZDeskIcon && widget.glyph == ZZDeskGlyph.more);
       final position = tester.getCenter(button);
       if (action == 'semantic tap') {
         final node = tester.getSemantics(button);

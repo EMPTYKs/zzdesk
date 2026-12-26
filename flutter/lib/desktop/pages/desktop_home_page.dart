@@ -7,11 +7,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:zzdesk/common.dart';
 import 'package:zzdesk/common/widgets/animated_rotation_widget.dart';
+import 'package:zzdesk/common/widgets/brand_icon.dart';
 import 'package:zzdesk/common/widgets/custom_password.dart';
 import 'package:zzdesk/consts.dart';
 import 'package:zzdesk/desktop/pages/connection_page.dart';
 import 'package:zzdesk/desktop/pages/desktop_setting_page.dart';
 import 'package:zzdesk/desktop/pages/desktop_tab_page.dart';
+import 'package:zzdesk/desktop/widgets/tabbar_widget.dart';
 import 'package:zzdesk/desktop/widgets/update_progress.dart';
 import 'package:zzdesk/models/platform_model.dart';
 import 'package:zzdesk/models/server_model.dart';
@@ -23,7 +25,6 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
-import '../widgets/button.dart';
 
 class DesktopHomePage extends StatefulWidget {
   const DesktopHomePage({Key? key}) : super(key: key);
@@ -60,14 +61,76 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     super.build(context);
     final isIncomingOnly = bind.isIncomingOnly();
     return _buildBlock(
-        child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        buildLeftPane(context),
-        if (!isIncomingOnly) const VerticalDivider(width: 1),
-        if (!isIncomingOnly) Expanded(child: buildRightPane(context)),
-      ],
-    ));
+      child: isIncomingOnly
+          ? Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [buildLeftPane(context)],
+            )
+          : ConnectionPage(
+              beforeConnection: Column(
+                children: [
+                  // Compatible mode can hide the single-tab bar. Preserve the
+                  // original settings access in that case, but never duplicate
+                  // a visible title-bar settings button.
+                  Obx(() {
+                    final titleBarHidden = !stateGlobal.showTabBar.isTrue ||
+                        (kUseCompatibleUiMode &&
+                            Get.isRegistered<DesktopTabController>() &&
+                            Get.find<DesktopTabController>()
+                                    .state
+                                    .value
+                                    .tabs
+                                    .length ==
+                                1);
+                    if (!titleBarHidden) return const SizedBox.shrink();
+                    return Row(
+                      children: [
+                        loadIcon(28),
+                        const SizedBox(width: 9),
+                        Text('ZZDesk',
+                            style: Theme.of(context).textTheme.titleMedium),
+                        const Spacer(),
+                        if (!bind.isDisableSettings())
+                          IconButton(
+                            tooltip: translate('Settings'),
+                            onPressed: DesktopTabPage.onAddSetting,
+                            icon: const ZZDeskIcon(ZZDeskGlyph.settings,
+                                size: 19),
+                          ),
+                      ],
+                    ).marginOnly(bottom: 16);
+                  }),
+                  if (bind.isCustomClient()) ...[
+                    loadPowered(context),
+                    loadLogo(),
+                  ],
+                  if (!bind.isOutgoingOnly())
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: buildPresetPasswordWarning(),
+                    ),
+                ],
+              ),
+              localInfo: bind.isOutgoingOnly()
+                  ? null
+                  : _buildLocalCredentials(context),
+              notice: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      translate(bind.isOutgoingOnly()
+                          ? 'outgoing_only_desk_tip'
+                          : 'desk_tip'),
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                  Obx(() => buildHelpCards(stateGlobal.updateUrl.value)),
+                ],
+              ),
+            ),
+    );
   }
 
   Widget _buildBlock({required Widget child}) {
@@ -178,10 +241,145 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     );
   }
 
-  buildRightPane(BuildContext context) {
-    return Container(
-      color: Theme.of(context).scaffoldBackgroundColor,
-      child: ConnectionPage(),
+  // The ordinary and outgoing-only main windows share the connection page.
+  // Incoming-only keeps its original compact, measured layout.
+  Widget _buildLocalCredentials(BuildContext context) {
+    return ChangeNotifierProvider.value(
+      value: gFFI.serverModel,
+      child: Consumer<ServerModel>(builder: (context, model, _) {
+        final theme = Theme.of(context);
+        final showOneTime = model.approveMode != 'click' &&
+            model.verificationMethod != kUsePermanentPassword;
+        void copy(TextEditingController controller) {
+          Clipboard.setData(ClipboardData(text: controller.text));
+          showToast(translate('Copied'));
+        }
+
+        Widget action(ZZDeskGlyph glyph, String label, VoidCallback callback) {
+          return IconButton(
+            tooltip: translate(label),
+            hoverColor: Colors.transparent,
+            onPressed: callback,
+            icon: ZZDeskIcon(glyph, size: 18),
+            iconSize: 18,
+            constraints: const BoxConstraints.tightFor(width: 40, height: 40),
+            padding: EdgeInsets.zero,
+          );
+        }
+
+        Widget credential(String label, TextEditingController controller,
+            List<Widget> actions, VoidCallback? onCopy) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(translate(label), style: theme.textTheme.bodySmall),
+                      const SizedBox(height: 3),
+                      GestureDetector(
+                        onDoubleTap: onCopy,
+                        child: TextFormField(
+                          controller: controller,
+                          readOnly: true,
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            filled: false,
+                            hoverColor: Colors.transparent,
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                          style: const TextStyle(fontSize: 18),
+                        ).workaroundFreezeLinuxMint(),
+                      ),
+                    ],
+                  ),
+                ),
+                ...actions,
+              ],
+            ),
+          );
+        }
+
+        final id = credential(
+          'ID',
+          model.serverId,
+          [action(ZZDeskGlyph.copy, 'Copy', () => copy(model.serverId))],
+          () => copy(model.serverId),
+        );
+        final password = credential(
+          'One-time Password',
+          model.serverPasswd,
+          [
+            if (showOneTime && MediaQuery.of(context).disableAnimations)
+              action(ZZDeskGlyph.refresh, 'Refresh Password',
+                  () => bind.mainUpdateTemporaryPassword())
+            else if (showOneTime)
+              SizedBox(
+                width: 40,
+                height: 40,
+                child: Theme(
+                  data: theme.copyWith(hoverColor: Colors.transparent),
+                  child: AnimatedRotationWidget(
+                    onPressed: () => bind.mainUpdateTemporaryPassword(),
+                    child: Tooltip(
+                      message: translate('Refresh Password'),
+                      child: const Center(
+                        child: ZZDeskIcon(ZZDeskGlyph.refresh, size: 18),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            if (showOneTime)
+              action(ZZDeskGlyph.copy, 'Copy', () => copy(model.serverPasswd)),
+            if (!bind.isDisableSettings())
+              action(
+                ZZDeskGlyph.edit,
+                'Change Password',
+                () => DesktopSettingPage.switch2page(SettingsTabKey.safety),
+              ),
+          ],
+          showOneTime ? () => copy(model.serverPasswd) : null,
+        );
+
+        final light = theme.brightness == Brightness.light;
+        return Container(
+          constraints: const BoxConstraints(minHeight: 80),
+          decoration: BoxDecoration(
+            color: light ? const Color(0xFFF7F7F9) : theme.colorScheme.surface,
+            border: Border.all(
+                color: light ? const Color(0xFFE2E3E8) : theme.dividerColor),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: LayoutBuilder(builder: (context, constraints) {
+            if (constraints.maxWidth < 520) {
+              return Column(
+                children: [
+                  id,
+                  Divider(height: 1, indent: 16, endIndent: 16),
+                  password,
+                ],
+              );
+            }
+            return Row(
+              children: [
+                Expanded(child: id),
+                Container(
+                    width: 1,
+                    height: 44,
+                    color:
+                        light ? const Color(0xFFE2E3E8) : theme.dividerColor),
+                Expanded(child: password),
+              ],
+            );
+          }),
+        );
+      }),
     );
   }
 
@@ -549,9 +747,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           },
               marginTop: LinuxCards.isEmpty ? 20.0 : 5.0,
               help: 'Help',
-              link: currentIsWayland
-                  ? ''
-                  : ''));
+              link: currentIsWayland ? '' : ''));
         }
       } else if (bind.mainCurrentIsWayland()) {
         LinuxCards.add(buildInstallCard(
@@ -585,7 +781,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
               exit(0);
             }
           },
-          child: Text(quitButtonText.isEmpty ? translate('Quit') : quitButtonText),
+          child:
+              Text(quitButtonText.isEmpty ? translate('Quit') : quitButtonText),
         ),
       ).marginAll(14);
     }
@@ -625,28 +822,47 @@ class _DesktopHomePageState extends State<DesktopHomePage>
               0, marginTop, 0, bind.isIncomingOnly() ? marginTop : 0),
           child: Container(
               decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                begin: Alignment.centerLeft,
-                end: Alignment.centerRight,
-                colors: [
-                  Color.fromARGB(255, 226, 66, 188),
-                  Color.fromARGB(255, 244, 114, 124),
-                ],
-              )),
-              padding: EdgeInsets.all(20),
+                color: Theme.of(context).colorScheme.surface,
+                border: Border.all(color: Theme.of(context).dividerColor),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              padding: EdgeInsets.fromLTRB(
+                16,
+                16,
+                closeButton == true ? 48 : 16,
+                16,
+              ),
               child: Column(
                   mainAxisAlignment: MainAxisAlignment.start,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: (title.isNotEmpty
                           ? <Widget>[
-                              Center(
-                                  child: Text(
-                                translate(title),
-                                style: TextStyle(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 15),
-                              ).marginOnly(bottom: 6)),
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  ZZDeskIcon(
+                                    title == 'Warning'
+                                        ? ZZDeskGlyph.warning
+                                        : ZZDeskGlyph.info,
+                                    color: title == 'Warning'
+                                        ? kColorWarn
+                                        : MyTheme.accent,
+                                    size: 18,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      translate(title),
+                                      style: TextStyle(
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .onSurface,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 15),
+                                    ),
+                                  ),
+                                ],
+                              ).marginOnly(bottom: 8),
                             ]
                           : <Widget>[]) +
                       <Widget>[
@@ -655,7 +871,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                             translate(content),
                             style: TextStyle(
                                 height: 1.5,
-                                color: Colors.white,
+                                color: Theme.of(context).colorScheme.onSurface,
                                 fontWeight: FontWeight.normal,
                                 fontSize: 13),
                           ).marginOnly(bottom: 20)
@@ -665,16 +881,11 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                               Row(
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   children: [
-                                    FixedWidthButton(
-                                      width: 150,
-                                      padding: 8,
-                                      isOutline: true,
-                                      text: translate(btnText),
-                                      textColor: Colors.white,
-                                      borderColor: Colors.white,
-                                      textSize: 20,
-                                      radius: 10,
-                                      onTap: onPressed,
+                                    Flexible(
+                                      child: OutlinedButton(
+                                        onPressed: onPressed,
+                                        child: Text(translate(btnText)),
+                                      ),
                                     )
                                   ])
                             ]
@@ -690,7 +901,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                                         style: TextStyle(
                                             decoration:
                                                 TextDecoration.underline,
-                                            color: Colors.white,
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .onSurface,
                                             fontSize: 12),
                                       )).marginOnly(top: 6)),
                             ]
@@ -701,11 +914,12 @@ class _DesktopHomePageState extends State<DesktopHomePage>
             top: 18,
             right: 0,
             child: IconButton(
-              icon: Icon(
-                Icons.close,
-                color: Colors.white,
+              icon: ZZDeskIcon(
+                ZZDeskGlyph.close,
+                color: Theme.of(context).colorScheme.onSurface,
                 size: 20,
               ),
+              tooltip: translate('Close'),
               onPressed: closeCard,
             ),
           ),
@@ -786,7 +1000,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
 
     bool isChattyMethod(String methodName) {
       switch (methodName) {
-        case kWindowBumpMouse: return true;
+        case kWindowBumpMouse:
+          return true;
       }
 
       return false;
@@ -821,9 +1036,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           loginMethod: call.arguments['loginMethod'] ?? '',
         );
       } else if (call.method == kWindowBumpMouse) {
-        return RdPlatformChannel.instance.bumpMouse(
-          dx: call.arguments['dx'],
-          dy: call.arguments['dy']);
+        return RdPlatformChannel.instance
+            .bumpMouse(dx: call.arguments['dx'], dy: call.arguments['dy']);
       } else if (call.method == kWindowEventMoveTabToNewWindow) {
         final args = call.arguments.split(',');
         int? windowId;

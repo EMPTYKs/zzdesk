@@ -394,6 +394,9 @@ pub fn forget_password(id: String) {
 
 #[inline]
 pub fn get_peer_option(id: String, name: String) -> String {
+    if name == "alias" {
+        return PeerConfig::stored_alias(&id);
+    }
     let c = PeerConfig::load(&id);
     c.options.get(&name).unwrap_or(&"".to_owned()).to_owned()
 }
@@ -419,6 +422,14 @@ pub fn set_peer_flutter_option(id: String, name: String, value: String) {
 
 #[inline]
 pub fn set_peer_option(id: String, name: String, value: String) {
+    if name == "alias" {
+        // Existing Flutter and legacy UI rename entries use this same local
+        // option; isolate its update from concurrent connection settings.
+        if PeerConfig::set_local_alias(&id, &value).is_err() {
+            log::debug!("Failed to store local peer alias");
+        }
+        return;
+    }
     let mut c = PeerConfig::load(&id);
     if value.is_empty() {
         c.options.remove(&name);
@@ -955,6 +966,7 @@ pub fn get_lan_peers() -> Vec<HashMap<&'static str, String>> {
                 ("username", peer.username.clone()),
                 ("hostname", peer.hostname.clone()),
                 ("platform", peer.platform.clone()),
+                ("alias", PeerConfig::stored_alias(&peer.id)),
             ])
         })
         .collect()

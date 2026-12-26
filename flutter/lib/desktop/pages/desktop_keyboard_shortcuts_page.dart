@@ -21,6 +21,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
 import '../../common.dart';
+import '../../common/widgets/brand_icon.dart';
 import '../../common/widgets/keyboard_shortcuts/page_body.dart';
 
 class DesktopKeyboardShortcutsPage extends StatefulWidget {
@@ -37,17 +38,29 @@ class _DesktopKeyboardShortcutsPageState
 
   @override
   Widget build(BuildContext context) {
-    final foregroundColor =
-        AppBarTheme.of(context).titleTextStyle?.color ?? Colors.white;
+    final foregroundColor = Theme.of(context).colorScheme.onSurface;
     return Scaffold(
       appBar: AppBar(
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+        foregroundColor: Theme.of(context).colorScheme.onSurface,
+        elevation: 0,
+        titleTextStyle: Theme.of(context).textTheme.titleLarge,
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1),
+          child: Divider(
+              height: 1,
+              thickness: 1,
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? const Color(0xFF383A44)
+                  : const Color(0xFFE8E8EC)),
+        ),
         title: Text(translate('Keyboard shortcuts')),
         actions: [
           TextButton.icon(
             style: TextButton.styleFrom(foregroundColor: foregroundColor),
             onPressed: () =>
                 _bodyKey.currentState?.resetToDefaultsWithConfirm(),
-            icon: const Icon(Icons.restore),
+            icon: const ZZDeskIcon(ZZDeskGlyph.refresh, size: 20),
             label: Text(translate('Reset to defaults')),
           ).marginOnly(right: 12),
         ],

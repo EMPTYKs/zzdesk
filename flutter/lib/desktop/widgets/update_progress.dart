@@ -295,10 +295,10 @@ class UpdateProgressState extends State<UpdateProgress> {
         : (_totalSize == 0 ? 1.0 : _downloadedSize / _totalSize!);
     return LinearProgressIndicator(
       value: getValue(),
-      minHeight: 20,
-      borderRadius: BorderRadius.circular(5),
-      backgroundColor: Colors.grey[300],
-      valueColor: const AlwaysStoppedAnimation<Color>(Colors.blue),
+      minHeight: 8,
+      borderRadius: BorderRadius.circular(8),
+      backgroundColor: Theme.of(context).dividerColor,
+      valueColor: const AlwaysStoppedAnimation<Color>(MyTheme.accent),
     );
   }
 }

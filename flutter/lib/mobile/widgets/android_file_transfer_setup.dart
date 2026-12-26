@@ -1,14 +1,15 @@
 import 'package:flutter/material.dart';
 
 import '../../common.dart';
+import '../../common/widgets/brand_icon.dart';
 import '../../consts.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../utils/android_documents.dart';
 
 const _setupOption = 'android-file-transfer-folder-setup';
-const _folderChoicePadding = EdgeInsets.fromLTRB(12, 12, 12, 0);
-const _folderChoiceSpacing = 4.0;
+const _folderChoicePadding = EdgeInsets.only(top: 12);
+const _folderChoiceSpacing = 8.0;
 
 enum _FolderChoice { workspace, other, skip }
 
@@ -59,6 +60,8 @@ CustomAlertDialog _setupDialog(void Function([dynamic]) close) {
   final choiceStyle = OutlinedButton.styleFrom(
     alignment: AlignmentDirectional.centerStart,
     minimumSize: const Size(0, kMinInteractiveDimension),
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
   );
   return CustomAlertDialog(
     title: Text(translate('Transfer file')),
@@ -82,7 +85,13 @@ CustomAlertDialog _setupDialog(void Function([dynamic]) close) {
               OutlinedButton(
                 style: choiceStyle,
                 onPressed: () => close(_FolderChoice.other),
-                child: Text('${translate('Other folders')}…'),
+                child: Row(
+                  children: [
+                    Expanded(child: Text('${translate('Other folders')}…')),
+                    const SizedBox(width: 8),
+                    const ZZDeskIcon(ZZDeskGlyph.chevronRight, size: 18),
+                  ],
+                ),
               ),
             ],
           ),

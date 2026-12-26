@@ -1579,6 +1579,10 @@ pub fn main_load_fav_peers() {
                             hostname: d.hostname.clone(),
                             platform: d.platform.clone(),
                         },
+                        options: HashMap::from([(
+                            "alias".to_owned(),
+                            PeerConfig::stored_alias(&d.id),
+                        )]),
                         ..Default::default()
                     },
                 )

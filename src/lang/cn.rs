@@ -190,6 +190,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Auto Login", "自动登录（设置断开后锁定才有效）"),
         ("Enable direct IP access", "允许 IP 直接访问"),
         ("Rename", "重命名"),
+        ("Couldn't rename device. Please try again.", "重命名失败，请重试。"),
+        ("Name saved. Reopen the device list to refresh.", "名称已保存，请重新打开设备列表刷新。"),
         ("Space", "空格"),
         ("Create desktop shortcut", "创建桌面快捷方式"),
         ("Change Path", "更改路径"),

@@ -16,6 +16,8 @@ cert.pfx
 *.bak
 *png
 *svg
+# Approved, source-owned ZZDesk UI glyphs (Flutter asset bundle)
+!flutter/assets/zzdesk-glyph-*.svg
 *jpg
 sciter.dll
 **pdb

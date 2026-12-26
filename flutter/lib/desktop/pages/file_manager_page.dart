@@ -9,13 +9,13 @@ import 'package:percent_indicator/percent_indicator.dart';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:zzdesk/common/widgets/brand_icon.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_breadcrumb/flutter_breadcrumb.dart';
 import 'package:zzdesk/desktop/widgets/list_search_action_listener.dart';
 import 'package:zzdesk/desktop/widgets/menu_button.dart';
 import 'package:zzdesk/desktop/widgets/tabbar_widget.dart';
 import 'package:zzdesk/models/file_model.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:get/get.dart';
 import 'package:zzdesk/web/dummy.dart'
     if (dart.library.html) 'package:zzdesk/web/web_unique.dart';
@@ -26,6 +26,19 @@ import '../../common.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../widgets/popup_menu.dart';
+
+/// Kept separate from the glyph itself so existing desktop file action hit
+/// targets remain 32px across the old and V2 icons.
+class _FileToolIcon extends StatelessWidget {
+  const _FileToolIcon(this.glyph, {this.color});
+  final ZZDeskGlyph glyph;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) => SizedBox.square(
+      dimension: 32,
+      child: Center(child: ZZDeskIcon(glyph, size: 18, color: color)));
+}
 
 /// status of location bar
 enum LocationStatus {
@@ -203,10 +216,9 @@ class _FileManagerPageState extends State<FileManagerPage>
   Widget generateCard(Widget child) {
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        borderRadius: BorderRadius.all(
-          Radius.circular(15.0),
-        ),
+        color: Theme.of(context).colorScheme.surface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Theme.of(context).dividerColor),
       ),
       child: child,
     );
@@ -220,7 +232,7 @@ class _FileManagerPageState extends State<FileManagerPage>
       switch (job.type) {
         case JobType.deleteDir:
         case JobType.deleteFile:
-          return Icon(Icons.delete_outline, color: color);
+          return ZZDeskIcon(ZZDeskGlyph.delete, color: color, size: 18);
         default:
           return Transform.rotate(
             angle: isWeb
@@ -230,7 +242,7 @@ class _FileManagerPageState extends State<FileManagerPage>
                 : job.isRemoteToLocal
                     ? pi
                     : 0,
-            child: Icon(Icons.arrow_forward_ios, color: color),
+            child: ZZDeskIcon(ZZDeskGlyph.chevronRight, color: color, size: 18),
           );
       }
     }
@@ -277,7 +289,9 @@ class _FileManagerPageState extends State<FileManagerPage>
                                 child: Text(status,
                                     style: TextStyle(
                                       fontSize: 12,
-                                      color: MyTheme.darkGray,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurfaceVariant,
                                     )).marginOnly(top: 6),
                               ),
                               Offstage(
@@ -309,7 +323,9 @@ class _FileManagerPageState extends State<FileManagerPage>
                                                   style: TextStyle(
                                                     fontSize: 12,
                                                     fontWeight: FontWeight.w300,
-                                                    color: MyTheme.darkGray,
+                                                    color: Theme.of(context)
+                                                        .colorScheme
+                                                        .onSurfaceVariant,
                                                   ),
                                                 ),
                                             ],
@@ -338,26 +354,26 @@ class _FileManagerPageState extends State<FileManagerPage>
                                 onPressed: () {
                                   jobController.resumeJob(item.id);
                                 },
-                                child: SvgPicture.asset(
-                                  "assets/refresh.svg",
-                                  colorFilter: svgColor(Colors.white),
-                                ),
-                                color: MyTheme.accent,
-                                hoverColor: MyTheme.accent80,
+                                child: _FileToolIcon(ZZDeskGlyph.refresh,
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant),
+                                color: Theme.of(context).cardColor,
+                                hoverColor: Theme.of(context).hoverColor,
                               ),
                             ),
                             MenuButton(
                               tooltip: translate("Delete"),
-                              child: SvgPicture.asset(
-                                "assets/close.svg",
-                                colorFilter: svgColor(Colors.white),
-                              ),
+                              child: _FileToolIcon(ZZDeskGlyph.close,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant),
                               onPressed: () {
                                 jobController.jobTable.removeAt(index);
                                 jobController.cancelJob(item.id);
                               },
-                              color: MyTheme.accent,
-                              hoverColor: MyTheme.accent80,
+                              color: Theme.of(context).cardColor,
+                              hoverColor: Theme.of(context).hoverColor,
                             ),
                           ],
                         ).marginAll(12),
@@ -383,12 +399,12 @@ class _FileManagerPageState extends State<FileManagerPage>
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          SvgPicture.asset(
-                            "assets/transfer.svg",
-                            colorFilter: svgColor(
-                                Theme.of(context).tabBarTheme.labelColor),
-                            height: 40,
-                          ).paddingOnly(bottom: 10),
+                          ZZDeskIcon(ZZDeskGlyph.swap,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                                  size: 40)
+                              .paddingOnly(bottom: 10),
                           Text(
                             translate("No transfers in progress"),
                             textAlign: TextAlign.center,
@@ -485,8 +501,13 @@ class _FileManagerViewState extends State<FileManagerView> {
   Widget build(BuildContext context) {
     _handleColumnPorportions();
     return Container(
-      margin: const EdgeInsets.all(16.0),
-      padding: const EdgeInsets.all(8.0),
+      margin: const EdgeInsets.all(10),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Theme.of(context).dividerColor),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -571,8 +592,8 @@ class _FileManagerViewState extends State<FileManagerView> {
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
                       Container(
-                          width: 50,
-                          height: 50,
+                          width: 40,
+                          height: 40,
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.all(Radius.circular(8)),
                             color: MyTheme.accent,
@@ -600,8 +621,8 @@ class _FileManagerViewState extends State<FileManagerView> {
                           .marginOnly(left: 8.0)
                     ],
                   ),
-                  preferredSize: Size(double.infinity, 70))
-              .paddingOnly(bottom: 15),
+                  preferredSize: Size(double.infinity, 48))
+              .paddingOnly(bottom: 12),
           // buttons
           Row(
             children: [
@@ -614,11 +635,8 @@ class _FileManagerViewState extends State<FileManagerView> {
                     ),
                     child: RotatedBox(
                       quarterTurns: 2,
-                      child: SvgPicture.asset(
-                        "assets/arrow.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
+                      child: _FileToolIcon(ZZDeskGlyph.arrowRight,
+                          color: Theme.of(context).tabBarTheme.labelColor),
                     ),
                     color: Theme.of(context).cardColor,
                     hoverColor: Theme.of(context).hoverColor,
@@ -629,14 +647,8 @@ class _FileManagerViewState extends State<FileManagerView> {
                   ),
                   MenuButton(
                     tooltip: translate('Parent directory'),
-                    child: RotatedBox(
-                      quarterTurns: 3,
-                      child: SvgPicture.asset(
-                        "assets/arrow.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
-                    ),
+                    child: _FileToolIcon(ZZDeskGlyph.arrowUp,
+                        color: Theme.of(context).tabBarTheme.labelColor),
                     color: Theme.of(context).cardColor,
                     hoverColor: Theme.of(context).hoverColor,
                     onPressed: () {
@@ -699,24 +711,18 @@ class _FileManagerViewState extends State<FileManagerView> {
                         Future.delayed(
                             Duration.zero, () => _locationNode.requestFocus());
                       },
-                      child: SvgPicture.asset(
-                        "assets/search.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
+                      child: _FileToolIcon(ZZDeskGlyph.search,
+                          color: Theme.of(context).tabBarTheme.labelColor),
                       color: Theme.of(context).cardColor,
                       hoverColor: Theme.of(context).hoverColor,
                     );
                   case LocationStatus.pathLocation:
                     return MenuButton(
                       onPressed: null,
-                      child: SvgPicture.asset(
-                        "assets/close.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
-                      color: Theme.of(context).disabledColor,
-                      hoverColor: Theme.of(context).hoverColor,
+                      child: _FileToolIcon(ZZDeskGlyph.close,
+                          color: Theme.of(context).disabledColor),
+                      color: Theme.of(context).cardColor,
+                      hoverColor: Theme.of(context).cardColor,
                     );
                   case LocationStatus.fileSearchBar:
                     return MenuButton(
@@ -725,11 +731,8 @@ class _FileManagerViewState extends State<FileManagerView> {
                         onSearchText("", isLocal);
                         _locationStatus.value = LocationStatus.bread;
                       },
-                      child: SvgPicture.asset(
-                        "assets/close.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
+                      child: _FileToolIcon(ZZDeskGlyph.close,
+                          color: Theme.of(context).tabBarTheme.labelColor),
                       color: Theme.of(context).cardColor,
                       hoverColor: Theme.of(context).hoverColor,
                     );
@@ -743,11 +746,8 @@ class _FileManagerViewState extends State<FileManagerView> {
                 onPressed: () {
                   controller.refresh();
                 },
-                child: SvgPicture.asset(
-                  "assets/refresh.svg",
-                  colorFilter:
-                      svgColor(Theme.of(context).tabBarTheme.labelColor),
-                ),
+                child: _FileToolIcon(ZZDeskGlyph.refresh,
+                    color: Theme.of(context).tabBarTheme.labelColor),
                 color: Theme.of(context).cardColor,
                 hoverColor: Theme.of(context).hoverColor,
               ),
@@ -769,11 +769,14 @@ class _FileManagerViewState extends State<FileManagerView> {
                       onPressed: () {
                         controller.goToHomeDirectory();
                       },
-                      child: SvgPicture.asset(
-                        "assets/home.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
+                      child: SizedBox.square(
+                          dimension: 32,
+                          child: Center(
+                            child: ZZDeskIcon(ZZDeskGlyph.home,
+                                size: 20,
+                                color:
+                                    Theme.of(context).tabBarTheme.labelColor),
+                          )),
                       color: Theme.of(context).cardColor,
                       hoverColor: Theme.of(context).hoverColor,
                     ),
@@ -813,8 +816,8 @@ class _FileManagerViewState extends State<FileManagerView> {
                             title: Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                SvgPicture.asset("assets/folder_new.svg",
-                                    colorFilter: svgColor(MyTheme.accent)),
+                                ZZDeskIcon(ZZDeskGlyph.folderPlus,
+                                    size: 24, color: MyTheme.accent),
                                 Text(
                                   translate("Create Folder"),
                                 ).paddingOnly(
@@ -840,13 +843,15 @@ class _FileManagerViewState extends State<FileManagerView> {
                             actions: [
                               dialogButton(
                                 "Cancel",
-                                icon: Icon(Icons.close_rounded),
+                                icon: const ZZDeskIcon(ZZDeskGlyph.close,
+                                    size: 18),
                                 onPressed: cancel,
                                 isOutline: true,
                               ),
                               dialogButton(
                                 "Ok",
-                                icon: Icon(Icons.done_rounded),
+                                icon: const ZZDeskIcon(ZZDeskGlyph.check,
+                                    size: 18),
                                 onPressed: submit,
                               ),
                             ],
@@ -855,11 +860,14 @@ class _FileManagerViewState extends State<FileManagerView> {
                           );
                         });
                       },
-                      child: SvgPicture.asset(
-                        "assets/folder_new.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
+                      child: SizedBox.square(
+                          dimension: 32,
+                          child: Center(
+                            child: ZZDeskIcon(ZZDeskGlyph.folderPlus,
+                                size: 20,
+                                color:
+                                    Theme.of(context).tabBarTheme.labelColor),
+                          )),
                       color: Theme.of(context).cardColor,
                       hoverColor: Theme.of(context).hoverColor,
                     ),
@@ -872,13 +880,14 @@ class _FileManagerViewState extends State<FileManagerView> {
                                   selectedItems.clear();
                                 }
                               : null,
-                          child: SvgPicture.asset(
-                            "assets/trash.svg",
-                            colorFilter: svgColor(
-                                Theme.of(context).tabBarTheme.labelColor),
-                          ),
+                          child: _FileToolIcon(ZZDeskGlyph.delete,
+                              color: SelectedItems.valid(selectedItems.items)
+                                  ? Theme.of(context).tabBarTheme.labelColor
+                                  : Theme.of(context).disabledColor),
                           color: Theme.of(context).cardColor,
-                          hoverColor: Theme.of(context).hoverColor,
+                          hoverColor: SelectedItems.valid(selectedItems.items)
+                              ? Theme.of(context).hoverColor
+                              : Theme.of(context).cardColor,
                         )),
                     menu(isLocal: isLocal),
                   ],
@@ -891,11 +900,8 @@ class _FileManagerViewState extends State<FileManagerView> {
                             isLocal
                                 ? EdgeInsets.only(left: 10)
                                 : EdgeInsets.only(right: 10)),
-                        backgroundColor: MaterialStateProperty.all(
-                          selectedItems.items.isEmpty
-                              ? MyTheme.accent80
-                              : MyTheme.accent,
-                        ),
+                        backgroundColor:
+                            MaterialStateProperty.all(MyTheme.brandAction),
                       ),
                       onPressed: () =>
                           {webselectFiles(is_folder: isUploadFolder.value)},
@@ -932,7 +938,8 @@ class _FileManagerViewState extends State<FileManagerView> {
                             webselectFiles(is_folder: value);
                           }
                         },
-                        child: Icon(Icons.arrow_drop_down),
+                        child:
+                            const ZZDeskIcon(ZZDeskGlyph.chevronDown, size: 18),
                       ),
                       icon: Text(
                         translate(isUploadFolder.isTrue
@@ -947,14 +954,7 @@ class _FileManagerViewState extends State<FileManagerView> {
               Obx(() => ElevatedButton.icon(
                     style: ButtonStyle(
                       padding: MaterialStateProperty.all<EdgeInsetsGeometry>(
-                          isLocal
-                              ? EdgeInsets.only(left: 10)
-                              : EdgeInsets.only(right: 10)),
-                      backgroundColor: MaterialStateProperty.all(
-                        selectedItems.items.isEmpty
-                            ? MyTheme.accent80
-                            : MyTheme.accent,
-                      ),
+                          const EdgeInsets.symmetric(horizontal: 10)),
                     ),
                     onPressed: SelectedItems.valid(selectedItems.items)
                         ? () {
@@ -968,52 +968,13 @@ class _FileManagerViewState extends State<FileManagerView> {
                         ? Text(
                             translate('Send'),
                             textAlign: TextAlign.right,
-                            style: TextStyle(
-                              color: selectedItems.items.isEmpty
-                                  ? Theme.of(context).brightness ==
-                                          Brightness.light
-                                      ? MyTheme.grayBg
-                                      : MyTheme.darkGray
-                                  : Colors.white,
-                            ),
                           )
                         : isWeb
-                            ? Offstage()
-                            : RotatedBox(
-                                quarterTurns: 2,
-                                child: SvgPicture.asset(
-                                  "assets/arrow.svg",
-                                  colorFilter: svgColor(
-                                      selectedItems.items.isEmpty
-                                          ? Theme.of(context).brightness ==
-                                                  Brightness.light
-                                              ? MyTheme.grayBg
-                                              : MyTheme.darkGray
-                                          : Colors.white),
-                                  alignment: Alignment.bottomRight,
-                                ),
-                              ),
+                            ? const Offstage()
+                            : const ZZDeskIcon(ZZDeskGlyph.arrowLeft, size: 18),
                     label: isLocal
-                        ? SvgPicture.asset(
-                            "assets/arrow.svg",
-                            colorFilter: svgColor(selectedItems.items.isEmpty
-                                ? Theme.of(context).brightness ==
-                                        Brightness.light
-                                    ? MyTheme.grayBg
-                                    : MyTheme.darkGray
-                                : Colors.white),
-                          )
-                        : Text(
-                            translate(isWeb ? 'Download' : 'Receive'),
-                            style: TextStyle(
-                              color: selectedItems.items.isEmpty
-                                  ? Theme.of(context).brightness ==
-                                          Brightness.light
-                                      ? MyTheme.grayBg
-                                      : MyTheme.darkGray
-                                  : Colors.white,
-                            ),
-                          ),
+                        ? const ZZDeskIcon(ZZDeskGlyph.arrowRight, size: 18)
+                        : Text(translate(isWeb ? 'Download' : 'Receive')),
                   )),
             ],
           ).marginOnly(top: 8.0)
@@ -1077,10 +1038,8 @@ class _FileManagerViewState extends State<FileManagerView> {
               .toList(),
           elevation: 8,
         ),
-        child: SvgPicture.asset(
-          "assets/dots.svg",
-          colorFilter: svgColor(Theme.of(context).tabBarTheme.labelColor),
-        ),
+        child: _FileToolIcon(ZZDeskGlyph.more,
+            color: Theme.of(context).tabBarTheme.labelColor),
         color: Theme.of(context).cardColor,
         hoverColor: Theme.of(context).hoverColor,
       ),
@@ -1206,11 +1165,10 @@ class _FileManagerViewState extends State<FileManagerView> {
             child: Obx(() => Container(
                 decoration: BoxDecoration(
                   color: selectedItems.items.contains(entry)
-                      ? MyTheme.button
-                      : Theme.of(context).cardColor,
-                  borderRadius: BorderRadius.all(
-                    Radius.circular(5.0),
-                  ),
+                      ? Color.alphaBlend(MyTheme.accent.withOpacity(0.12),
+                          Theme.of(context).colorScheme.surface)
+                      : Theme.of(context).colorScheme.surface,
+                  borderRadius: BorderRadius.circular(8),
                   border: rightClickEntry.value == entry
                       ? Border.all(
                           color: MyTheme.button,
@@ -1244,21 +1202,22 @@ class _FileManagerViewState extends State<FileManagerView> {
                                                         .color
                                                         ?.withOpacity(0.7))
                                                 .paddingAll(4)
-                                            : SvgPicture.asset(
+                                            : _FileToolIcon(
                                                 entry.isFile
-                                                    ? "assets/file.svg"
-                                                    : "assets/folder.svg",
-                                                colorFilter: svgColor(
-                                                    Theme.of(context)
-                                                        .tabBarTheme
-                                                        .labelColor),
+                                                    ? ZZDeskGlyph.file
+                                                    : ZZDeskGlyph.folder,
+                                                color: Theme.of(context)
+                                                    .tabBarTheme
+                                                    .labelColor,
                                               ),
                                         Expanded(
                                             child: Text(entry.name.nonBreaking,
                                                 style: TextStyle(
                                                     color: selectedItems.items
                                                             .contains(entry)
-                                                        ? Colors.white
+                                                        ? Theme.of(context)
+                                                            .colorScheme
+                                                            .onSurface
                                                         : null),
                                                 overflow:
                                                     TextOverflow.ellipsis))
@@ -1286,8 +1245,12 @@ class _FileManagerViewState extends State<FileManagerView> {
                                           fontSize: 12,
                                           color: selectedItems.items
                                                   .contains(entry)
-                                              ? Colors.white70
-                                              : MyTheme.darkGray,
+                                              ? Theme.of(context)
+                                                  .colorScheme
+                                                  .onSurface
+                                              : Theme.of(context)
+                                                  .colorScheme
+                                                  .onSurfaceVariant,
                                         ),
                                       )),
                                 ),
@@ -1310,8 +1273,12 @@ class _FileManagerViewState extends State<FileManagerView> {
                                     style: TextStyle(
                                       fontSize: 12,
                                       color: selectedItems.items.contains(entry)
-                                          ? Colors.white70
-                                          : MyTheme.darkGray,
+                                          ? Theme.of(context)
+                                              .colorScheme
+                                              .onSurface
+                                          : Theme.of(context)
+                                              .colorScheme
+                                              .onSurfaceVariant,
                                     ),
                                   ),
                                 ),
@@ -1336,8 +1303,12 @@ class _FileManagerViewState extends State<FileManagerView> {
                                         fontSize: 10,
                                         color:
                                             selectedItems.items.contains(entry)
-                                                ? Colors.white70
-                                                : MyTheme.darkGray),
+                                                ? Theme.of(context)
+                                                    .colorScheme
+                                                    .onSurface
+                                                : Theme.of(context)
+                                                    .colorScheme
+                                                    .onSurfaceVariant),
                                   ),
                                 ),
                                 onTap: onTap,
@@ -1632,10 +1603,15 @@ class _FileManagerViewState extends State<FileManagerView> {
                       ).marginOnly(left: 4),
                     ),
                     ascending.value != null
-                        ? Icon(
-                            ascending.value!
-                                ? Icons.keyboard_arrow_up_rounded
-                                : Icons.keyboard_arrow_down_rounded,
+                        ? RotatedBox(
+                            quarterTurns: ascending.value! ? 2 : 0,
+                            child: const SizedBox.square(
+                              dimension: 24,
+                              child: Center(
+                                child: ZZDeskIcon(ZZDeskGlyph.chevronDown,
+                                    size: 18),
+                              ),
+                            ),
                           )
                         : SizedBox()
                   ],
@@ -1677,16 +1653,17 @@ class _FileManagerViewState extends State<FileManagerView> {
                     },
                     child: BreadCrumb(
                       items: items,
-                      divider: const Icon(Icons.keyboard_arrow_right_rounded),
+                      divider:
+                          const ZZDeskIcon(ZZDeskGlyph.chevronRight, size: 16),
                       overflow: ScrollableOverflow(
                         controller: _breadCrumbScroller,
                       ),
                     ),
                   ),
                 ),
-                ActionIcon(
-                  message: "",
-                  icon: Icons.keyboard_arrow_down_rounded,
+                InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  hoverColor: Theme.of(context).hoverColor,
                   onTap: () async {
                     final renderBox = _locationBarKey.currentContext
                         ?.findRenderObject() as RenderBox;
@@ -1770,7 +1747,8 @@ class _FileManagerViewState extends State<FileManagerView> {
                             .expand((i) => i)
                             .toList());
                   },
-                  iconSize: 20,
+                  child: _FileToolIcon(ZZDeskGlyph.chevronDown,
+                      color: Theme.of(context).tabBarTheme.labelColor),
                 )
               ]);
   }
@@ -1830,11 +1808,11 @@ class _FileManagerViewState extends State<FileManagerView> {
       ..selection = TextSelection.collapsed(offset: text.length);
     return Row(
       children: [
-        SvgPicture.asset(
+        _FileToolIcon(
           _locationStatus.value == LocationStatus.pathLocation
-              ? "assets/folder.svg"
-              : "assets/search.svg",
-          colorFilter: svgColor(Theme.of(context).tabBarTheme.labelColor),
+              ? ZZDeskGlyph.folder
+              : ZZDeskGlyph.search,
+          color: Theme.of(context).tabBarTheme.labelColor,
         ),
         Expanded(
           child: TextField(
@@ -1897,7 +1875,7 @@ int pageDelta(int lead, int first, int last, bool down) {
 Widget buildWindowsThisPC(BuildContext context, [TextStyle? textStyle]) {
   final color = Theme.of(context).iconTheme.color?.withOpacity(0.7);
   return Row(children: [
-    Icon(Icons.computer, size: 20, color: color),
+    ZZDeskIcon(ZZDeskGlyph.display, size: 20, color: color),
     SizedBox(width: 10),
     Text(translate('This PC'), style: textStyle)
   ]);

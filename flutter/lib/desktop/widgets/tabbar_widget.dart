@@ -7,6 +7,7 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart' hide TabBarTheme;
 import 'package:zzdesk/common.dart';
+import 'package:zzdesk/common/widgets/brand_icon.dart';
 import 'package:zzdesk/consts.dart';
 import 'package:zzdesk/desktop/pages/remote_page.dart';
 import 'package:zzdesk/desktop/pages/view_camera_page.dart';
@@ -106,7 +107,7 @@ class DesktopTabController {
 
   int get length => state.value.tabs.length;
 
-  void add(TabInfo tab) {
+  void add(TabInfo tab, {bool select = true}) {
     if (!isDesktop) return;
     final index = state.value.tabs.indexWhere((e) => e.key == tab.key);
     int toIndex;
@@ -120,6 +121,7 @@ class DesktopTabController {
       toIndex = state.value.tabs.length - 1;
       assert(toIndex >= 0);
     }
+    if (!select) return;
     try {
       // tabPage has not been initialized, call `onSelected` at the end of initState
       jumpTo(toIndex, callOnSelected: false);
@@ -321,6 +323,8 @@ class _DesktopTabState extends State<DesktopTab>
   Rx<DesktopTabState> get state => controller.state;
 
   DesktopTabType get tabType => controller.tabType;
+  bool get _brandMainBar =>
+      tabType == DesktopTabType.main && !bind.isIncomingOnly();
   bool get isMainWindow =>
       tabType == DesktopTabType.main ||
       tabType == DesktopTabType.cm ||
@@ -528,13 +532,13 @@ class _DesktopTabState extends State<DesktopTab>
         if (stateGlobal.showTabBar.isTrue &&
             !(kUseCompatibleUiMode && isHideSingleItem())) {
           final showBottomDivider = _showTabBarBottomDivider(tabType);
+          final height = _brandMainBar && !isWindows ? 68.0 : _kTabBarHeight;
           return SizedBox(
-            height: _kTabBarHeight,
+            height: height,
             child: Column(
               children: [
                 SizedBox(
-                  height:
-                      showBottomDivider ? _kTabBarHeight - 1 : _kTabBarHeight,
+                  height: showBottomDivider ? height - 1 : height,
                   child: _buildBar(),
                 ),
                 if (showBottomDivider)
@@ -625,7 +629,9 @@ class _DesktopTabState extends State<DesktopTab>
                           });
                         }
                       }
-                    : (isIncomingHomePage ? () {} : null), // Keep tap recognizer for Windows touch.
+                    : (isIncomingHomePage
+                        ? () {}
+                        : null), // Keep tap recognizer for Windows touch.
                 onPanStart: (_) => startDragging(isMainWindow),
                 onPanCancel: () {
                   // We want to disable dragging of the tab area in the tab bar.
@@ -647,20 +653,25 @@ class _DesktopTabState extends State<DesktopTab>
                           width: 78,
                         )),
                     Offstage(
-                      offstage: kUseCompatibleUiMode || isMacOS,
+                      offstage:
+                          kUseCompatibleUiMode || (isMacOS && !_brandMainBar),
                       child: Row(children: [
                         Offstage(
                           offstage: !showLogo,
-                          child: loadIcon(16),
+                          child:
+                              loadIcon(_brandMainBar && !isWindows ? 38 : 16),
                         ),
                         Offstage(
                             offstage: !showTitle,
-                            child: const Text(
+                            child: Text(
                               "ZZDesk",
-                              style: TextStyle(fontSize: 13),
-                            ).marginOnly(left: 2))
+                              style: TextStyle(
+                                fontSize: _brandMainBar && !isWindows ? 21 : 13,
+                              ),
+                            ).marginOnly(
+                                left: _brandMainBar && !isWindows ? 9 : 2))
                       ]).marginOnly(
-                        left: 5,
+                        left: _brandMainBar && !isWindows ? 30 : 5,
                         right: 10,
                       ),
                     ),
@@ -708,7 +719,8 @@ class _DesktopTabState extends State<DesktopTab>
           showClose: showClose,
           onClose: onWindowCloseButton,
           labelGetter: labelGetter,
-        ).paddingOnly(left: 10)
+        ).paddingOnly(
+            left: 10, right: _brandMainBar && !isMacOS && !isWindows ? 28 : 0)
       ],
     );
   }
@@ -767,6 +779,64 @@ class WindowActionPanelState extends State<WindowActionPanel> {
 
   @override
   Widget build(BuildContext context) {
+    final brandMainBar = widget.tabController.tabType == DesktopTabType.main &&
+        !bind.isIncomingOnly();
+    final restoreWindowsControls = brandMainBar && isWindows;
+    final actionBox =
+        brandMainBar && !restoreWindowsControls ? 34.0 : _kTabBarHeight - 1;
+    Widget windowControls() => Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (widget.showMinimize && !isMacOS)
+              ActionIcon(
+                boxSize: actionBox,
+                message: 'Minimize',
+                icon: IconFont.min,
+                onTap: () {
+                  if (widget.isMainWindow) {
+                    windowManager.minimize();
+                  } else {
+                    WindowController.fromWindowId(kWindowId!).minimize();
+                  }
+                },
+                isClose: false,
+              ),
+            if (widget.showMaximize && !isMacOS)
+              Obx(() => ActionIcon(
+                    boxSize: actionBox,
+                    message:
+                        stateGlobal.isMaximized.isTrue ? 'Restore' : 'Maximize',
+                    icon: stateGlobal.isMaximized.isTrue
+                        ? IconFont.restore
+                        : IconFont.max,
+                    onTap: bind.isIncomingOnly() && isInHomePage()
+                        ? null
+                        : _toggleMaximize,
+                    isClose: false,
+                  )),
+            if (widget.showClose && !isMacOS)
+              ActionIcon(
+                boxSize: actionBox,
+                message: 'Close',
+                icon: IconFont.close,
+                onTap: () async {
+                  final res = await widget.onClose?.call() ?? true;
+                  if (res) {
+                    // hide for all window
+                    // note: the main window can be restored by tray icon
+                    Future.delayed(Duration.zero, () async {
+                      if (widget.isMainWindow) {
+                        await windowManager.close();
+                      } else {
+                        await WindowController.fromWindowId(kWindowId!).close();
+                      }
+                    });
+                  }
+                },
+                isClose: true,
+              )
+          ],
+        );
     return Row(
       mainAxisAlignment: MainAxisAlignment.end,
       children: [
@@ -780,59 +850,36 @@ class WindowActionPanelState extends State<WindowActionPanel> {
             return Offstage();
           }
         }),
-        if (widget.tail != null) widget.tail!,
-        if (!kUseCompatibleUiMode)
-          Row(
-            children: [
-              if (widget.showMinimize && !isMacOS)
-                ActionIcon(
-                  message: 'Minimize',
-                  icon: IconFont.min,
-                  onTap: () {
-                    if (widget.isMainWindow) {
-                      windowManager.minimize();
-                    } else {
-                      WindowController.fromWindowId(kWindowId!).minimize();
-                    }
-                  },
-                  isClose: false,
-                ),
-              if (widget.showMaximize && !isMacOS)
-                Obx(() => ActionIcon(
-                      message: stateGlobal.isMaximized.isTrue
-                          ? 'Restore'
-                          : 'Maximize',
-                      icon: stateGlobal.isMaximized.isTrue
-                          ? IconFont.restore
-                          : IconFont.max,
-                      onTap: bind.isIncomingOnly() && isInHomePage()
-                          ? null
-                          : _toggleMaximize,
-                      isClose: false,
-                    )),
-              if (widget.showClose && !isMacOS)
-                ActionIcon(
-                  message: 'Close',
-                  icon: IconFont.close,
-                  onTap: () async {
-                    final res = await widget.onClose?.call() ?? true;
-                    if (res) {
-                      // hide for all window
-                      // note: the main window can be restored by tray icon
-                      Future.delayed(Duration.zero, () async {
-                        if (widget.isMainWindow) {
-                          await windowManager.close();
-                        } else {
-                          await WindowController.fromWindowId(kWindowId!)
-                              .close();
-                        }
-                      });
-                    }
-                  },
-                  isClose: true,
-                )
-            ],
+        if (widget.tail != null)
+          if (restoreWindowsControls)
+            Align(
+              alignment: Alignment.topRight,
+              widthFactor: 1,
+              child: widget.tail!,
+            )
+          else
+            widget.tail!,
+        if (brandMainBar &&
+            !restoreWindowsControls &&
+            widget.tail != null &&
+            !bind.isDisableSettings() &&
+            !kUseCompatibleUiMode &&
+            !isMacOS)
+          Container(
+            width: 1,
+            height: 20,
+            margin: const EdgeInsets.symmetric(horizontal: 12),
+            color: const Color(0xFFDADDE3),
           ),
+        if (!kUseCompatibleUiMode)
+          if (restoreWindowsControls)
+            Align(
+              alignment: Alignment.topRight,
+              widthFactor: 1,
+              child: windowControls(),
+            )
+          else
+            windowControls(),
       ],
     );
   }
@@ -1086,38 +1133,67 @@ class _Tab extends StatefulWidget {
 class _TabState extends State<_Tab> with RestorationMixin {
   final RestorableBool restoreHover = RestorableBool(false);
 
-  Widget _buildTabContent() {
-    bool showIcon =
-        widget.selectedIcon != null && widget.unselectedIcon != null;
-    bool isSelected = widget.index == widget.selected;
+  bool get _plainMainTab =>
+      isWindows &&
+      widget.tabType == DesktopTabType.main &&
+      (widget.tabInfoKey == kTabLabelHomePage ||
+          widget.tabInfoKey == kTabLabelSettingPage);
 
+  Widget _buildTabContent() {
+    final isSelected = widget.index == widget.selected;
+    // Only the application's ordinary Home/Settings navigation uses the
+    // matching outline glyphs. Session/file/camera/terminal tab icons and
+    // native window controls retain their existing behavior and artwork.
+    final ZZDeskGlyph? mainGlyph = widget.tabType == DesktopTabType.main
+        ? widget.tabInfoKey == kTabLabelHomePage
+            ? ZZDeskGlyph.home
+            : widget.tabInfoKey == kTabLabelSettingPage
+                ? ZZDeskGlyph.titleSettings
+                : null
+        : null;
+    final mainColor = isSelected
+        ? MyTheme.brandAction
+        : Theme.of(context).colorScheme.onSurface.withOpacity(0.72);
+    final showIcon = mainGlyph != null ||
+        (widget.selectedIcon != null && widget.unselectedIcon != null);
     final icon = Offstage(
-        offstage: !showIcon,
-        child: Icon(
-          isSelected ? widget.selectedIcon : widget.unselectedIcon,
-          size: _kIconSize,
-          color: isSelected
-              ? MyTheme.tabbar(context).selectedTabIconColor
-              : MyTheme.tabbar(context).unSelectedTabIconColor,
-        ).paddingOnly(right: 5));
-    final labelWidget = Obx(() {
-      return ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: widget.maxLabelWidth ?? 200),
-          child: Tooltip(
-            message:
-                widget.tabType == DesktopTabType.main ? '' : widget.label.value,
-            child: Text(
-              widget.tabType == DesktopTabType.main
-                  ? translate(widget.label.value)
-                  : widget.label.value,
-              textAlign: TextAlign.center,
-              style: TextStyle(
+      offstage: !showIcon,
+      child: (mainGlyph != null
+              ? ZZDeskIcon(mainGlyph, size: _kIconSize, color: mainColor)
+              : Icon(
+                  isSelected ? widget.selectedIcon : widget.unselectedIcon,
+                  size: _kIconSize,
                   color: isSelected
-                      ? MyTheme.tabbar(context).selectedTextColor
-                      : MyTheme.tabbar(context).unSelectedTextColor),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ));
+                      ? MyTheme.tabbar(context).selectedTabIconColor
+                      : MyTheme.tabbar(context).unSelectedTabIconColor,
+                ))
+          .paddingOnly(right: 5),
+    );
+    final labelWidget = Obx(() {
+      final label = Text(
+        widget.tabType == DesktopTabType.main
+            ? translate(widget.label.value)
+            : widget.label.value,
+        textAlign: TextAlign.center,
+        style: TextStyle(
+            color: mainGlyph != null
+                ? mainColor
+                : isSelected
+                    ? MyTheme.tabbar(context).selectedTextColor
+                    : MyTheme.tabbar(context).unSelectedTextColor),
+        overflow: TextOverflow.ellipsis,
+      );
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: widget.maxLabelWidth ?? 200),
+        child: _plainMainTab
+            ? label
+            : Tooltip(
+                message: widget.tabType == DesktopTabType.main
+                    ? ''
+                    : widget.label.value,
+                child: label,
+              ),
+      );
     });
 
     Widget getWidgetWithBuilder() {
@@ -1167,10 +1243,15 @@ class _TabState extends State<_Tab> with RestorationMixin {
     RxBool hover = restoreHover.value.obs;
     return Ink(
       child: InkWell(
-        onHover: (value) {
-          hover.value = value;
-          restoreHover.value = value;
-        },
+        // A fully labeled navigation tab needs no pointer-only feedback.
+        // Selection and keyboard/press interactions remain unchanged.
+        hoverColor: _plainMainTab ? Colors.transparent : null,
+        onHover: _plainMainTab
+            ? null
+            : (value) {
+                hover.value = value;
+                restoreHover.value = value;
+              },
         onTap: () => widget.onTap(),
         child: Container(
             decoration: isSelected && widget.selectedBorderColor != null
@@ -1198,11 +1279,19 @@ class _TabState extends State<_Tab> with RestorationMixin {
                           crossAxisAlignment: CrossAxisAlignment.center,
                           children: [
                             _buildTabContent(),
-                            Obx((() => _CloseButton(
-                                  visible: hover.value && widget.closable,
-                                  tabSelected: isSelected,
-                                  onClose: () => widget.onClose(),
-                                )))
+                            if (_plainMainTab)
+                              _CloseButton(
+                                visible: widget.closable,
+                                brandGlyph: true,
+                                tabSelected: isSelected,
+                                onClose: () => widget.onClose(),
+                              )
+                            else
+                              Obx(() => _CloseButton(
+                                    visible: hover.value && widget.closable,
+                                    tabSelected: isSelected,
+                                    onClose: () => widget.onClose(),
+                                  ))
                           ])).paddingOnly(left: 10, right: 5),
                   Offstage(
                     offstage: !showDivider,
@@ -1233,12 +1322,14 @@ class _CloseButton extends StatelessWidget {
   final bool visible;
   final bool tabSelected;
   final Function onClose;
+  final bool brandGlyph;
 
   const _CloseButton({
     Key? key,
     required this.visible,
     required this.tabSelected,
     required this.onClose,
+    this.brandGlyph = false,
   }) : super(key: key);
 
   @override
@@ -1251,13 +1342,21 @@ class _CloseButton extends StatelessWidget {
                   hoverColor: MyTheme.tabbar(context).closeHoverColor,
                   customBorder: const CircleBorder(),
                   onTap: () => onClose(),
-                  child: Icon(
-                    Icons.close,
-                    size: _kIconSize,
-                    color: tabSelected
-                        ? MyTheme.tabbar(context).selectedIconColor
-                        : MyTheme.tabbar(context).unSelectedIconColor,
-                  ),
+                  child: brandGlyph
+                      ? ZZDeskIcon(
+                          ZZDeskGlyph.close,
+                          size: _kIconSize,
+                          color: tabSelected
+                              ? MyTheme.tabbar(context).selectedIconColor
+                              : MyTheme.tabbar(context).unSelectedIconColor,
+                        )
+                      : Icon(
+                          Icons.close,
+                          size: _kIconSize,
+                          color: tabSelected
+                              ? MyTheme.tabbar(context).selectedIconColor
+                              : MyTheme.tabbar(context).unSelectedIconColor,
+                        ),
                 );
               } else {
                 return Offstage();
@@ -1340,8 +1439,8 @@ class AddButton extends StatelessWidget {
     return ActionIcon(
         message: 'New Connection',
         icon: IconFont.add,
-        onTap: () => zzDeskWinManager.call(
-            WindowType.Main, kWindowMainWindowOnTop, ""),
+        onTap: () =>
+            zzDeskWinManager.call(WindowType.Main, kWindowMainWindowOnTop, ""),
         isClose: false);
   }
 }

@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
+import 'package:zzdesk/common/widgets/brand_icon.dart';
 import 'package:flutter/services.dart';
 import 'package:zzdesk/common.dart';
 import 'package:zzdesk/consts.dart';
@@ -161,7 +162,7 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
       toastBuilder: (_) => AnimatedBuilder(
         animation: _terminalClipboardNotice,
         builder: (_, __) => MaterialBanner(
-          leading: const Icon(Icons.content_copy_outlined),
+          leading: const ZZDeskIcon(ZZDeskGlyph.copy, size: 18),
           content: Text(translate(kTerminalClipboardNoticeMessageKey)),
           actions: [
             TextButton(

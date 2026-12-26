@@ -21,6 +21,8 @@
 import 'package:flutter/material.dart';
 
 import '../../common.dart';
+import '../mobile_chrome.dart';
+import '../../common/widgets/brand_icon.dart';
 import '../../common/widgets/keyboard_shortcuts/page_body.dart';
 
 class MobileKeyboardShortcutsPage extends StatefulWidget {
@@ -40,13 +42,27 @@ class _MobileKeyboardShortcutsPageState
     final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(
-        title: Text(translate('Keyboard shortcuts')),
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+        foregroundColor: Theme.of(context).colorScheme.onSurface,
+        elevation: 0,
+        titleTextStyle: Theme.of(context).textTheme.titleLarge,
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1),
+          child: Divider(
+              height: 1,
+              thickness: 1,
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? const Color(0xFF383A44)
+                  : const Color(0xFFE8E8EC)),
+        ),
+        toolbarHeight: mobileToolbarHeight(context),
+        title: mobileToolbarTitle(context, translate('Keyboard shortcuts')),
         actions: [
           IconButton(
             tooltip: translate('Reset to defaults'),
             onPressed: () =>
                 _bodyKey.currentState?.resetToDefaultsWithConfirm(),
-            icon: const Icon(Icons.restore),
+            icon: const ZZDeskIcon(ZZDeskGlyph.refresh, size: 20),
           ),
         ],
       ),
@@ -79,7 +95,7 @@ class _PhysicalKeyboardHintBanner extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.info_outline,
+          ZZDeskIcon(ZZDeskGlyph.info,
               size: 18, color: theme.colorScheme.primary),
           const SizedBox(width: 8),
           Expanded(

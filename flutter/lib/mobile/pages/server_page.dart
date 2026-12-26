@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:zzdesk/common/widgets/brand_icon.dart';
 import 'package:flutter/services.dart';
 import 'package:zzdesk/desktop/pages/desktop_home_page.dart';
 import 'package:zzdesk/mobile/widgets/dialog.dart';
@@ -20,7 +21,7 @@ class ServerPage extends StatefulWidget implements PageShape {
   final title = translate("Share screen");
 
   @override
-  final icon = const Icon(Icons.mobile_screen_share);
+  final icon = const ZZDeskIcon(ZZDeskGlyph.share, size: 22);
 
   @override
   final appBarActions = (!bind.isDisableSettings() &&
@@ -41,15 +42,13 @@ class _DropDownAction extends StatelessWidget {
   final actions = [
     PopupMenuButton<String>(
         tooltip: "",
-        icon: const Icon(Icons.more_vert),
+        icon: const ZZDeskIcon(ZZDeskGlyph.more, size: 20),
         itemBuilder: (context) {
           listTile(String text, bool checked) {
             return ListTile(
                 title: Text(translate(text)),
-                trailing: Icon(
-                  Icons.check,
-                  color: checked ? null : Colors.transparent,
-                ));
+                trailing: ZZDeskIcon(ZZDeskGlyph.check,
+                    size: 20, color: checked ? null : Colors.transparent));
           }
 
           final approveMode = gFFI.serverModel.approveMode;
@@ -175,7 +174,7 @@ class _DropDownAction extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return actions[0];
+    return Theme(data: mobileBrandInteractionTheme(context), child: actions[0]);
   }
 }
 
@@ -236,8 +235,8 @@ class ServiceNotRunningNotification extends StatelessWidget {
 
     return PaddingCard(
         title: translate("Service is not running"),
-        titleIcon:
-            const Icon(Icons.warning_amber_sharp, color: Colors.redAccent),
+        titleIcon: const ZZDeskIcon(ZZDeskGlyph.warning,
+            color: Colors.redAccent, size: 20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -246,7 +245,7 @@ class ServiceNotRunningNotification extends StatelessWidget {
                         const TextStyle(fontSize: 12, color: MyTheme.darkGray))
                 .marginOnly(bottom: 8),
             ElevatedButton.icon(
-                icon: const Icon(Icons.play_arrow),
+                icon: const ZZDeskIcon(ZZDeskGlyph.power, size: 20),
                 onPressed: () => serverModel.toggleService(),
                 label: Text(translate("Start service")))
           ],
@@ -266,10 +265,12 @@ class ServerInfo extends StatelessWidget {
 
     const Color colorPositive = Colors.green;
     const Color colorNegative = Colors.red;
-    const double iconMarginRight = 15;
-    const double iconSize = 24;
-    const TextStyle textStyleHeading = TextStyle(
-        fontSize: 16.0, fontWeight: FontWeight.bold, color: Colors.grey);
+    const double iconMarginRight = 10;
+    const double iconSize = 20;
+    final TextStyle textStyleHeading = TextStyle(
+        fontSize: 14,
+        fontWeight: FontWeight.bold,
+        color: Theme.of(context).colorScheme.onSurfaceVariant);
     const TextStyle textStyleValue =
         TextStyle(fontSize: 25.0, fontWeight: FontWeight.bold);
 
@@ -281,7 +282,7 @@ class ServerInfo extends StatelessWidget {
     Widget ConnectionStateNotification() {
       if (serverModel.connectStatus == -1) {
         return Row(children: [
-          const Icon(Icons.warning_amber_sharp,
+          const ZZDeskIcon(ZZDeskGlyph.warning,
                   color: colorNegative, size: iconSize)
               .marginOnly(right: iconMarginRight),
           Expanded(child: Text(translate('not_ready_status')))
@@ -294,7 +295,8 @@ class ServerInfo extends StatelessWidget {
         ]);
       } else {
         return Row(children: [
-          const Icon(Icons.check, color: colorPositive, size: iconSize)
+          const ZZDeskIcon(ZZDeskGlyph.checkCircle,
+                  color: colorPositive, size: iconSize)
               .marginOnly(right: iconMarginRight),
           Expanded(child: Text(translate('Ready')))
         ]);
@@ -309,59 +311,129 @@ class ServerInfo extends StatelessWidget {
           // ID
           children: [
             Row(children: [
-              const Icon(Icons.perm_identity,
-                      color: Colors.grey, size: iconSize)
+              const ZZDeskIcon(ZZDeskGlyph.user, size: iconSize)
                   .marginOnly(right: iconMarginRight),
-              Text(
-                translate('ID'),
-                style: textStyleHeading,
-              )
+              Expanded(child: Text(translate('ID'), style: textStyleHeading))
             ]),
-            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-              Text(
-                model.serverId.value.text,
-                style: textStyleValue,
-              ),
-              IconButton(
-                  visualDensity: VisualDensity.compact,
-                  icon: Icon(Icons.copy_outlined),
-                  onPressed: () {
-                    copyToClipboard(model.serverId.value.text.trim());
-                  })
-            ]).marginOnly(left: 39, bottom: 10),
+            MobileServerValueRow(
+              value: model.serverId.value.text,
+              style: textStyleValue,
+              actions: [
+                IconButton(
+                    visualDensity: VisualDensity.standard,
+                    constraints: BoxConstraints(
+                        minWidth: isAndroid ? 48 : 44,
+                        minHeight: isAndroid ? 48 : 44),
+                    padding: const EdgeInsets.all(8),
+                    tooltip: translate('Copy to clipboard'),
+                    icon: ZZDeskIcon(ZZDeskGlyph.copy, size: 20),
+                    onPressed: () {
+                      copyToClipboard(model.serverId.value.text.trim());
+                    })
+              ],
+            ).marginOnly(left: 30, bottom: 10),
             // Password
             Row(children: [
-              const Icon(Icons.lock_outline, color: Colors.grey, size: iconSize)
+              const ZZDeskIcon(ZZDeskGlyph.lock, size: iconSize)
                   .marginOnly(right: iconMarginRight),
-              Text(
-                translate('One-time Password'),
-                style: textStyleHeading,
-              )
+              Expanded(
+                  child: Text(translate('One-time Password'),
+                      style: textStyleHeading))
             ]),
-            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-              Text(
-                !showOneTime ? '-' : model.serverPasswd.value.text,
-                style: textStyleValue,
-              ),
-              !showOneTime
-                  ? SizedBox.shrink()
-                  : Row(children: [
-                      IconButton(
-                          visualDensity: VisualDensity.compact,
-                          icon: const Icon(Icons.refresh),
-                          onPressed: () => bind.mainUpdateTemporaryPassword()),
-                      IconButton(
-                          visualDensity: VisualDensity.compact,
-                          icon: Icon(Icons.copy_outlined),
-                          onPressed: () {
-                            copyToClipboard(
-                                model.serverPasswd.value.text.trim());
-                          })
-                    ])
-            ]).marginOnly(left: 40, bottom: 15),
+            MobileServerValueRow(
+              value: !showOneTime ? '-' : model.serverPasswd.value.text,
+              style: textStyleValue,
+              actions: [
+                if (showOneTime) ...[
+                  IconButton(
+                      visualDensity: VisualDensity.standard,
+                      constraints: BoxConstraints(
+                          minWidth: isAndroid ? 48 : 44,
+                          minHeight: isAndroid ? 48 : 44),
+                      padding: const EdgeInsets.all(8),
+                      tooltip: translate('Refresh'),
+                      icon: const ZZDeskIcon(ZZDeskGlyph.refresh, size: 20),
+                      onPressed: () => bind.mainUpdateTemporaryPassword()),
+                  IconButton(
+                      visualDensity: VisualDensity.standard,
+                      constraints: BoxConstraints(
+                          minWidth: isAndroid ? 48 : 44,
+                          minHeight: isAndroid ? 48 : 44),
+                      padding: const EdgeInsets.all(8),
+                      tooltip: translate('Copy to clipboard'),
+                      icon: ZZDeskIcon(ZZDeskGlyph.copy, size: 20),
+                      onPressed: () {
+                        copyToClipboard(model.serverPasswd.value.text.trim());
+                      })
+                ],
+              ],
+            ).marginOnly(left: 30, bottom: 15),
             ConnectionStateNotification()
           ],
         ));
+  }
+}
+
+/// The real server ID/password renderer. Only large system text moves its
+/// actions below the value; default alignment/function remains unchanged.
+class MobileServerValueRow extends StatelessWidget {
+  const MobileServerValueRow({
+    super.key,
+    required this.value,
+    required this.style,
+    required this.actions,
+  });
+  final String value;
+  final TextStyle style;
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final large = MediaQuery.textScalerOf(context).scale(14) > 14.14;
+    final label = Text(value, style: style);
+    if (large) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          label,
+          if (actions.isNotEmpty)
+            Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 4,
+                runSpacing: 4,
+                children: actions),
+        ],
+      );
+    }
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Expanded(
+            child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: label)),
+        if (actions.isNotEmpty)
+          Row(mainAxisSize: MainAxisSize.min, children: actions),
+      ],
+    );
+  }
+}
+
+/// Preserve the normal Android acceptance row and let enlarged labels wrap.
+class MobileServerActionRow extends StatelessWidget {
+  const MobileServerActionRow({super.key, required this.actions});
+  final List<Widget> actions;
+  @override
+  Widget build(BuildContext context) {
+    final large = MediaQuery.textScalerOf(context).scale(14) > 14.14;
+    return large
+        ? Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 8,
+            runSpacing: 8,
+            children: actions)
+        : Row(mainAxisAlignment: MainAxisAlignment.end, children: actions);
   }
 }
 
@@ -429,19 +501,15 @@ class _PermissionCheckerState extends State<PermissionChecker> {
         title: translate("Permissions"),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           serverModel.mediaOk && !hideStopService
-              ? ElevatedButton.icon(
-                      style: ButtonStyle(
-                          backgroundColor:
-                              MaterialStateProperty.all(Colors.red)),
-                      icon: const Icon(Icons.stop),
+              ? OutlinedButton.icon(
+                      style: mobileBrandDangerButton(context),
+                      icon: const ZZDeskIcon(ZZDeskGlyph.power, size: 20),
                       onPressed: serverModel.toggleService,
                       label: Text(translate("Stop service")))
                   .marginOnly(bottom: 8)
               : SizedBox.shrink(),
           if (!hideStopService || !serverModel.mediaOk)
-            PermissionRow(
-                translate("Screen Capture"),
-                serverModel.mediaOk,
+            PermissionRow(translate("Screen Capture"), serverModel.mediaOk,
                 serverModel.toggleService),
           PermissionRow(
             translate("Input Control"),
@@ -463,7 +531,7 @@ class _PermissionCheckerState extends State<PermissionChecker> {
               contentPadding:
                   const EdgeInsetsDirectional.only(start: _folderOptionIndent),
               title: Text(translate('Change Path')),
-              trailing: const Icon(Icons.chevron_right),
+              trailing: const ZZDeskIcon(ZZDeskGlyph.chevronRight, size: 20),
               enabled: !permissionChangeLocked,
               onTap: _selectFolder,
             ),
@@ -472,7 +540,7 @@ class _PermissionCheckerState extends State<PermissionChecker> {
                   serverModel.toggleAudio,
                   enabled: !permissionChangeLocked)
               : Row(children: [
-                  Icon(Icons.info_outline).marginOnly(right: 15),
+                  ZZDeskIcon(ZZDeskGlyph.info, size: 18).marginOnly(right: 15),
                   Expanded(
                       child: Text(
                     translate("android_version_audio_tip"),
@@ -529,16 +597,16 @@ class ConnectionManager extends StatelessWidget {
                         ? "TCP tunneling"
                         : "Share screen"),
                 titleIcon: client.isFileTransfer
-                    ? Icon(Icons.folder_outlined)
+                    ? ZZDeskIcon(ZZDeskGlyph.folderTransfer, size: 22)
                     : client.type_() == ClientType.portForward
-                        ? Icon(Icons.forward_outlined)
-                        : Icon(Icons.mobile_screen_share),
+                        ? ZZDeskIcon(ZZDeskGlyph.network, size: 22)
+                        : ZZDeskIcon(ZZDeskGlyph.share, size: 22),
                 child: Column(children: [
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Expanded(child: ClientInfo(client)),
-                      Expanded(flex: -1, child: const SizedBox.shrink()),
+                      const SizedBox.shrink(),
                     ],
                   ),
                   client.authorized
@@ -548,16 +616,16 @@ class ConnectionManager extends StatelessWidget {
                           style: Theme.of(context).textTheme.bodyMedium,
                         ).marginOnly(bottom: 5),
                   client.authorized
-                      ? _buildDisconnectButton(client)
+                      ? _buildDisconnectButton(context, client)
                       : _buildNewConnectionHint(serverModel, client),
                 ])))
             .toList());
   }
 
-  Widget _buildDisconnectButton(Client client) {
-    final disconnectButton = ElevatedButton.icon(
-      style: ButtonStyle(backgroundColor: MaterialStatePropertyAll(Colors.red)),
-      icon: const Icon(Icons.close),
+  Widget _buildDisconnectButton(BuildContext context, Client client) {
+    final disconnectButton = OutlinedButton.icon(
+      style: mobileBrandDangerButton(context),
+      icon: const ZZDeskIcon(ZZDeskGlyph.close, size: 20),
       onPressed: () {
         bind.cmCloseConnection(connId: client.id);
         gFFI.invokeMethod("cancel_notification", client.id);
@@ -568,10 +636,9 @@ class ConnectionManager extends StatelessWidget {
     if (client.inVoiceCall) {
       buttons.insert(
         0,
-        ElevatedButton.icon(
-          style: ButtonStyle(
-              backgroundColor: MaterialStatePropertyAll(Colors.red)),
-          icon: const Icon(Icons.phone),
+        OutlinedButton.icon(
+          style: mobileBrandDangerButton(context),
+          icon: const ZZDeskIcon(ZZDeskGlyph.phoneOff, size: 20),
           label: Text(translate("Stop")),
           onPressed: () {
             bind.cmCloseVoiceCall(id: client.id);
@@ -587,15 +654,16 @@ class ConnectionManager extends StatelessWidget {
         child: disconnectButton,
       );
     } else {
-      return Row(
-        children: buttons,
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      );
+      return Wrap(
+          children: buttons,
+          spacing: 8,
+          runSpacing: 8,
+          alignment: WrapAlignment.end);
     }
   }
 
   Widget _buildNewConnectionHint(ServerModel serverModel, Client client) {
-    return Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+    return MobileServerActionRow(actions: [
       TextButton(
           child: Text(translate("Dismiss")),
           onPressed: () {
@@ -603,7 +671,7 @@ class ConnectionManager extends StatelessWidget {
           }).marginOnly(right: 15),
       if (serverModel.approveMode != 'password')
         ElevatedButton.icon(
-            icon: const Icon(Icons.check),
+            icon: const ZZDeskIcon(ZZDeskGlyph.check, size: 20),
             label: Text(translate("Accept")),
             onPressed: () {
               serverModel.sendLoginResponse(client, true);
@@ -618,7 +686,7 @@ class ConnectionManager extends StatelessWidget {
         translate("android_new_voice_call_tip"),
         style: Theme.of(context).textTheme.bodyMedium,
       ).marginOnly(bottom: 5),
-      Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+      MobileServerActionRow(actions: [
         TextButton(
             child: Text(translate("Dismiss")),
             onPressed: () {
@@ -626,7 +694,7 @@ class ConnectionManager extends StatelessWidget {
             }).marginOnly(right: 15),
         if (serverModel.approveMode != 'password')
           ElevatedButton.icon(
-              icon: const Icon(Icons.check),
+              icon: const ZZDeskIcon(ZZDeskGlyph.check, size: 20),
               label: Text(translate("Accept")),
               onPressed: () {
                 serverModel.handleVoiceCall(client, true);
@@ -641,7 +709,7 @@ class PaddingCard extends StatelessWidget {
       : super(key: key);
 
   final String? title;
-  final Icon? titleIcon;
+  final Widget? titleIcon;
   final Widget child;
 
   @override
@@ -659,7 +727,7 @@ class PaddingCard extends StatelessWidget {
                     child: Text(title!,
                         style: Theme.of(context)
                             .textTheme
-                            .titleLarge
+                            .titleMedium
                             ?.merge(TextStyle(fontWeight: FontWeight.bold))),
                   )
                 ],
@@ -668,13 +736,15 @@ class PaddingCard extends StatelessWidget {
     return SizedBox(
         width: double.maxFinite,
         child: Card(
+          color: mobileBrandSurface(context),
+          elevation: 0,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(13),
+            borderRadius: BorderRadius.circular(8),
+            side: BorderSide(color: mobileBrandLine(context)),
           ),
-          margin: const EdgeInsets.fromLTRB(12.0, 10.0, 12.0, 0),
+          margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
           child: Padding(
-            padding:
-                const EdgeInsets.symmetric(vertical: 15.0, horizontal: 20.0),
+            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
             child: Column(
               children: children,
             ),
@@ -694,11 +764,9 @@ class ClientInfo extends StatelessWidget {
         child: Column(children: [
           Row(
             children: [
-              Expanded(
-                  flex: -1,
-                  child: Padding(
-                      padding: const EdgeInsets.only(right: 12),
-                      child: _buildAvatar(context))),
+              Padding(
+                  padding: const EdgeInsets.only(right: 12),
+                  child: _buildAvatar(context)),
               Expanded(
                   child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,

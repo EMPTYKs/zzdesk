@@ -1,7 +1,11 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'home_page.dart';
+import '../mobile_chrome.dart';
+import 'package:zzdesk/common/widgets/brand_icon.dart';
 import 'package:image/image.dart' as img;
 import 'package:image_picker/image_picker.dart';
 import 'package:qr_code_scanner/qr_code_scanner.dart';
@@ -10,6 +14,20 @@ import 'package:zxing2/qrcode.dart';
 import '../../common.dart';
 import '../../models/platform_model.dart';
 import '../widgets/dialog.dart';
+
+/// Sizes the scan region to 75% of the preview's shorter side so that even
+/// compact phones have ample space, while tablets keep a practical footprint.
+@visibleForTesting
+QrScannerOverlayShape scanQrOverlay(Size preview) {
+  final scanArea = math.min(320.0, preview.shortestSide * 0.75);
+  return QrScannerOverlayShape(
+    borderColor: Colors.white,
+    borderRadius: math.min(8.0, scanArea / 8),
+    borderLength: math.min(30.0, scanArea / 4),
+    borderWidth: math.min(4.0, scanArea / 8),
+    cutOutSize: scanArea,
+  );
+}
 
 class ScanPage extends StatefulWidget {
   @override
@@ -33,36 +51,43 @@ class _ScanPageState extends State<ScanPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Scan QR'),
-        actions: [
-          _buildImagePickerButton(),
-          _buildFlashToggleButton(),
-          _buildCameraSwitchButton(),
-        ],
-      ),
-      body: _buildQrView(context),
-    );
+    return Theme(
+        data: mobileBrandInteractionTheme(context),
+        child: Scaffold(
+          appBar: AppBar(
+            backgroundColor: mobileBrandSurface(context),
+            foregroundColor: Theme.of(context).colorScheme.onSurface,
+            elevation: 0,
+            shape: Border(bottom: BorderSide(color: mobileBrandLine(context))),
+            toolbarHeight: mobileToolbarHeight(context),
+            title: mobileToolbarTitle(context, translate('Scan QR')),
+            actions: [
+              _buildImagePickerButton(),
+              _buildFlashToggleButton(),
+              _buildCameraSwitchButton(),
+            ],
+          ),
+          body: _buildQrView(context),
+        ));
   }
 
   Widget _buildQrView(BuildContext context) {
-    var scanArea = MediaQuery.of(context).size.width < 400 ||
-            MediaQuery.of(context).size.height < 400
-        ? 150.0
-        : 300.0;
-    return QRView(
-      key: qrKey,
-      onQRViewCreated: _onQRViewCreated,
-      overlay: QrScannerOverlayShape(
-        borderColor: Colors.red,
-        borderRadius: 10,
-        borderLength: 30,
-        borderWidth: 10,
-        cutOutSize: scanArea,
-      ),
-      onPermissionSet: (ctrl, p) => _onPermissionSet(context, ctrl, p),
-    );
+    return LayoutBuilder(builder: (context, constraints) {
+      final screen = MediaQuery.of(context).size;
+      final preview = Size(
+        constraints.hasBoundedWidth ? constraints.maxWidth : screen.width,
+        constraints.hasBoundedHeight ? constraints.maxHeight : screen.height,
+      );
+      if (preview.isEmpty) return const SizedBox.shrink();
+      return QRView(
+        key: qrKey,
+        onQRViewCreated: _onQRViewCreated,
+        // The QR SDK uses these exact cutOut dimensions both to paint the
+        // guide and to configure its native detection region.
+        overlay: scanQrOverlay(preview),
+        onPermissionSet: (ctrl, p) => _onPermissionSet(context, ctrl, p),
+      );
+    });
   }
 
   void _onQRViewCreated(QRViewController controller) {
@@ -110,18 +135,18 @@ class _ScanPageState extends State<ScanPage> {
 
   Widget _buildImagePickerButton() {
     return IconButton(
-      color: Colors.white,
-      icon: Icon(Icons.image_search),
-      iconSize: 32.0,
+      color: Theme.of(context).colorScheme.onSurface,
+      icon: const ZZDeskIcon(ZZDeskGlyph.gallery, size: 22),
+      iconSize: 22.0,
       onPressed: _pickImage,
     );
   }
 
   Widget _buildFlashToggleButton() {
     return IconButton(
-      color: Colors.yellow,
-      icon: Icon(Icons.flash_on),
-      iconSize: 32.0,
+      color: Theme.of(context).colorScheme.onSurface,
+      icon: const ZZDeskIcon(ZZDeskGlyph.flash, size: 22),
+      iconSize: 22.0,
       onPressed: () async {
         await controller?.toggleFlash();
       },
@@ -130,9 +155,9 @@ class _ScanPageState extends State<ScanPage> {
 
   Widget _buildCameraSwitchButton() {
     return IconButton(
-      color: Colors.white,
-      icon: Icon(Icons.switch_camera),
-      iconSize: 32.0,
+      color: Theme.of(context).colorScheme.onSurface,
+      icon: const ZZDeskIcon(ZZDeskGlyph.switchCamera, size: 22),
+      iconSize: 22.0,
       onPressed: () async {
         await controller?.flipCamera();
       },

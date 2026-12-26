@@ -26,6 +26,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'common.dart';
 import 'consts.dart';
+import 'mobile/mobile_chrome.dart';
 import 'mobile/pages/home_page.dart';
 import 'mobile/pages/server_page.dart';
 import 'models/platform_model.dart';
@@ -177,6 +178,7 @@ void runMobileApp() async {
   if (isAndroid) androidChannelInit();
   if (isAndroid) platformFFI.syncAndroidServiceAppDirConfigPath();
   draggablePositions.load();
+  if (isAndroid) await restoreMobileSystemBars(android: true);
   runApp(App());
   await initUniLinks();
 }
@@ -503,8 +505,14 @@ class _AppState extends State<App> with WidgetsBindingObserver {
           title: isWeb
               ? '${bind.mainGetAppNameSync()} Web Client V2 (Preview)'
               : bind.mainGetAppNameSync(),
-          theme: MyTheme.lightTheme,
-          darkTheme: MyTheme.darkTheme,
+          theme: isAndroid || isIOS
+              ? mobileChromeTheme(MyTheme.lightTheme)
+              : MyTheme.lightTheme,
+          darkTheme: isAndroid || isIOS
+              ? mobileChromeTheme(MyTheme.darkTheme)
+              : MyTheme.darkTheme,
+          scrollBehavior:
+              isAndroid || isIOS ? mobileContentScrollBehavior : null,
           themeMode: MyTheme.currentThemeMode(),
           home: isDesktop
               ? const DesktopTabPage()
@@ -523,15 +531,12 @@ class _AppState extends State<App> with WidgetsBindingObserver {
           ],
           builder: isAndroid
               ? (context, child) => AccessibilityListener(
-                    child: MediaQuery(
-                      data: MediaQuery.of(context).copyWith(
-                        textScaler: TextScaler.linear(1.0),
-                      ),
-                      child: child ?? Container(),
-                    ),
+                    child: child ?? Container(),
                   )
               : (context, child) {
-                  child = _keepScaleBuilder(context, child);
+                  // Ordinary iOS pages follow the system reading size.
+                  // Keep the existing desktop/web scaling policy.
+                  if (!isIOS) child = _keepScaleBuilder(context, child);
                   child = botToastBuilder(context, child);
                   if ((isDesktop && desktopType == DesktopType.main) ||
                       isWebDesktop) {

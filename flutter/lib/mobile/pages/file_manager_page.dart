@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'home_page.dart';
+import 'package:zzdesk/common/widgets/brand_icon.dart';
 import 'package:flutter_breadcrumb/flutter_breadcrumb.dart';
 import 'package:zzdesk/models/file_model.dart';
 import 'package:get/get.dart';
@@ -66,6 +68,37 @@ extension SelectModeExt on Rx<SelectMode> {
   }
 }
 
+/// System Back belongs to the current file pane, not the connection route.
+/// Explicit, confirmed session close remains the titlebar action.
+class FileManagerBackScope extends StatelessWidget {
+  const FileManagerBackScope({
+    super.key,
+    required this.hasSelection,
+    required this.cancelSelection,
+    required this.goBack,
+    required this.child,
+  });
+
+  final bool Function() hasSelection;
+  final VoidCallback cancelSelection;
+  final VoidCallback goBack;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => PopScope<Object?>(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) return;
+          if (hasSelection()) {
+            cancelSelection();
+          } else {
+            goBack();
+          }
+        },
+        child: child,
+      );
+}
+
 class _FileManagerPageState extends State<FileManagerPage> {
   final model = gFFI.fileModel;
   final selectMode = SelectMode.none.obs;
@@ -110,7 +143,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
           continue;
         }
         final destination =
-          PathUtil.join(importDirectory, name, importIsWindows);
+            PathUtil.join(importDirectory, name, importIsWindows);
         var overwrite = false;
         if (await File(destination).exists()) {
           final overwriteResult = await model.showFileConfirmDialog(
@@ -120,8 +153,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
           overwrite = true;
         }
         try {
-          final success = await gFFI.invokeMethod(
-              AndroidChannel.kImportFile,
+          final success = await gFFI.invokeMethod(AndroidChannel.kImportFile,
               {'uri': uri, 'path': destination, 'overwrite': overwrite});
           if (success == true) {
             imported++;
@@ -170,8 +202,8 @@ class _FileManagerPageState extends State<FileManagerPage> {
 
   Future<void> _exportFile(Entry entry) async {
     try {
-      final exported = await _runAndroidDocumentPicker(() => gFFI
-          .invokeMethod(AndroidChannel.kExportFile, {'path': entry.path}));
+      final exported = await _runAndroidDocumentPicker(() =>
+          gFFI.invokeMethod(AndroidChannel.kExportFile, {'path': entry.path}));
       if (exported == true) {
         showToast(translate('Successful'));
       }
@@ -303,252 +335,260 @@ class _FileManagerPageState extends State<FileManagerPage> {
   }
 
   @override
-  Widget build(BuildContext context) => WillPopScope(
-      onWillPop: () async {
-        if (selectMode.value != SelectMode.none) {
-          selectMode.value = SelectMode.none;
-          setState(() {});
-        } else {
-          currentFileController.goBack();
-        }
-        return false;
+  Widget build(BuildContext context) => FileManagerBackScope(
+      hasSelection: () => selectMode.value != SelectMode.none,
+      cancelSelection: () {
+        selectMode.value = SelectMode.none;
+        setState(() {});
       },
-      child: Scaffold(
-        // backgroundColor: MyTheme.grayBg,
-        appBar: AppBar(
-          leading: Row(children: [
-            IconButton(
-                icon: Icon(Icons.close),
-                onPressed: () => clientClose(gFFI.sessionId, gFFI)),
-          ]),
-          centerTitle: true,
-          title: ToggleSwitch(
-            initialLabelIndex: showLocal ? 0 : 1,
-            activeBgColor: [MyTheme.idColor],
-            inactiveBgColor: Theme.of(context).brightness == Brightness.light
-                ? MyTheme.grayBg
-                : null,
-            inactiveFgColor: Theme.of(context).brightness == Brightness.light
-                ? Colors.black54
-                : null,
-            totalSwitches: 2,
-            minWidth: 100,
-            fontSize: 15,
-            iconSize: 18,
-            labels: [translate("Local"), translate("Remote")],
-            icons: [Icons.phone_android_sharp, Icons.screen_share],
-            onToggle: (index) {
-              final current = showLocal ? 0 : 1;
-              if (index != current) {
-                setState(() => showLocal = !showLocal);
-              }
-            },
-          ),
-          actions: [
-            PopupMenuButton<String>(
-                tooltip: "",
-                icon: Icon(Icons.more_vert),
-                itemBuilder: (context) {
-                  return [
-                    if (isAndroid && showLocal) ...[
-                      PopupMenuItem(
-                        value: 'workspace',
-                        child: Row(
-                          children: [
-                            Icon(Icons.storage_outlined,
-                                color: Theme.of(context).iconTheme.color),
-                            SizedBox(width: 5),
-                            Text(translate('ZZDesk storage')),
-                          ],
-                        ),
-                      ),
-                      PopupMenuItem(
-                        value: 'choose_folder',
-                        child: Row(
-                          children: [
-                            Icon(Icons.folder_open_outlined,
-                                color: Theme.of(context).iconTheme.color),
-                            SizedBox(width: 5),
-                            Text('${translate('Other folders')}…'),
-                          ],
-                        ),
-                      ),
-                      const PopupMenuDivider(),
-                    ],
-                    PopupMenuItem(
-                      child: Row(
-                        children: [
-                          Icon(Icons.refresh,
-                              color: Theme.of(context).iconTheme.color),
-                          SizedBox(width: 5),
-                          Text(translate("Refresh File"))
-                        ],
-                      ),
-                      value: "refresh",
-                    ),
-                    if (isAndroid && !AndroidDocuments.isPath(currentDir.path))
-                      PopupMenuItem(
-                        enabled: showLocal && currentDir.path.isNotEmpty,
-                        value: "import",
-                        child: Row(
-                          children: [
-                            Icon(Icons.add_to_drive,
-                                color: Theme.of(context).iconTheme.color),
-                            SizedBox(width: 5),
-                            Text(translate("Add"))
-                          ],
-                        ),
-                      ),
-                    if (isAndroid && !AndroidDocuments.isPath(currentDir.path))
-                      PopupMenuItem(
-                        enabled: showLocal && currentDir.path.isNotEmpty,
-                        value: "import_folder",
-                        child: Row(
-                          children: [
-                            Icon(Icons.create_new_folder_outlined,
-                                color: Theme.of(context).iconTheme.color),
-                            SizedBox(width: 5),
-                            Text(translate("Import Folder"))
-                          ],
-                        ),
-                      ),
-                    if (isAndroid)
-                      PopupMenuItem(
-                        enabled: showLocal && currentDir.path.isNotEmpty,
-                        value: "export_logs",
-                        child: Row(
-                          children: [
-                            Icon(Icons.article_outlined,
-                                color: Theme.of(context).iconTheme.color),
-                            SizedBox(width: 5),
-                            Text(translate("Export Logs"))
-                          ],
-                        ),
-                      ),
-                    PopupMenuItem(
-                      enabled: currentDir.path != "/",
-                      child: Row(
-                        children: [
-                          Icon(Icons.check,
-                              color: Theme.of(context).iconTheme.color),
-                          SizedBox(width: 5),
-                          Text(translate("Multi Select"))
-                        ],
-                      ),
-                      value: "select",
-                    ),
-                    PopupMenuItem(
-                      enabled: currentDir.path != "/",
-                      child: Row(
-                        children: [
-                          Icon(Icons.folder_outlined,
-                              color: Theme.of(context).iconTheme.color),
-                          SizedBox(width: 5),
-                          Text(translate("Create Folder"))
-                        ],
-                      ),
-                      value: "folder",
-                    ),
-                    PopupMenuItem(
-                      enabled: currentDir.path != "/",
-                      child: Row(
-                        children: [
-                          Icon(
-                              currentOptions.showHidden
-                                  ? Icons.check_box_outlined
-                                  : Icons.check_box_outline_blank,
-                              color: Theme.of(context).iconTheme.color),
-                          SizedBox(width: 5),
-                          Text(translate("Show Hidden Files"))
-                        ],
-                      ),
-                      value: "hidden",
-                    )
-                  ];
+      goBack: () => currentFileController.goBack(),
+      child: Theme(
+          data: mobileBrandInteractionTheme(context),
+          child: Scaffold(
+            // backgroundColor: MyTheme.grayBg,
+            appBar: AppBar(
+              backgroundColor: mobileBrandSurface(context),
+              foregroundColor: Theme.of(context).colorScheme.onSurface,
+              elevation: 0,
+              shape:
+                  Border(bottom: BorderSide(color: mobileBrandLine(context))),
+              leading: Row(children: [
+                IconButton(
+                    icon: ZZDeskIcon(ZZDeskGlyph.close, size: 20),
+                    onPressed: () => clientClose(gFFI.sessionId, gFFI)),
+              ]),
+              centerTitle: true,
+              title: ToggleSwitch(
+                initialLabelIndex: showLocal ? 0 : 1,
+                activeBgColor: [Theme.of(context).colorScheme.surface],
+                activeFgColor: Theme.of(context).colorScheme.primary,
+                inactiveBgColor:
+                    Theme.of(context).colorScheme.surfaceContainerHighest,
+                inactiveFgColor: Theme.of(context).colorScheme.onSurfaceVariant,
+                totalSwitches: 2,
+                minWidth: MediaQuery.of(context).size.width < 350 ? 78 : 100,
+                fontSize: 13,
+                iconSize: 18,
+                labels: [translate("Local"), translate("Remote")],
+                onToggle: (index) {
+                  final current = showLocal ? 0 : 1;
+                  if (index != current) {
+                    setState(() => showLocal = !showLocal);
+                  }
                 },
-                onSelected: (v) {
-                  if (v == 'workspace' || v == 'choose_folder') {
-                    _changeLocalStorage(workspace: v == 'workspace');
-                  } else if (v == "refresh") {
-                    currentFileController.refresh();
-                  } else if (v == "import") {
-                    _importFiles();
-                  } else if (v == "import_folder") {
-                    _importFolder();
-                  } else if (v == "export_logs") {
-                    _exportLogs();
-                  } else if (v == "select") {
-                    model.localController.selectedItems.clear();
-                    model.remoteController.selectedItems.clear();
-                    selectMode.toggle(showLocal);
-                    setState(() {});
-                  } else if (v == "folder") {
-                    final name = TextEditingController();
-                    String? errorText;
-                    gFFI.dialogManager.show((setState, close, context) {
-                      name.addListener(() {
-                        if (errorText != null) {
-                          setState(() {
-                            errorText = null;
-                          });
-                        }
-                      });
-                      return CustomAlertDialog(
-                          title: Text(translate("Create Folder")),
-                          content: Column(
-                            mainAxisSize: MainAxisSize.min,
+              ),
+              actions: [
+                PopupMenuButton<String>(
+                    elevation: 3,
+                    color: mobileBrandSurface(context),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        side: BorderSide(color: mobileBrandLine(context))),
+                    tooltip: "",
+                    icon: ZZDeskIcon(ZZDeskGlyph.more, size: 20),
+                    itemBuilder: (context) {
+                      return [
+                        if (isAndroid && showLocal) ...[
+                          PopupMenuItem(
+                            value: 'workspace',
+                            child: Row(
+                              children: [
+                                ZZDeskIcon(ZZDeskGlyph.folder, size: 20),
+                                SizedBox(width: 8),
+                                Flexible(
+                                    child: Text(translate('ZZDesk storage'))),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'choose_folder',
+                            child: Row(
+                              children: [
+                                ZZDeskIcon(ZZDeskGlyph.folder, size: 20),
+                                SizedBox(width: 8),
+                                Flexible(
+                                    child:
+                                        Text('${translate('Other folders')}…')),
+                              ],
+                            ),
+                          ),
+                          const PopupMenuDivider(),
+                        ],
+                        PopupMenuItem(
+                          child: Row(
                             children: [
-                              TextFormField(
-                                decoration: InputDecoration(
-                                  labelText:
-                                      translate("Please enter the folder name"),
-                                  errorText: errorText,
-                                ),
-                                controller: name,
-                              ).workaroundFreezeLinuxMint(),
+                              ZZDeskIcon(ZZDeskGlyph.refresh, size: 20),
+                              SizedBox(width: 8),
+                              Flexible(child: Text(translate("Refresh File")))
                             ],
                           ),
-                          actions: [
-                            dialogButton("Cancel",
-                                onPressed: () => close(false), isOutline: true),
-                            dialogButton("OK", onPressed: () {
-                              if (name.value.text.isNotEmpty) {
-                                if (!PathUtil.validName(
-                                    name.value.text,
-                                    currentFileController
-                                        .options.value.isWindows)) {
-                                  setState(() {
-                                    errorText =
-                                        translate("Invalid folder name");
-                                  });
-                                  return;
-                                }
-                                currentFileController.createDir(PathUtil.join(
-                                    currentDir.path,
-                                    name.value.text,
-                                    currentOptions.isWindows));
-                                close();
-                              }
-                            })
-                          ]);
-                    });
-                  } else if (v == "hidden") {
-                    currentFileController.toggleShowHidden();
-                  }
-                }),
-          ],
-        ),
-        body: showLocal
-            ? FileManagerView(
-                controller: model.localController,
-                selectMode: selectMode,
-              )
-            : FileManagerView(
-                controller: model.remoteController,
-                selectMode: selectMode,
-              ),
-        bottomSheet: bottomSheet(),
-      ));
+                          value: "refresh",
+                        ),
+                        if (isAndroid &&
+                            !AndroidDocuments.isPath(currentDir.path))
+                          PopupMenuItem(
+                            enabled: showLocal && currentDir.path.isNotEmpty,
+                            value: "import",
+                            child: Row(
+                              children: [
+                                ZZDeskIcon(ZZDeskGlyph.plus, size: 20),
+                                SizedBox(width: 8),
+                                Flexible(child: Text(translate("Add")))
+                              ],
+                            ),
+                          ),
+                        if (isAndroid &&
+                            !AndroidDocuments.isPath(currentDir.path))
+                          PopupMenuItem(
+                            enabled: showLocal && currentDir.path.isNotEmpty,
+                            value: "import_folder",
+                            child: Row(
+                              children: [
+                                ZZDeskIcon(ZZDeskGlyph.folderTransfer,
+                                    size: 20),
+                                SizedBox(width: 8),
+                                Flexible(
+                                    child: Text(translate("Import Folder")))
+                              ],
+                            ),
+                          ),
+                        if (isAndroid)
+                          PopupMenuItem(
+                            enabled: showLocal && currentDir.path.isNotEmpty,
+                            value: "export_logs",
+                            child: Row(
+                              children: [
+                                ZZDeskIcon(ZZDeskGlyph.file, size: 20),
+                                SizedBox(width: 8),
+                                Flexible(child: Text(translate("Export Logs")))
+                              ],
+                            ),
+                          ),
+                        PopupMenuItem(
+                          enabled: currentDir.path != "/",
+                          child: Row(
+                            children: [
+                              ZZDeskIcon(ZZDeskGlyph.check, size: 20),
+                              SizedBox(width: 8),
+                              Flexible(child: Text(translate("Multi Select")))
+                            ],
+                          ),
+                          value: "select",
+                        ),
+                        PopupMenuItem(
+                          enabled: currentDir.path != "/",
+                          child: Row(
+                            children: [
+                              ZZDeskIcon(ZZDeskGlyph.folderPlus, size: 20),
+                              SizedBox(width: 8),
+                              Flexible(child: Text(translate("Create Folder")))
+                            ],
+                          ),
+                          value: "folder",
+                        ),
+                        PopupMenuItem(
+                          enabled: currentDir.path != "/",
+                          child: Row(
+                            children: [
+                              ZZDeskIcon(
+                                  currentOptions.showHidden
+                                      ? ZZDeskGlyph.checkboxChecked
+                                      : ZZDeskGlyph.checkbox,
+                                  size: 20),
+                              SizedBox(width: 8),
+                              Flexible(
+                                  child: Text(translate("Show Hidden Files")))
+                            ],
+                          ),
+                          value: "hidden",
+                        )
+                      ];
+                    },
+                    onSelected: (v) {
+                      if (v == 'workspace' || v == 'choose_folder') {
+                        _changeLocalStorage(workspace: v == 'workspace');
+                      } else if (v == "refresh") {
+                        currentFileController.refresh();
+                      } else if (v == "import") {
+                        _importFiles();
+                      } else if (v == "import_folder") {
+                        _importFolder();
+                      } else if (v == "export_logs") {
+                        _exportLogs();
+                      } else if (v == "select") {
+                        model.localController.selectedItems.clear();
+                        model.remoteController.selectedItems.clear();
+                        selectMode.toggle(showLocal);
+                        setState(() {});
+                      } else if (v == "folder") {
+                        final name = TextEditingController();
+                        String? errorText;
+                        gFFI.dialogManager.show((setState, close, context) {
+                          name.addListener(() {
+                            if (errorText != null) {
+                              setState(() {
+                                errorText = null;
+                              });
+                            }
+                          });
+                          return CustomAlertDialog(
+                              title: Text(translate("Create Folder")),
+                              content: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  TextFormField(
+                                    decoration: InputDecoration(
+                                      labelText: translate(
+                                          "Please enter the folder name"),
+                                      errorText: errorText,
+                                    ),
+                                    controller: name,
+                                  ).workaroundFreezeLinuxMint(),
+                                ],
+                              ),
+                              actions: [
+                                dialogButton("Cancel",
+                                    onPressed: () => close(false),
+                                    isOutline: true),
+                                dialogButton("OK", onPressed: () {
+                                  if (name.value.text.isNotEmpty) {
+                                    if (!PathUtil.validName(
+                                        name.value.text,
+                                        currentFileController
+                                            .options.value.isWindows)) {
+                                      setState(() {
+                                        errorText =
+                                            translate("Invalid folder name");
+                                      });
+                                      return;
+                                    }
+                                    currentFileController.createDir(
+                                        PathUtil.join(
+                                            currentDir.path,
+                                            name.value.text,
+                                            currentOptions.isWindows));
+                                    close();
+                                  }
+                                })
+                              ]);
+                        });
+                      } else if (v == "hidden") {
+                        currentFileController.toggleShowHidden();
+                      }
+                    }),
+              ],
+            ),
+            body: showLocal
+                ? FileManagerView(
+                    controller: model.localController,
+                    selectMode: selectMode,
+                  )
+                : FileManagerView(
+                    controller: model.remoteController,
+                    selectMode: selectMode,
+                  ),
+            bottomSheet: bottomSheet(),
+          )));
 
   Widget? bottomSheet() {
     return Obx(() {
@@ -565,7 +605,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
             selectedItems.items.isEmpty ||
             selectMode.value.eq(showLocal)) {
           return BottomSheetBody(
-              leading: Icon(Icons.check),
+              leading: ZZDeskIcon(ZZDeskGlyph.check, size: 20),
               title: translate("Selected"),
               text: selectedItemsLen + localLabel,
               onCanceled: () {
@@ -582,23 +622,22 @@ class _FileManagerPageState extends State<FileManagerPage> {
                       selectedItems!.items.single.isFile)
                     IconButton(
                       tooltip: translate("Save as"),
-                      icon: Icon(Icons.save_alt),
-                      onPressed: () =>
-                          _exportFile(selectedItems!.items.single),
+                      icon: ZZDeskIcon(ZZDeskGlyph.download, size: 20),
+                      onPressed: () => _exportFile(selectedItems!.items.single),
                     )
                   else
                     IconButton(
                       tooltip: translate("Export"),
-                      icon: Icon(Icons.drive_folder_upload),
+                      icon: ZZDeskIcon(ZZDeskGlyph.folderTransfer, size: 20),
                       onPressed: () => _exportItems(selectedItems!),
                     ),
                 ],
                 IconButton(
-                  icon: Icon(Icons.compare_arrows),
+                  icon: ZZDeskIcon(ZZDeskGlyph.swap, size: 20),
                   onPressed: () => setState(() => showLocal = !showLocal),
                 ),
                 IconButton(
-                  icon: Icon(Icons.delete_forever),
+                  icon: ZZDeskIcon(ZZDeskGlyph.delete, size: 20),
                   onPressed: selectedItems != null
                       ? () async {
                           if (selectedItems.items.isNotEmpty) {
@@ -613,7 +652,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
               ]);
         } else {
           return BottomSheetBody(
-              leading: Icon(Icons.input),
+              leading: ZZDeskIcon(ZZDeskGlyph.arrowRight, size: 20),
               title: translate("Paste here?"),
               text: selectedItemsLen + localLabel,
               onCanceled: () {
@@ -623,11 +662,11 @@ class _FileManagerPageState extends State<FileManagerPage> {
               },
               actions: [
                 IconButton(
-                  icon: Icon(Icons.compare_arrows),
+                  icon: ZZDeskIcon(ZZDeskGlyph.swap, size: 20),
                   onPressed: () => setState(() => showLocal = !showLocal),
                 ),
                 IconButton(
-                  icon: Icon(Icons.paste),
+                  icon: ZZDeskIcon(ZZDeskGlyph.paste, size: 20),
                   onPressed: () {
                     selectMode.value = SelectMode.none;
                     final otherSide = showLocal
@@ -667,14 +706,14 @@ class _FileManagerPageState extends State<FileManagerPage> {
           );
         case JobState.done:
           return BottomSheetBody(
-            leading: Icon(Icons.check),
+            leading: ZZDeskIcon(ZZDeskGlyph.check, size: 20),
             title: "${translate("Successful")}!",
             text: activeJob.display(),
             onCanceled: () => jobTable.clear(),
           );
         case JobState.error:
           return BottomSheetBody(
-            leading: Icon(Icons.error),
+            leading: ZZDeskIcon(ZZDeskGlyph.warning, size: 20),
             title: "${translate("Error")}!",
             text: activeJob.err,
             onCanceled: () => jobTable.clear(),
@@ -776,13 +815,29 @@ class _FileManagerViewState extends State<FileManagerView> {
                                 .iconTheme
                                 .color
                                 ?.withOpacity(0.7)))
-                    : Icon(
-                        entries[index].isFile
-                            ? Icons.feed_outlined
-                            : Icons.folder,
-                        size: 40),
+                    : Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: Theme.of(context)
+                              .colorScheme
+                              .primary
+                              .withOpacity(0.08),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        alignment: Alignment.center,
+                        child: ZZDeskIcon(
+                          entries[index].isFile
+                              ? ZZDeskGlyph.file
+                              : ZZDeskGlyph.folder,
+                          size: 21,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                      ),
                 title: Text(entries[index].name),
                 selected: selected,
+                selectedTileColor:
+                    Theme.of(context).colorScheme.primary.withOpacity(0.08),
                 subtitle: entries[index].isDrive
                     ? null
                     : Text(
@@ -804,8 +859,14 @@ class _FileManagerViewState extends State<FileManagerView> {
                               setState(() {});
                             })
                         : PopupMenuButton<String>(
+                            elevation: 3,
+                            color: mobileBrandSurface(context),
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                side: BorderSide(
+                                    color: mobileBrandLine(context))),
                             tooltip: "",
-                            icon: Icon(Icons.more_vert),
+                            icon: ZZDeskIcon(ZZDeskGlyph.more, size: 20),
                             itemBuilder: (context) {
                               return [
                                 PopupMenuItem(
@@ -910,23 +971,28 @@ class _FileManagerViewState extends State<FileManagerView> {
                 }
                 controller.openDirectory(path);
               }),
-              divider: Icon(Icons.chevron_right),
+              divider: ZZDeskIcon(ZZDeskGlyph.chevronRight, size: 16),
               overflow: ScrollableOverflow(controller: _breadCrumbScroller),
             );
           })),
           Row(
             children: [
               IconButton(
-                icon: Icon(Icons.arrow_back),
+                icon: ZZDeskIcon(ZZDeskGlyph.arrowLeft, size: 20),
                 onPressed: controller.goBack,
               ),
               IconButton(
-                icon: Icon(Icons.arrow_upward),
+                icon: ZZDeskIcon(ZZDeskGlyph.arrowUp, size: 20),
                 onPressed: controller.goToParentDirectory,
               ),
               PopupMenuButton<SortBy>(
+                  elevation: 3,
+                  color: mobileBrandSurface(context),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      side: BorderSide(color: mobileBrandLine(context))),
                   tooltip: "",
-                  icon: Icon(Icons.sort),
+                  icon: ZZDeskIcon(ZZDeskGlyph.sort, size: 20),
                   itemBuilder: (context) {
                     return SortBy.values
                         .map((e) => PopupMenuItem(
@@ -952,8 +1018,9 @@ class _FileManagerViewState extends State<FileManagerView> {
       ));
 
   Widget listTail() => Obx(() => Container(
-        height: 100,
+        constraints: const BoxConstraints(minHeight: 100),
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
             Padding(
               padding: EdgeInsets.fromLTRB(30, 5, 30, 0),
@@ -979,7 +1046,7 @@ class _FileManagerViewState extends State<FileManagerView> {
     final breadCrumbList = [
       BreadCrumbItem(
           content: IconButton(
-        icon: Icon(Icons.home_filled),
+        icon: const ZZDeskIcon(ZZDeskGlyph.home, size: 20),
         onPressed: onHome,
       ))
     ];
@@ -1021,56 +1088,77 @@ class BottomSheetBody extends StatelessWidget {
         final bottomInset = mediaQuery.padding.bottom > viewBottomPadding
             ? mediaQuery.padding.bottom
             : viewBottomPadding;
+        final enlargedText = mediaQuery.textScaler.scale(14) > 18.2;
+        final info = Row(
+          children: [
+            leading,
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title,
+                      maxLines: enlargedText ? 2 : 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 14)),
+                  Text(text,
+                      maxLines: enlargedText ? 2 : 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 12,
+                          color:
+                              Theme.of(context).colorScheme.onSurfaceVariant)),
+                ],
+              ),
+            ),
+          ],
+        );
+        final buttons = <Widget>[
+          ..._actions,
+          IconButton(
+            icon: ZZDeskIcon(ZZDeskGlyph.close, size: 20),
+            onPressed: onCanceled,
+          ),
+        ];
         return Container(
             decoration: BoxDecoration(
-                color: MyTheme.accent50,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(10))),
+                color: Theme.of(context).colorScheme.surface,
+                borderRadius:
+                    const BorderRadius.vertical(top: Radius.circular(8))),
+            foregroundDecoration: BoxDecoration(
+                border:
+                    Border(top: BorderSide(color: mobileBrandLine(context))),
+                borderRadius:
+                    const BorderRadius.vertical(top: Radius.circular(8))),
             child: SafeArea(
               top: false,
               minimum: EdgeInsets.only(bottom: bottomInset),
               child: Container(
-                height: 65,
+                height: enlargedText ? null : 65,
+                constraints: const BoxConstraints(minHeight: 65),
                 alignment: Alignment.centerLeft,
-                padding: EdgeInsets.symmetric(horizontal: 15),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: Row(
+                padding: EdgeInsets.symmetric(
+                    horizontal: 15, vertical: enlargedText ? 8 : 0),
+                child: enlargedText
+                    ? Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          leading,
-                          SizedBox(width: 16),
-                          Expanded(
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: 18)),
-                                Text(text,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: 14)) // TODO color
-                              ],
-                            ),
-                          )
+                          info,
+                          Wrap(alignment: WrapAlignment.end, children: buttons),
+                        ],
+                      )
+                    : Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Expanded(child: info),
+                          Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: buttons),
                         ],
                       ),
-                    ),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        ..._actions,
-                        IconButton(
-                          icon: Icon(Icons.cancel_outlined),
-                          onPressed: onCanceled,
-                        ),
-                      ],
-                    )
-                  ],
-                ),
               ),
             ));
       },

@@ -2131,8 +2131,15 @@ impl PeerConfig {
             .iter()
             .map(|(id, t, p)| {
                 let c = PeerConfig::load(&id);
-                if c.info.platform.is_empty() {
-                    fs::remove_file(p).ok();
+                if Self::is_discardable_incomplete_peer(
+                    &c.info.platform,
+                    c.options.get("alias").map(String::as_str),
+                ) {
+                    // An alias set on a discovered device can be saved
+                    // before the first connection supplies its platform.
+                    // Do not remove that local user preference if a rename
+                    // just completed while this list was being loaded.
+                    Self::remove_stored_incomplete_peer(p);
                 }
                 (id.clone(), t.clone(), c)
             })
@@ -2143,6 +2150,120 @@ impl PeerConfig {
 
     pub fn exists(id: &str) -> bool {
         Self::path(id).exists()
+    }
+
+    // Unlike PeerConfig::load this lookup never creates a default file,
+    // decrypts credentials, or persists a password migration.
+    pub fn stored_alias(id: &str) -> String {
+        if id.is_empty() {
+            String::new()
+        } else {
+            Self::stored_alias_from_path(&Self::path(id))
+        }
+    }
+
+    // Update only the locally assigned display name from the latest file.
+    // Do not write an old whole-PeerConfig snapshot over a concurrent
+    // connection, decrypt credentials or reset a config that failed to read.
+    pub fn set_local_alias(id: &str, alias: &str) -> crate::ResultType<()> {
+        if id.is_empty() {
+            return Err(anyhow!("Empty peer ID"));
+        }
+        let _lock = CONFIG.read().unwrap();
+        if Self::write_local_alias_to_path(&Self::path(id), alias)? {
+            NEW_STORED_PEER_CONFIG.lock().unwrap().insert(id.to_owned());
+        }
+        Ok(())
+    }
+
+    fn write_local_alias_to_path(path: &Path, alias: &str) -> crate::ResultType<bool> {
+        let _lock = PEER_CONFIG_WRITE_LOCK.lock().unwrap();
+        let mut config = match fs::read_to_string(path) {
+            Ok(text) => toml::from_str::<toml::Value>(&text)?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if alias.is_empty() {
+                    return Ok(false);
+                }
+                toml::Value::Table(toml::map::Map::new())
+            }
+            Err(err) => return Err(err.into()),
+        };
+        let root = config
+            .as_table_mut()
+            .ok_or_else(|| anyhow!("Invalid peer config"))?;
+        if alias.is_empty() && !root.contains_key("options") {
+            return Ok(false);
+        }
+        let options = root
+            .entry("options".to_owned())
+            .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
+            .as_table_mut()
+            .ok_or_else(|| anyhow!("Invalid peer options"))?;
+        if alias.is_empty() {
+            if options.remove("alias").is_none() {
+                return Ok(false);
+            }
+        } else {
+            if options.get("alias").and_then(toml::Value::as_str) == Some(alias) {
+                return Ok(false);
+            }
+            options.insert("alias".to_owned(), toml::Value::String(alias.to_owned()));
+        }
+        store_path(path.to_path_buf(), config)?;
+        Ok(true)
+    }
+
+    fn stored_alias_from_path(path: &Path) -> String {
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+            .and_then(|config| Self::stored_peer_field(&config, "options", "alias").map(str::to_owned))
+            .unwrap_or_default()
+    }
+
+    // Absent fields are defaults, but a malformed type is not evidence that
+    // an existing peer file is incomplete and safe to remove.
+    fn stored_peer_field<'a>(
+        config: &'a toml::Value,
+        section: &str,
+        field: &str,
+    ) -> Option<&'a str> {
+        match config.as_table()?.get(section) {
+            None => Some(""),
+            Some(section) => match section.as_table()?.get(field) {
+                None => Some(""),
+                Some(value) => value.as_str(),
+            },
+        }
+    }
+
+    fn stored_peer_file_is_discardable(path: &Path) -> bool {
+        let Ok(text) = fs::read_to_string(path) else {
+            return false;
+        };
+        let Ok(config) = toml::from_str::<toml::Value>(&text) else {
+            return false;
+        };
+        match (
+            Self::stored_peer_field(&config, "info", "platform"),
+            Self::stored_peer_field(&config, "options", "alias"),
+        ) {
+            (Some(platform), Some(alias)) => {
+                Self::is_discardable_incomplete_peer(platform, Some(alias))
+            }
+            _ => false,
+        }
+    }
+
+    fn remove_stored_incomplete_peer(path: &Path) {
+        let _lock = PEER_CONFIG_WRITE_LOCK.lock().unwrap();
+        if Self::stored_peer_file_is_discardable(path) {
+            fs::remove_file(path).ok();
+        }
+    }
+
+    fn is_discardable_incomplete_peer(platform: &str, alias: Option<&str>) -> bool {
+        platform.is_empty() && alias.map_or(true, str::is_empty)
     }
 
     serde_field_string!(
@@ -3996,5 +4117,118 @@ mod managed_101_pin_tests {
         assert!(!migrate_managed_101_stored_pin("101.132.158.66:31116", &mut options));
         options.remove("key");
         assert!(!migrate_managed_101_stored_pin("101.132.158.66:31116", &mut options));
+    }
+}
+
+#[cfg(test)]
+mod stored_peer_alias_tests {
+    use super::*;
+
+    #[test]
+    fn alias_only_is_preserved_without_becoming_a_connected_peer() {
+        assert!(PeerConfig::is_discardable_incomplete_peer("", None));
+        assert!(PeerConfig::is_discardable_incomplete_peer("", Some("")));
+        assert!(!PeerConfig::is_discardable_incomplete_peer("", Some("Local device")));
+        assert!(!PeerConfig::is_discardable_incomplete_peer("Windows", None));
+        assert!(!PeerConfig::is_discardable_incomplete_peer("Windows", Some("Local device")));
+    }
+
+    #[test]
+    fn local_alias_write_preserves_fresh_peer_and_other_fields() {
+        let nonce = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "zzdesk-alias-write-{}-{}.toml", std::process::id(), nonce
+        ));
+        assert!(!path.exists());
+        assert!(!PeerConfig::write_local_alias_to_path(&path, "").unwrap());
+        assert!(!path.exists());
+        assert!(PeerConfig::write_local_alias_to_path(&path, "First LAN name").unwrap());
+        assert_eq!(PeerConfig::stored_alias_from_path(&path), "First LAN name");
+        PeerConfig::remove_stored_incomplete_peer(&path);
+        assert!(path.exists());
+        // Synthetic connection update with unrelated fields, including
+        // placeholder values for credentials. Rename must not modify them.
+        let conn = "password = [1, 2, 3]\ntrusted_device_v2 = \"fixture-only\"\n[info]\nplatform = \"Windows\"\n[options]\nrdp_password = \"fixture-rdp\"\nalias = \"First LAN name\"\n";
+        fs::write(&path, conn).unwrap();
+        let mut expected: toml::Value = toml::from_str(conn).unwrap();
+        expected["options"]["alias"] = toml::Value::String("Renamed".into());
+        assert!(PeerConfig::write_local_alias_to_path(&path, "Renamed").unwrap());
+        assert_eq!(toml::from_str::<toml::Value>(&fs::read_to_string(&path).unwrap()).unwrap(), expected);
+        assert!(!PeerConfig::write_local_alias_to_path(&path, "Renamed").unwrap());
+        expected["options"].as_table_mut().unwrap().remove("alias");
+        assert!(PeerConfig::write_local_alias_to_path(&path, "").unwrap());
+        assert_eq!(toml::from_str::<toml::Value>(&fs::read_to_string(&path).unwrap()).unwrap(), expected);
+        PeerConfig::remove_stored_incomplete_peer(&path);
+        assert!(path.exists());
+        fs::write(&path, "invalid TOML [").unwrap();
+        assert!(PeerConfig::write_local_alias_to_path(&path, "No overwrite").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "invalid TOML [");
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn cleanup_rechecks_alias_and_platform_after_a_concurrent_write() {
+        use std::sync::{Arc, Barrier};
+        for (index, committed) in [
+            "[options]\nalias = \"First LAN rename\"\n",
+            "[info]\nplatform = \"Windows\"\n",
+        ].iter().enumerate() {
+            let nonce = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "zzdesk-alias-race-{}-{}-{}.toml", std::process::id(), nonce, index
+            ));
+            assert!(!path.exists());
+            fs::write(&path, "[options]\nalias = \"\"\n").unwrap();
+            assert!(PeerConfig::stored_peer_file_is_discardable(&path));
+            let lock = PEER_CONFIG_WRITE_LOCK.lock().unwrap();
+            let barrier = Arc::new(Barrier::new(2));
+            let worker_barrier = barrier.clone();
+            let cleanup_path = path.clone();
+            let worker = std::thread::spawn(move || {
+                worker_barrier.wait();
+                PeerConfig::remove_stored_incomplete_peer(&cleanup_path);
+            });
+            barrier.wait();
+            // Persist a rename or newly connected platform while the
+            // cleanup thread is waiting on the production write lock.
+            fs::write(&path, committed).unwrap();
+            drop(lock);
+            worker.join().unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), *committed);
+            fs::remove_file(&path).unwrap();
+        }
+    }
+
+    #[test]
+    fn alias_reader_is_non_mutating_and_accepts_unicode() {
+        let nonce = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "zzdesk-alias-fixture-{}-{}.toml", std::process::id(), nonce
+        ));
+        assert!(!path.exists());
+        assert!(PeerConfig::stored_alias_from_path(&path).is_empty());
+        assert!(!path.exists());
+        assert!(!PeerConfig::stored_peer_file_is_discardable(&path));
+        let data = "[options]\nalias = \"\u{8bbe}\u{5907}\u{7532}\"\nrdp_password = \"synthetic-only\"\n";
+        fs::write(&path, data).unwrap();
+        assert_eq!(PeerConfig::stored_alias_from_path(&path), "\u{8bbe}\u{5907}\u{7532}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), data);
+        assert!(!PeerConfig::stored_peer_file_is_discardable(&path));
+        fs::write(&path, "[options]\nalias = \"\"\n").unwrap();
+        assert!(PeerConfig::stored_alias_from_path(&path).is_empty());
+        assert!(PeerConfig::stored_peer_file_is_discardable(&path));
+        PeerConfig::remove_stored_incomplete_peer(&path);
+        assert!(!path.exists());
+        fs::write(&path, "[info]\nplatform = \"Windows\"\n[options]\nalias = \"\"\n").unwrap();
+        assert!(!PeerConfig::stored_peer_file_is_discardable(&path));
+        fs::write(&path, "[info]\nplatform = 123\n").unwrap();
+        assert!(!PeerConfig::stored_peer_file_is_discardable(&path));
+        fs::write(&path, "not valid TOML [").unwrap();
+        assert!(PeerConfig::stored_alias_from_path(&path).is_empty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "not valid TOML [");
+        assert!(!PeerConfig::stored_peer_file_is_discardable(&path));
+        PeerConfig::remove_stored_incomplete_peer(&path);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "not valid TOML [");
+        fs::remove_file(&path).unwrap();
     }
 }

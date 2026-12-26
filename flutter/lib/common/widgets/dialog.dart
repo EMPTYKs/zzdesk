@@ -6,15 +6,52 @@ import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:zzdesk/common/shared_state.dart';
+import 'package:zzdesk/common/widgets/brand_icon.dart';
 import 'package:zzdesk/common/widgets/setting_widgets.dart';
 import 'package:zzdesk/consts.dart';
-import 'package:zzdesk/models/state_model.dart';
 import 'package:get/get.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../common.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
+
+// A single-line editor must never grow like a multiline list on long data.
+// The 44dp adornment is a real tap target, not a restriction on helper/error
+// messages or larger accessibility text.
+const _singleLineInputPadding =
+    EdgeInsets.symmetric(horizontal: 12, vertical: 10);
+const _singleLineInputConstraints = BoxConstraints(minHeight: 44);
+const _singleLineAdornmentConstraints =
+    BoxConstraints.tightFor(width: 44, height: 44);
+
+// Keep the existing dialog actions/focus callbacks; this heading only styles
+// their destination, with a flexible label for narrow windows and translation.
+Widget _dialogHeading(BuildContext context, String title, ZZDeskGlyph glyph,
+    {Color? color}) {
+  final tint = color ?? MyTheme.accent;
+  return Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Container(
+        width: 28,
+        height: 28,
+        decoration: BoxDecoration(
+          color: tint.withOpacity(0.075),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Center(child: ZZDeskIcon(glyph, size: 18, color: tint)),
+      ),
+      const SizedBox(width: 10),
+      Flexible(
+        child: Padding(
+          padding: const EdgeInsets.only(top: 3),
+          child: Text(title, softWrap: true),
+        ),
+      ),
+    ],
+  );
+}
 
 void clientClose(SessionID sessionId, FFI ffi) async {
   msgBox(sessionId, 'info', 'Close', 'Are you sure to close the connection?',
@@ -112,6 +149,7 @@ void changeIdDialog() {
 
     return CustomAlertDialog(
       title: Text(translate("Change ID")),
+      contentBoxConstraints: const BoxConstraints.tightFor(width: 440),
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -120,7 +158,13 @@ void changeIdDialog() {
             height: 12.0,
           ),
           TextField(
+            minLines: 1,
+            maxLines: 1,
+            textAlignVertical: TextAlignVertical.center,
             decoration: InputDecoration(
+                isDense: true,
+                constraints: _singleLineInputConstraints,
+                contentPadding: _singleLineInputPadding,
                 labelText: translate('Your new ID'),
                 errorText: msg.isEmpty ? null : translate(msg),
                 suffixText: '${rxId.value.length}/16',
@@ -147,22 +191,39 @@ void changeIdDialog() {
                     spacing: 4,
                     children: rules.map((e) {
                       var checked = e.validate(rxId.value);
+                      final dark =
+                          Theme.of(context).brightness == Brightness.dark;
                       return Chip(
-                          label: Text(
-                            e.name,
-                            style: TextStyle(
-                                color: checked
-                                    ? const Color(0xFF0A9471)
-                                    : Color.fromARGB(255, 198, 86, 157)),
+                        label: Text(
+                          e.name,
+                          style: TextStyle(
+                            color: checked
+                                ? (dark
+                                    ? const Color(0xFFA8E8C2)
+                                    : const Color(0xFF17643C))
+                                : Theme.of(context)
+                                    .colorScheme
+                                    .onErrorContainer,
                           ),
-                          backgroundColor: checked
-                              ? const Color(0xFFD0F7ED)
-                              : Color.fromARGB(255, 247, 205, 232));
+                        ),
+                        backgroundColor: checked
+                            ? (dark
+                                ? const Color(0xFF234431)
+                                : const Color(0xFFEAF5EE))
+                            : Theme.of(context).colorScheme.errorContainer,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(7)),
+                      );
                     }).toList(),
                   )).marginOnly(bottom: 8)
               : SizedBox.shrink(),
-          // NOT use Offstage to wrap LinearProgressIndicator
-          if (isInProgress) const LinearProgressIndicator(),
+          // Reserve the progress strip to avoid resizing a dialog while submitting.
+          SizedBox(
+            height: 4,
+            child: isInProgress
+                ? const LinearProgressIndicator(minHeight: 4)
+                : null,
+          ),
         ],
       ),
       actions: [
@@ -203,8 +264,10 @@ void changeIpList(String option, {Function()? callback}) async {
   final isOptFixed = isOptionFixed(option);
   gFFI.dialogManager.show((setState, close, context) {
     return CustomAlertDialog(
-      title: Text(translate(
-          option == kOptionIpBlacklist ? 'IP blacklisting' : 'IP Whitelisting')),
+      title: Text(translate(option == kOptionIpBlacklist
+          ? 'IP blacklisting'
+          : 'IP Whitelisting')),
+      contentBoxConstraints: const BoxConstraints.tightFor(width: 520),
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -234,8 +297,13 @@ void changeIpList(String option, {Function()? callback}) async {
           const SizedBox(
             height: 4.0,
           ),
-          // NOT use Offstage to wrap LinearProgressIndicator
-          if (isInProgress) const LinearProgressIndicator(),
+          // Reserve the progress strip to avoid resizing a dialog while submitting.
+          SizedBox(
+            height: 4,
+            child: isInProgress
+                ? const LinearProgressIndicator(minHeight: 4)
+                : null,
+          ),
         ],
       ),
       actions: [
@@ -298,6 +366,7 @@ void changeIdWhiteList({Function()? callback}) async {
   gFFI.dialogManager.show((setState, close, context) {
     return CustomAlertDialog(
       title: Text(translate("ID whitelisting")),
+      contentBoxConstraints: const BoxConstraints.tightFor(width: 520),
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -331,8 +400,13 @@ void changeIdWhiteList({Function()? callback}) async {
           const SizedBox(
             height: 4.0,
           ),
-          // NOT use Offstage to wrap LinearProgressIndicator
-          if (isInProgress) const LinearProgressIndicator(),
+          // Reserve the progress strip to avoid resizing a dialog while submitting.
+          SizedBox(
+            height: 4,
+            child: isInProgress
+                ? const LinearProgressIndicator(minHeight: 4)
+                : null,
+          ),
         ],
       ),
       actions: [
@@ -395,25 +469,42 @@ Future<String> changeDirectAccessPort(
     String currentIP, String currentPort) async {
   final controller = TextEditingController(text: currentPort);
   await gFFI.dialogManager.show((setState, close, context) {
+    final separateAddress =
+        MediaQuery.sizeOf(context).width < 560 || currentIP.length > 24;
     return CustomAlertDialog(
       title: Text(translate("Change Local Port")),
+      contentBoxConstraints: const BoxConstraints.tightFor(width: 440),
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const SizedBox(height: 8.0),
+          if (separateAddress)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text('$currentIP :', softWrap: true),
+            ),
           Row(
             children: [
               Expanded(
                 child: TextField(
-                        maxLines: null,
+                        maxLines: 1,
+                        minLines: 1,
                         keyboardType: TextInputType.number,
+                        textAlignVertical: TextAlignVertical.center,
                         decoration: InputDecoration(
                             hintText: '31118',
-                            isCollapsed: true,
-                            prefix: Text('$currentIP : '),
-                            suffix: IconButton(
+                            isDense: true,
+                            contentPadding: _singleLineInputPadding,
+                            constraints: _singleLineInputConstraints,
+                            suffixIconConstraints:
+                                _singleLineAdornmentConstraints,
+                            prefix:
+                                separateAddress ? null : Text('$currentIP : '),
+                            suffixIcon: IconButton(
                                 padding: EdgeInsets.zero,
-                                icon: const Icon(Icons.clear, size: 16),
+                                constraints: _singleLineAdornmentConstraints,
+                                icon: const ZZDeskIcon(ZZDeskGlyph.close,
+                                    size: 18),
+                                tooltip: translate('Clear'),
                                 onPressed: () => controller.clear())),
                         inputFormatters: [
                           FilteringTextInputFormatter.allow(RegExp(
@@ -446,6 +537,7 @@ Future<String> changeAutoDisconnectTimeout(String old) async {
   await gFFI.dialogManager.show((setState, close, context) {
     return CustomAlertDialog(
       title: Text(translate("Timeout in minutes")),
+      contentBoxConstraints: const BoxConstraints.tightFor(width: 340),
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -454,14 +546,23 @@ Future<String> changeAutoDisconnectTimeout(String old) async {
             children: [
               Expanded(
                 child: TextField(
-                        maxLines: null,
+                        maxLines: 1,
+                        minLines: 1,
                         keyboardType: TextInputType.number,
+                        textAlignVertical: TextAlignVertical.center,
                         decoration: InputDecoration(
                             hintText: '10',
-                            isCollapsed: true,
-                            suffix: IconButton(
+                            isDense: true,
+                            contentPadding: _singleLineInputPadding,
+                            constraints: _singleLineInputConstraints,
+                            suffixIconConstraints:
+                                _singleLineAdornmentConstraints,
+                            suffixIcon: IconButton(
                                 padding: EdgeInsets.zero,
-                                icon: const Icon(Icons.clear, size: 16),
+                                constraints: _singleLineAdornmentConstraints,
+                                icon: const ZZDeskIcon(ZZDeskGlyph.close,
+                                    size: 18),
+                                tooltip: translate('Clear'),
                                 onPressed: () => controller.clear())),
                         inputFormatters: [
                           FilteringTextInputFormatter.allow(RegExp(
@@ -504,9 +605,15 @@ class DialogTextField extends StatelessWidget {
   final int? maxLength;
 
   static const kUsernameTitle = 'Username';
-  static const kUsernameIcon = Icon(Icons.account_circle_outlined);
+  static const kUsernameIcon = Center(
+      widthFactor: 1,
+      heightFactor: 1,
+      child: ZZDeskIcon(ZZDeskGlyph.user, size: 18));
   static const kPasswordTitle = 'Password';
-  static const kPasswordIcon = Icon(Icons.lock_outline);
+  static const kPasswordIcon = Center(
+      widthFactor: 1,
+      heightFactor: 1,
+      child: ZZDeskIcon(ZZDeskGlyph.lock, size: 18));
 
   DialogTextField(
       {Key? key,
@@ -532,19 +639,27 @@ class DialogTextField extends StatelessWidget {
           child: Column(
             children: [
               TextField(
+                minLines: 1,
+                maxLines: 1,
                 decoration: InputDecoration(
+                  isDense: true,
+                  constraints: _singleLineInputConstraints,
                   labelText: title,
                   hintText: hintText,
                   prefixIcon: prefixIcon,
                   suffixIcon: suffixIcon,
                   helperText: helperText,
                   helperMaxLines: 8,
+                  contentPadding: _singleLineInputPadding,
+                  prefixIconConstraints: _singleLineAdornmentConstraints,
+                  suffixIconConstraints: _singleLineAdornmentConstraints,
                 ),
                 controller: controller,
                 focusNode: focusNode,
                 autofocus: true,
                 obscureText: obscureText,
                 keyboardType: keyboardType,
+                textAlignVertical: TextAlignVertical.center,
                 inputFormatters: inputFormatters,
                 maxLength: maxLength,
               ),
@@ -876,10 +991,13 @@ class _PasswordWidgetState extends State<PasswordWidget> {
       controller: widget.controller,
       prefixIcon: DialogTextField.kPasswordIcon,
       suffixIcon: IconButton(
-        icon: Icon(
-            // Based on passwordVisible state choose the icon
-            _passwordVisible ? Icons.visibility : Icons.visibility_off,
-            color: MyTheme.lightTheme.primaryColor),
+        constraints: _singleLineAdornmentConstraints,
+        padding: EdgeInsets.zero,
+        icon: ZZDeskIcon(
+          _passwordVisible ? ZZDeskGlyph.visibility : ZZDeskGlyph.visibilityOff,
+          size: 18,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
         onPressed: () {
           // Update the state i.e. toggle the state of passwordVisible variable
           setState(() {
@@ -1031,10 +1149,8 @@ _connectDialog(
             alignment: Alignment.centerLeft,
             child: Text(
               text,
-              maxLines: 3,
               softWrap: true,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 16),
+              style: Theme.of(context).textTheme.bodyMedium,
             ),
           ),
           Container(
@@ -1117,13 +1233,9 @@ _connectDialog(
     }
 
     return CustomAlertDialog(
-      title: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.password_rounded, color: MyTheme.accent),
-          Text(translate('Password Required')).paddingOnly(left: 10),
-        ],
-      ),
+      title: _dialogHeading(
+          context, translate('Password Required'), ZZDeskGlyph.lock),
+      contentBoxConstraints: const BoxConstraints.tightFor(width: 440),
       content: Column(mainAxisSize: MainAxisSize.min, children: [
         osAccountWidget(),
         osUsernameController == null || passwordController == null
@@ -1134,13 +1246,13 @@ _connectDialog(
       actions: [
         dialogButton(
           'Cancel',
-          icon: Icon(Icons.close_rounded),
+          icon: const ZZDeskIcon(ZZDeskGlyph.close, size: 18),
           onPressed: cancel,
           isOutline: true,
         ),
         dialogButton(
           'OK',
-          icon: Icon(Icons.done_rounded),
+          icon: const ZZDeskIcon(ZZDeskGlyph.check, size: 18),
           onPressed: submit,
         ),
       ],
@@ -1161,7 +1273,7 @@ void showWaitUacDialog(
             actions: [
               dialogButton(
                 'OK',
-                icon: Icon(Icons.done_rounded),
+                icon: const ZZDeskIcon(ZZDeskGlyph.check, size: 18),
                 onPressed: close,
               ),
             ],
@@ -1183,36 +1295,56 @@ void showRequestElevationDialog(
     }
   }
 
-  // TODO get from theme
-  final double fontSizeNote = 13.00;
+  final double radioExtent = isMobile ? 44 : 40;
+  final double labelTopPadding = isMobile ? 13 : 11;
+
+  Widget choiceLabel(String label, VoidCallback onTap) {
+    return Builder(builder: (context) {
+      final tint = Theme.of(context).colorScheme.onSurface;
+      return InkWell(
+        borderRadius: BorderRadius.circular(6),
+        hoverColor: tint.withOpacity(0.035),
+        highlightColor: tint.withOpacity(0.07),
+        focusColor: MyTheme.accent.withOpacity(0.08),
+        onTap: onTap,
+        child: Text(label),
+      );
+    });
+  }
 
   Widget OptionRequestPermissions = Obx(
     () => Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Radio(
-          visualDensity: VisualDensity(horizontal: -4, vertical: -4),
-          value: '',
-          groupValue: groupValue.value,
-          onChanged: onRadioChanged,
-        ).marginOnly(right: 10),
+        SizedBox.square(
+          dimension: radioExtent,
+          child: Radio(
+            visualDensity: VisualDensity.standard,
+            value: '',
+            groupValue: groupValue.value,
+            onChanged: onRadioChanged,
+          ),
+        ).marginOnly(right: 8),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              InkWell(
-                hoverColor: Colors.transparent,
-                onTap: () => groupValue.value = '',
-                child: Text(
-                  translate('Ask the remote user for authentication'),
-                ),
-              ).marginOnly(bottom: 10),
-              Text(
-                translate('Choose this if the remote account is administrator'),
-                style: TextStyle(fontSize: fontSizeNote),
-              ),
+              choiceLabel(
+                translate('Ask the remote user for authentication'),
+                () => groupValue.value = '',
+              ).marginOnly(bottom: 5),
+              Builder(builder: (context) {
+                final theme = Theme.of(context);
+                return Text(
+                  translate(
+                      'Choose this if the remote account is administrator'),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                );
+              }),
             ],
-          ).marginOnly(top: 3),
+          ).marginOnly(top: labelTopPadding),
         ),
       ],
     ),
@@ -1222,72 +1354,85 @@ void showRequestElevationDialog(
     () => Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Radio(
-          visualDensity: VisualDensity(horizontal: -4, vertical: -4),
-          value: 'logon',
-          groupValue: groupValue.value,
-          onChanged: onRadioChanged,
-        ).marginOnly(right: 10),
+        SizedBox.square(
+          dimension: radioExtent,
+          child: Radio(
+            visualDensity: VisualDensity.standard,
+            value: 'logon',
+            groupValue: groupValue.value,
+            onChanged: onRadioChanged,
+          ),
+        ).marginOnly(right: 8),
         Expanded(
-          child: InkWell(
-            hoverColor: Colors.transparent,
-            onTap: () => onRadioChanged('logon'),
-            child: Text(
-              translate('Transmit the username and password of administrator'),
-            ),
-          ).marginOnly(top: 4),
+          child: choiceLabel(
+            translate('Transmit the username and password of administrator'),
+            () => onRadioChanged('logon'),
+          ).marginOnly(top: labelTopPadding),
         ),
       ],
     ),
   );
 
-  Widget UacNote = Container(
-    padding: EdgeInsets.fromLTRB(10, 8, 8, 8),
-    decoration: BoxDecoration(
-      color: MyTheme.currentThemeMode() == ThemeMode.dark
-          ? Color.fromARGB(135, 87, 87, 90)
-          : Colors.grey[100],
-      borderRadius: BorderRadius.circular(8),
-      border: Border.all(color: Colors.grey),
-    ),
-    child: Row(
-      children: [
-        Icon(Icons.info_outline_rounded, size: 20).marginOnly(right: 10),
-        Expanded(
-          child: Text(
-            translate('still_click_uac_tip'),
-            style: TextStyle(
-                fontSize: fontSizeNote, fontWeight: FontWeight.normal),
+  Widget UacNote = Builder(builder: (context) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.onSurface.withOpacity(0.045),
+        borderRadius: BorderRadius.circular(8),
+        border:
+            Border.all(color: theme.colorScheme.onSurface.withOpacity(0.065)),
+      ),
+      child: Row(
+        children: [
+          ZZDeskIcon(ZZDeskGlyph.info,
+                  size: 18, color: theme.colorScheme.onSurfaceVariant)
+              .marginOnly(right: 8),
+          Expanded(
+            child: Text(
+              translate('still_click_uac_tip'),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                fontWeight: FontWeight.normal,
+              ),
+            ),
           ),
-        )
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  });
 
   var content = Obx(
     () => Column(
       children: [
-        OptionRequestPermissions.marginOnly(bottom: 15),
+        OptionRequestPermissions.marginOnly(bottom: 12),
         OptionCredentials,
         Offstage(
           offstage: 'logon' != groupValue.value,
-          child: Column(
-            children: [
-              UacNote.marginOnly(bottom: 10),
-              DialogTextField(
-                controller: userController,
-                title: translate('Username'),
-                hintText: translate('elevation_username_tip'),
-                prefixIcon: DialogTextField.kUsernameIcon,
-                errorText: errUser.isEmpty ? null : errUser.value,
-              ),
-              PasswordWidget(
-                controller: pwdController,
-                autoFocus: false,
-                errorText: errPwd.isEmpty ? null : errPwd.value,
-              ),
-            ],
-          ).marginOnly(left: stateGlobal.isPortrait.isFalse ? 35 : 0),
+          child: Builder(builder: (context) {
+            // On narrow surfaces, use the full credential width; otherwise
+            // align the form below the radio's first label, without disturbing
+            // the established authorization flow or focus handling.
+            final indent =
+                MediaQuery.sizeOf(context).width >= 560 ? radioExtent + 8 : 0.0;
+            return Column(
+              children: [
+                UacNote.marginOnly(bottom: 8),
+                DialogTextField(
+                  controller: userController,
+                  title: translate('Username'),
+                  hintText: translate('elevation_username_tip'),
+                  prefixIcon: DialogTextField.kUsernameIcon,
+                  errorText: errUser.isEmpty ? null : errUser.value,
+                ),
+                PasswordWidget(
+                  controller: pwdController,
+                  autoFocus: false,
+                  errorText: errPwd.isEmpty ? null : errPwd.value,
+                ),
+              ],
+            ).marginOnly(left: indent);
+          }),
         ).marginOnly(top: 10),
       ],
     ),
@@ -1318,18 +1463,20 @@ void showRequestElevationDialog(
     }
 
     return CustomAlertDialog(
-      title: Text(translate('Request Elevation')),
+      title: _dialogHeading(
+          context, translate('Request Elevation'), ZZDeskGlyph.security),
+      contentBoxConstraints: const BoxConstraints.tightFor(width: 460),
       content: content,
       actions: [
         dialogButton(
           'Cancel',
-          icon: Icon(Icons.close_rounded),
+          icon: const ZZDeskIcon(ZZDeskGlyph.close, size: 18),
           onPressed: close,
           isOutline: true,
         ),
         dialogButton(
           'OK',
-          icon: Icon(Icons.done_rounded),
+          icon: const ZZDeskIcon(ZZDeskGlyph.check, size: 18),
           onPressed: submit,
         )
       ],
@@ -1416,24 +1563,21 @@ void showRestartRemoteDevice(PeerInfo pi, String id, SessionID sessionId,
     OverlayDialogManager dialogManager) async {
   final res = await dialogManager
       .show<bool>((setState, close, context) => CustomAlertDialog(
-            title: Row(children: [
-              Icon(Icons.warning_rounded, color: Colors.redAccent, size: 28),
-              Flexible(
-                  child: Text(translate("Restart remote device"))
-                      .paddingOnly(left: 10)),
-            ]),
+            title: _dialogHeading(context, translate("Restart remote device"),
+                ZZDeskGlyph.warning,
+                color: Theme.of(context).colorScheme.error),
             content: Text(
                 "${translate('Are you sure you want to restart')} \n${pi.username}@${pi.hostname}($id) ?"),
             actions: [
               dialogButton(
                 "Cancel",
-                icon: Icon(Icons.close_rounded),
+                icon: const ZZDeskIcon(ZZDeskGlyph.close, size: 18),
                 onPressed: close,
                 isOutline: true,
               ),
               dialogButton(
                 "OK",
-                icon: Icon(Icons.done_rounded),
+                icon: const ZZDeskIcon(ZZDeskGlyph.check, size: 18),
                 onPressed: () => close(true),
               ),
             ],
@@ -1479,13 +1623,9 @@ showSetOSPassword(
     }
 
     return CustomAlertDialog(
-      title: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.password_rounded, color: MyTheme.accent),
-          Text(translate('OS Password')).paddingOnly(left: 10),
-        ],
-      ),
+      title:
+          _dialogHeading(context, translate('OS Password'), ZZDeskGlyph.lock),
+      contentBoxConstraints: const BoxConstraints.tightFor(width: 400),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1508,13 +1648,13 @@ showSetOSPassword(
       actions: [
         dialogButton(
           "Cancel",
-          icon: Icon(Icons.close_rounded),
+          icon: const ZZDeskIcon(ZZDeskGlyph.close, size: 18),
           onPressed: closeWithCallback,
           isOutline: true,
         ),
         dialogButton(
           "OK",
-          icon: Icon(Icons.done_rounded),
+          icon: const ZZDeskIcon(ZZDeskGlyph.check, size: 18),
           onPressed: submit,
         ),
       ],
@@ -1659,13 +1799,13 @@ List<Widget> _trackpadSpeedDialogActions({
   return [
     dialogButton(
       'Cancel',
-      icon: Icon(Icons.close_rounded),
+      icon: const ZZDeskIcon(ZZDeskGlyph.close, size: 18),
       onPressed: isSubmitting ? null : close,
       isOutline: true,
     ),
     dialogButton(
       'OK',
-      icon: Icon(Icons.done_rounded),
+      icon: const ZZDeskIcon(ZZDeskGlyph.check, size: 18),
       onPressed: isSubmitting ? null : submit,
     ),
   ];
@@ -1702,10 +1842,8 @@ void trackpadSpeedDialog(SessionID sessionId, FFI ffi) {
     }
 
     return CustomAlertDialog(
-      title: Text(
-        translate('Trackpad speed'),
-        style: TextStyle(fontSize: 21),
-      ),
+      title: _dialogHeading(
+          context, translate('Trackpad speed'), ZZDeskGlyph.settings),
       content: TrackpadSpeedWidget(
         value: curSpeed,
         onTextChanged: (text) => speedText = text,
@@ -1731,31 +1869,20 @@ void deleteConfirmDialog(Function onSubmit, String title) async {
       }
 
       return CustomAlertDialog(
-        title: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              Icons.delete_rounded,
-              color: Colors.red,
-            ),
-            Expanded(
-              child: Text(title, overflow: TextOverflow.ellipsis).paddingOnly(
-                left: 10,
-              ),
-            ),
-          ],
-        ),
-        content: SizedBox.shrink(),
+        title: _dialogHeading(context, title, ZZDeskGlyph.trash,
+            color: Theme.of(context).colorScheme.error),
+        content: const SizedBox.shrink(),
+        contentPadding: 0,
         actions: [
           dialogButton(
             "Cancel",
-            icon: Icon(Icons.close_rounded),
+            icon: const ZZDeskIcon(ZZDeskGlyph.close, size: 18),
             onPressed: close,
             isOutline: true,
           ),
           dialogButton(
             "OK",
-            icon: Icon(Icons.done_rounded),
+            icon: const ZZDeskIcon(ZZDeskGlyph.check, size: 18),
             onPressed: submit,
           ),
         ],
@@ -1792,13 +1919,8 @@ void renameDialog(
     }
 
     return CustomAlertDialog(
-      title: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.edit_rounded, color: MyTheme.accent),
-          Text(translate('Rename')).paddingOnly(left: 10),
-        ],
-      ),
+      title: _dialogHeading(context, translate('Rename'), ZZDeskGlyph.edit),
+      contentBoxConstraints: const BoxConstraints.tightFor(width: 400),
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1808,26 +1930,37 @@ void renameDialog(
               child: TextFormField(
                 controller: controller,
                 autofocus: true,
-                decoration: InputDecoration(labelText: translate('Name')),
+                minLines: 1,
+                maxLines: 1,
+                textAlignVertical: TextAlignVertical.center,
+                decoration: InputDecoration(
+                  labelText: translate('Name'),
+                  isDense: true,
+                  constraints: _singleLineInputConstraints,
+                  contentPadding: _singleLineInputPadding,
+                ),
                 validator: validator,
               ).workaroundFreezeLinuxMint(),
             ),
           ),
-          // NOT use Offstage to wrap LinearProgressIndicator
-          Obx(() =>
-              isInProgress.value ? const LinearProgressIndicator() : Offstage())
+          Obx(() => SizedBox(
+                height: 4,
+                child: isInProgress.value
+                    ? const LinearProgressIndicator(minHeight: 4)
+                    : null,
+              ))
         ],
       ),
       actions: [
         dialogButton(
           "Cancel",
-          icon: Icon(Icons.close_rounded),
+          icon: const ZZDeskIcon(ZZDeskGlyph.close, size: 18),
           onPressed: cancel,
           isOutline: true,
         ),
         dialogButton(
           "OK",
-          icon: Icon(Icons.done_rounded),
+          icon: const ZZDeskIcon(ZZDeskGlyph.check, size: 18),
           onPressed: submit,
         ),
       ],
@@ -1867,13 +2000,20 @@ void changeBot({Function()? callback}) async {
     final codeField = TextField(
       autofocus: true,
       controller: controller,
+      minLines: 1,
+      maxLines: 1,
+      textAlignVertical: TextAlignVertical.center,
       decoration: InputDecoration(
+        isDense: true,
+        constraints: _singleLineInputConstraints,
+        contentPadding: _singleLineInputPadding,
         hintText: translate('Token'),
       ),
     ).workaroundFreezeLinuxMint();
 
     return CustomAlertDialog(
       title: Text(translate("Telegram bot")),
+      contentBoxConstraints: const BoxConstraints.tightFor(width: 440),
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1937,6 +2077,7 @@ void change2fa({Function()? callback}) async {
 
     return CustomAlertDialog(
       title: Text(translate("enable-2fa-title")),
+      contentBoxConstraints: const BoxConstraints.tightFor(width: 440),
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -2008,7 +2149,9 @@ void enter2FaDialog(
         ));
 
     return CustomAlertDialog(
-        title: Text(translate('enter-2fa-title')),
+        title: _dialogHeading(
+            context, translate('enter-2fa-title'), ZZDeskGlyph.security),
+        contentBoxConstraints: const BoxConstraints.tightFor(width: 400),
         content: Column(
           children: [
             codeField,
@@ -2097,7 +2240,7 @@ void CommonConfirmDialog(OverlayDialogManager dialogManager, String content,
         children: [
           Expanded(
             child: Text(content,
-                style: const TextStyle(fontSize: 15),
+                style: Theme.of(context).textTheme.bodyMedium,
                 textAlign: TextAlign.start),
           ),
         ],
@@ -2144,6 +2287,7 @@ void changeUnlockPinDialog(String oldPin, Function() callback) {
 
     return CustomAlertDialog(
       title: Text(translate("Set PIN")),
+      contentBoxConstraints: const BoxConstraints.tightFor(width: 400),
       content: Column(
         children: [
           DialogTextField(
@@ -2221,7 +2365,8 @@ void confrimDeleteTrustedDevicesDialog(
         trustedDevices.clear();
         selectedDevices.clear();
       } else {
-        final json = jsonEncode(selectedDevices.map((e) => e.toList()).toList());
+        final json =
+            jsonEncode(selectedDevices.map((e) => e.toList()).toList());
         await bind.mainRemoveTrustedDevices(json: json);
         trustedDevices.removeWhere((element) {
           return selectedDevices.contains(element.recordId);
@@ -2261,6 +2406,7 @@ void manageTrustedDeviceDialog() async {
   gFFI.dialogManager.show((setState, close, context) {
     return CustomAlertDialog(
       title: Text(translate("Manage trusted devices")),
+      contentBoxConstraints: const BoxConstraints.tightFor(width: 520),
       content: trustedDevicesTable(trustedDevices, selectedDevices),
       actions: [
         Obx(() => dialogButton(translate("Delete"),
@@ -2289,7 +2435,6 @@ Widget trustedDeviceExpiration({
 }) {
   final period = bind.mainGetOptionSync(key: kOptionTrustedDeviceExpiration);
   const periods = ['1', '7', '30', '90', '0'];
-  const dropdownHeight = 36.0;
   return Align(
     alignment: AlignmentDirectional.centerStart,
     child: Wrap(
@@ -2300,7 +2445,6 @@ Widget trustedDeviceExpiration({
         if (showLabel) Text(translate('Trust duration (days)')),
         SizedBox(
           width: isDesktop || isWebDesktop ? 140 : 100,
-          height: dropdownHeight,
           child: ComboBox(
             keys: periods,
             values: ['1', '7', '30', '90', translate('Forever')],
@@ -2380,8 +2524,11 @@ Widget trustedDevicesTable(
   selectedDevices.listen((_) {
     setSelectAll();
   });
-  return FittedBox(
+  return SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
     child: Obx(() => DataTable(
+          columnSpacing: 20,
+          horizontalMargin: 12,
           columns: [
             DataColumn(
                 label: Checkbox(
@@ -2421,7 +2568,7 @@ Widget trustedDevicesTable(
                 Text(device.daysRemaining()),
                 if (device.expiresAt != 0)
                   IconButton(
-                    icon: Icon(Icons.refresh),
+                    icon: const ZZDeskIcon(ZZDeskGlyph.refresh, size: 18),
                     tooltip: translate('Renew trust'),
                     onPressed: () =>
                         renewTrustedDevice(device, devices, selectedDevices),

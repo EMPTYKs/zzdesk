@@ -6,6 +6,7 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:zzdesk/common/widgets/brand_icon.dart';
 import 'package:flutter/services.dart';
 import 'package:zzdesk/common/formatter/id_formatter.dart';
 import 'package:zzdesk/desktop/widgets/refresh_wrapper.dart';
@@ -29,6 +30,7 @@ import 'package:window_size/window_size.dart' as window_size;
 
 import '../consts.dart';
 import 'common/widgets/overlay.dart';
+import 'mobile/mobile_chrome.dart';
 import 'mobile/pages/file_manager_page.dart';
 import 'mobile/pages/remote_page.dart';
 import 'mobile/pages/view_camera_page.dart';
@@ -242,6 +244,10 @@ class MyTheme {
 
   static const Color grayBg = Color(0xFFEFEFF2);
   static const Color accent = Color(0xFF0071FF);
+
+  /// Filled action colour from the approved ZZDesk design. The existing
+  /// accent and peer/platform colour algorithms remain unchanged.
+  static const Color brandAction = Color(0xFF006CF5);
   static const Color accent50 = Color(0x770071FF);
   static const Color accent80 = Color(0xAA0071FF);
   static const Color canvasColor = Color(0xFF212121);
@@ -262,25 +268,120 @@ class MyTheme {
     ),
   );
 
-  static SwitchThemeData switchTheme() {
+  // Shared state palette for ordinary Material controls. The native
+  // control's shape, semantics, focus handling and callbacks stay intact.
+  static WidgetStateProperty<Color?> _controlOverlay(bool dark) =>
+      WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.disabled)) return Colors.transparent;
+        if (states.contains(WidgetState.focused))
+          return brandAction.withOpacity(0.14);
+        if (states.contains(WidgetState.pressed))
+          return brandAction.withOpacity(0.10);
+        if (states.contains(WidgetState.hovered))
+          return (dark ? Colors.white : Colors.black).withOpacity(0.045);
+        return Colors.transparent;
+      });
+
+  static SwitchThemeData switchTheme({bool dark = false}) {
     return SwitchThemeData(
-        splashRadius: (isDesktop || isWebDesktop) ? 0 : kRadialReactionRadius);
+      trackColor: WidgetStateProperty.resolveWith((states) {
+        final selected = states.contains(WidgetState.selected);
+        if (states.contains(WidgetState.disabled)) {
+          return selected
+              ? (dark ? const Color(0xFF355275) : const Color(0xFFB3D3FB))
+              : (dark ? const Color(0xFF373B44) : const Color(0xFFE2E5EB));
+        }
+        return selected
+            ? brandAction
+            : (dark ? const Color(0xFF505562) : const Color(0xFFD5DAE1));
+      }),
+      thumbColor: WidgetStateProperty.resolveWith((states) =>
+          states.contains(WidgetState.disabled)
+              ? (dark ? const Color(0xFFA3A8B1) : const Color(0xFFF5F6F8))
+              : Colors.white),
+      trackOutlineColor: WidgetStateProperty.resolveWith((states) =>
+          states.contains(WidgetState.selected)
+              ? Colors.transparent
+              : (dark ? const Color(0xFF555965) : const Color(0xFFC8CDD7))),
+      trackOutlineWidth: const WidgetStatePropertyAll(1.0),
+      overlayColor: _controlOverlay(dark),
+      splashRadius: 18,
+    );
   }
 
-  static RadioThemeData radioTheme() {
+  static RadioThemeData radioTheme({bool dark = false}) {
     return RadioThemeData(
-        splashRadius: (isDesktop || isWebDesktop) ? 0 : kRadialReactionRadius);
+      fillColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.disabled))
+          return dark ? const Color(0xFF666B76) : const Color(0xFFC3C7CF);
+        if (states.contains(WidgetState.selected)) return brandAction;
+        return dark ? const Color(0xFFA4AAB7) : const Color(0xFF8A93A3);
+      }),
+      overlayColor: _controlOverlay(dark),
+      splashRadius: 18,
+    );
   }
 
-  // Checkbox
-  static const CheckboxThemeData checkboxTheme = CheckboxThemeData(
-    splashRadius: 0,
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.all(
-        Radius.circular(5),
+  static CheckboxThemeData checkboxTheme({bool dark = false}) {
+    return CheckboxThemeData(
+      fillColor: WidgetStateProperty.resolveWith((states) {
+        if (!states.contains(WidgetState.selected)) return Colors.transparent;
+        return states.contains(WidgetState.disabled)
+            ? (dark ? const Color(0xFF505B70) : const Color(0xFFACC8EA))
+            : brandAction;
+      }),
+      checkColor: const WidgetStatePropertyAll(Colors.white),
+      side: WidgetStateBorderSide.resolveWith((states) => BorderSide(
+            width: 1.5,
+            color: states.contains(WidgetState.disabled)
+                ? (dark ? const Color(0xFF666B76) : const Color(0xFFC3C7CF))
+                : states.contains(WidgetState.selected)
+                    ? brandAction
+                    : (dark
+                        ? const Color(0xFFA4AAB7)
+                        : const Color(0xFF8A93A3)),
+          )),
+      overlayColor: _controlOverlay(dark),
+      splashRadius: 18,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.all(Radius.circular(4)),
       ),
-    ),
-  );
+    );
+  }
+
+  // Polished visual state without the default Material elevation jump.
+  // Press/focus still execute the original callbacks immediately.
+  static ButtonStyle brandButtonStates(ButtonStyle style,
+      {bool filled = false, bool dark = false, bool reduceMotion = false}) {
+    return style.copyWith(
+      elevation: const MaterialStatePropertyAll(0.0),
+      shadowColor: const MaterialStatePropertyAll(Colors.transparent),
+      surfaceTintColor: const MaterialStatePropertyAll(Colors.transparent),
+      overlayColor: MaterialStateProperty.resolveWith((states) {
+        if (states.contains(MaterialState.disabled)) return Colors.transparent;
+        final neutral = dark ? Colors.white : Colors.black;
+        if (states.contains(MaterialState.pressed)) {
+          return filled
+              ? Colors.white.withOpacity(0.17)
+              : accent.withOpacity(0.10);
+        }
+        if (states.contains(MaterialState.focused)) {
+          return filled
+              ? Colors.white.withOpacity(0.18)
+              : accent.withOpacity(0.14);
+        }
+        if (states.contains(MaterialState.hovered)) {
+          return filled
+              ? Colors.white.withOpacity(0.10)
+              : neutral.withOpacity(0.045);
+        }
+        return Colors.transparent;
+      }),
+      splashFactory: NoSplash.splashFactory,
+      animationDuration:
+          reduceMotion ? Duration.zero : const Duration(milliseconds: 140),
+    );
+  }
 
   // TextButton
   // Value is used to calculate "dialog.actionsPadding"
@@ -289,12 +390,12 @@ class MyTheme {
   // TextButton on mobile needs a fixed padding, otherwise small buttons
   // like "OK" has a larger left/right padding.
   static TextButtonThemeData mobileTextButtonTheme = TextButtonThemeData(
-    style: TextButton.styleFrom(
+    style: brandButtonStates(TextButton.styleFrom(
       padding: EdgeInsets.symmetric(horizontal: mobileTextButtonPaddingLR),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(8.0),
       ),
-    ),
+    )),
   );
 
   //tooltip
@@ -308,32 +409,25 @@ class MyTheme {
   static const double dialogPadding = 24;
 
   // padding bottom depends on content (some dialogs has no content)
-  static EdgeInsets dialogTitlePadding({bool content = true}) {
-    final double p = dialogPadding;
+  static double get brandDialogPadding => (isDesktop || isWebDesktop) ? 20 : 16;
 
+  static EdgeInsets dialogTitlePadding({bool content = true}) {
+    final p = brandDialogPadding;
     return EdgeInsets.fromLTRB(p, p, p, content ? 0 : p);
   }
 
-  // padding bottom depends on actions (mobile has dialogs without actions)
   static EdgeInsets dialogContentPadding({bool actions = true}) {
-    final double p = dialogPadding;
-
-    return (isDesktop || isWebDesktop)
-        ? EdgeInsets.fromLTRB(p, p, p, actions ? (p - 4) : p)
-        : EdgeInsets.fromLTRB(p, p, p, actions ? (p / 2) : p);
+    final p = brandDialogPadding;
+    return EdgeInsets.fromLTRB(p, p, p, actions ? 12 : p);
   }
 
   static EdgeInsets dialogActionsPadding() {
-    final double p = dialogPadding;
-
-    return (isDesktop || isWebDesktop)
-        ? EdgeInsets.fromLTRB(p, 0, p, (p - 4))
-        : EdgeInsets.fromLTRB(p, 0, (p - mobileTextButtonPaddingLR), (p / 2));
+    final p = brandDialogPadding;
+    return EdgeInsets.fromLTRB(p, 0, p, p);
   }
 
-  static EdgeInsets dialogButtonPadding = (isDesktop || isWebDesktop)
-      ? EdgeInsets.only(left: dialogPadding)
-      : EdgeInsets.only(left: dialogPadding / 3);
+  static EdgeInsets dialogButtonPadding =
+      const EdgeInsets.symmetric(horizontal: 4, vertical: 2);
 
   static ScrollbarThemeData scrollbarTheme = ScrollbarThemeData(
     thickness: MaterialStateProperty.all(6),
@@ -365,20 +459,19 @@ class MyTheme {
     // https://stackoverflow.com/questions/77537315/after-upgrading-to-flutter-3-16-the-app-bar-background-color-button-size-and
     useMaterial3: false,
     brightness: Brightness.light,
-    hoverColor: Color.fromARGB(255, 224, 224, 224),
+    hoverColor: const Color(0xFFF1F3F6),
     scaffoldBackgroundColor: Colors.white,
     dialogBackgroundColor: Colors.white,
     appBarTheme: AppBarTheme(
       shadowColor: Colors.transparent,
     ),
     dialogTheme: DialogTheme(
-      elevation: 15,
+      elevation: 3,
+      shadowColor: const Color(0x26000000),
+      surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18.0),
-        side: BorderSide(
-          width: 1,
-          color: grayBg,
-        ),
+        borderRadius: BorderRadius.circular(10),
+        side: const BorderSide(color: Color(0xFFE2E5EB)),
       ),
     ),
     scrollbarTheme: scrollbarTheme,
@@ -411,48 +504,51 @@ class MyTheme {
     splashFactory: (isDesktop || isWebDesktop) ? NoSplash.splashFactory : null,
     textButtonTheme: (isDesktop || isWebDesktop)
         ? TextButtonThemeData(
-            style: TextButton.styleFrom(
-              splashFactory: NoSplash.splashFactory,
+            style: brandButtonStates(TextButton.styleFrom(
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(18.0),
+                borderRadius: BorderRadius.circular(8.0),
               ),
-            ),
+            )),
           )
         : mobileTextButtonTheme,
     elevatedButtonTheme: ElevatedButtonThemeData(
-      style: ElevatedButton.styleFrom(
-        backgroundColor: MyTheme.accent,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8.0),
-        ),
-      ),
+      style: brandButtonStates(
+          ElevatedButton.styleFrom(
+            backgroundColor: MyTheme.brandAction,
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(8.0),
+            ),
+          ),
+          filled: true),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
-      style: OutlinedButton.styleFrom(
-        backgroundColor: grayBg,
+      style: brandButtonStates(OutlinedButton.styleFrom(
+        backgroundColor: Colors.white,
+        side: const BorderSide(color: Color(0xFFD9DDE4)),
         foregroundColor: Colors.black87,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(8.0),
         ),
-      ),
+      )),
     ),
     switchTheme: switchTheme(),
     radioTheme: radioTheme(),
-    checkboxTheme: checkboxTheme,
+    checkboxTheme: checkboxTheme(),
     listTileTheme: listTileTheme,
     menuBarTheme: MenuBarThemeData(
         style:
             MenuStyle(backgroundColor: MaterialStatePropertyAll(Colors.white))),
     colorScheme: ColorScheme.light(
         primary: Colors.blue, secondary: accent, background: grayBg),
-    popupMenuTheme: PopupMenuThemeData(
+    popupMenuTheme: const PopupMenuThemeData(
         color: Colors.white,
+        elevation: 3,
+        shadowColor: Color(0x26000000),
+        surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
-          side: BorderSide(
-              color: (isDesktop || isWebDesktop)
-                  ? Color(0xFFECECEC)
-                  : Colors.transparent),
-          borderRadius: BorderRadius.all(Radius.circular(8.0)),
+          side: BorderSide(color: Color(0xFFE4E7ED)),
+          borderRadius: BorderRadius.all(Radius.circular(8)),
         )),
   ).copyWith(
     extensions: <ThemeExtension<dynamic>>[
@@ -463,20 +559,20 @@ class MyTheme {
   static ThemeData darkTheme = ThemeData(
     useMaterial3: false,
     brightness: Brightness.dark,
-    hoverColor: Color.fromARGB(255, 45, 46, 53),
+    hoverColor: const Color(0xFF2C2E36),
     scaffoldBackgroundColor: Color(0xFF18191E),
     dialogBackgroundColor: Color(0xFF18191E),
     appBarTheme: AppBarTheme(
       shadowColor: Colors.transparent,
     ),
     dialogTheme: DialogTheme(
-      elevation: 15,
+      elevation: 3,
+      backgroundColor: const Color(0xFF202127),
+      shadowColor: const Color(0x40000000),
+      surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18.0),
-        side: BorderSide(
-          width: 1,
-          color: Color(0xFF24252B),
-        ),
+        borderRadius: BorderRadius.circular(10),
+        side: const BorderSide(color: Color(0xFF383B44)),
       ),
     ),
     scrollbarTheme: scrollbarThemeDark,
@@ -512,41 +608,48 @@ class MyTheme {
     splashFactory: (isDesktop || isWebDesktop) ? NoSplash.splashFactory : null,
     textButtonTheme: (isDesktop || isWebDesktop)
         ? TextButtonThemeData(
-            style: TextButton.styleFrom(
-              splashFactory: NoSplash.splashFactory,
-              disabledForegroundColor: Colors.white70,
-              foregroundColor: Colors.white70,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(18.0),
-              ),
-            ),
+            style: brandButtonStates(
+                TextButton.styleFrom(
+                  disabledForegroundColor: Colors.white70,
+                  foregroundColor: Colors.white70,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8.0),
+                  ),
+                ),
+                dark: true),
           )
-        : mobileTextButtonTheme,
+        : TextButtonThemeData(
+            style: brandButtonStates(mobileTextButtonTheme.style!, dark: true)),
     elevatedButtonTheme: ElevatedButtonThemeData(
-      style: ElevatedButton.styleFrom(
-        backgroundColor: MyTheme.accent,
-        foregroundColor: Colors.white,
-        disabledForegroundColor: Colors.white70,
-        disabledBackgroundColor: Colors.white10,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8.0),
-        ),
-      ),
+      style: brandButtonStates(
+          ElevatedButton.styleFrom(
+            backgroundColor: MyTheme.brandAction,
+            foregroundColor: Colors.white,
+            disabledForegroundColor: Colors.white70,
+            disabledBackgroundColor: Colors.white10,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(8.0),
+            ),
+          ),
+          filled: true,
+          dark: true),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
-      style: OutlinedButton.styleFrom(
-        backgroundColor: Color(0xFF24252B),
-        side: BorderSide(color: Colors.white12, width: 0.5),
-        disabledForegroundColor: Colors.white70,
-        foregroundColor: Colors.white70,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8.0),
-        ),
-      ),
+      style: brandButtonStates(
+          OutlinedButton.styleFrom(
+            backgroundColor: const Color(0xFF24252B),
+            side: const BorderSide(color: Color(0xFF42454E)),
+            disabledForegroundColor: Colors.white70,
+            foregroundColor: Colors.white70,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(8.0),
+            ),
+          ),
+          dark: true),
     ),
-    switchTheme: switchTheme(),
-    radioTheme: radioTheme(),
-    checkboxTheme: checkboxTheme,
+    switchTheme: switchTheme(dark: true),
+    radioTheme: radioTheme(dark: true),
+    checkboxTheme: checkboxTheme(dark: true),
     listTileTheme: listTileTheme,
     menuBarTheme: MenuBarThemeData(
         style: MenuStyle(
@@ -556,11 +659,16 @@ class MyTheme {
       secondary: accent,
       background: Color(0xFF24252B),
     ),
-    popupMenuTheme: PopupMenuThemeData(
-        shape: RoundedRectangleBorder(
-      side: BorderSide(color: Colors.white24),
-      borderRadius: BorderRadius.all(Radius.circular(8.0)),
-    )),
+    popupMenuTheme: const PopupMenuThemeData(
+      color: Color(0xFF202127),
+      elevation: 3,
+      shadowColor: Color(0x40000000),
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        side: BorderSide(color: Color(0xFF383B44)),
+        borderRadius: BorderRadius.all(Radius.circular(8)),
+      ),
+    ),
   ).copyWith(
     extensions: <ThemeExtension<dynamic>>[
       ColorThemeExtension.dark,
@@ -694,8 +802,7 @@ String formatDurationToTime(Duration duration) {
 closeConnection({String? id}) {
   if (isAndroid || isIOS) {
     () async {
-      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
-          overlays: SystemUiOverlay.values);
+      await restoreMobileSystemBars(android: isAndroid);
       Navigator.popUntil(globalKey.currentContext!, ModalRoute.withName("/"));
       stateGlobal.isInMainPage = true;
     }();
@@ -1087,6 +1194,57 @@ class CustomAlertDialog extends StatelessWidget {
     bool tabTapped = false;
     if (isAndroid) gFFI.invokeMethod("enable_soft_keyboard", true);
 
+    // Apply the approved field treatment only within this dialog. Explicit
+    // local InputDecorations and existing focus/validation remain authoritative.
+    final baseTheme = Theme.of(context);
+    final dark = baseTheme.brightness == Brightness.dark;
+    final line = dark ? const Color(0xFF464952) : const Color(0xFFD9DDE4);
+    final viewWidth = MediaQuery.sizeOf(context).width;
+    final narrow = viewWidth < 560;
+    final inset =
+        EdgeInsets.symmetric(horizontal: narrow ? 12 : 28, vertical: 16);
+    final defaultPad = narrow ? 16.0 : MyTheme.brandDialogPadding;
+    final bodyPadding = contentPadding != null
+        ? EdgeInsets.all(contentPadding!)
+        : EdgeInsets.fromLTRB(defaultPad, defaultPad, defaultPad,
+            actions != null ? 12 : defaultPad);
+    // Dialog itself handles actual view insets and safe areas. Clamp only the
+    // specified content constraints to the usable space, never shrink a form
+    // to intrinsic label width or arbitrarily cap a wide desktop input.
+    final available = (viewWidth - inset.horizontal - bodyPadding.horizontal)
+        .clamp(0.0, double.infinity)
+        .toDouble();
+    OutlineInputBorder fieldBorder(Color color, {double width = 1}) =>
+        OutlineInputBorder(
+            borderRadius: BorderRadius.circular(8),
+            borderSide: BorderSide(color: color, width: width));
+    final reduceMotion =
+        MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    ButtonStyle? motion(ButtonStyle? style) => reduceMotion
+        ? style?.copyWith(animationDuration: Duration.zero)
+        : style;
+    final dialogTheme = baseTheme.copyWith(
+      elevatedButtonTheme: ElevatedButtonThemeData(
+          style: motion(baseTheme.elevatedButtonTheme.style)),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+          style: motion(baseTheme.outlinedButtonTheme.style)),
+      textButtonTheme:
+          TextButtonThemeData(style: motion(baseTheme.textButtonTheme.style)),
+      inputDecorationTheme: baseTheme.inputDecorationTheme.copyWith(
+        filled: true,
+        fillColor: dark ? const Color(0xFF24252B) : Colors.white,
+        border: fieldBorder(line),
+        enabledBorder: fieldBorder(line),
+        focusedBorder: fieldBorder(MyTheme.accent),
+        disabledBorder: fieldBorder(line.withOpacity(0.45)),
+        errorBorder: fieldBorder(baseTheme.colorScheme.error),
+        focusedErrorBorder: fieldBorder(baseTheme.colorScheme.error),
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        isDense: true,
+      ),
+    );
+
     return FocusScope(
       node: scopeNode,
       autofocus: true,
@@ -1111,19 +1269,28 @@ class CustomAlertDialog extends StatelessWidget {
         }
         return KeyEventResult.ignored;
       },
-      child: AlertDialog(
-          scrollable: true,
-          title: title,
-          content: ConstrainedBox(
-            constraints: contentBoxConstraints,
-            child: content,
-          ),
-          actions: actions,
-          titlePadding: titlePadding ?? MyTheme.dialogTitlePadding(),
-          contentPadding:
-              MyTheme.dialogContentPadding(actions: actions is List),
-          actionsPadding: MyTheme.dialogActionsPadding(),
-          buttonPadding: MyTheme.dialogButtonPadding),
+      child: Theme(
+        data: dialogTheme,
+        child: AlertDialog(
+            scrollable: true,
+            surfaceTintColor: Colors.transparent,
+            insetPadding: inset,
+            title: title,
+            titleTextStyle:
+                baseTheme.textTheme.titleLarge?.copyWith(fontSize: 17),
+            content: ConstrainedBox(
+              constraints: contentBoxConstraints
+                  .enforce(BoxConstraints(maxWidth: available)),
+              child: content,
+            ),
+            actions: actions,
+            titlePadding: titlePadding ??
+                EdgeInsets.fromLTRB(defaultPad, defaultPad, defaultPad, 0),
+            contentPadding: bodyPadding,
+            actionsPadding:
+                EdgeInsets.fromLTRB(defaultPad, 0, defaultPad, defaultPad),
+            buttonPadding: MyTheme.dialogButtonPadding),
+      ),
     );
   }
 }
@@ -2719,12 +2886,14 @@ connect(BuildContext context, String id,
         Navigator.push(
           context,
           MaterialPageRoute(
-            builder: (BuildContext context) => ViewCameraPage(
-                id: id,
-                loginMethod: loginMethod,
-                password: password,
-                isSharedPassword: isSharedPassword,
-                forceRelay: forceRelay),
+            builder: (BuildContext context) => mobileSessionTextScale(
+                context,
+                ViewCameraPage(
+                    id: id,
+                    loginMethod: loginMethod,
+                    password: password,
+                    isSharedPassword: isSharedPassword,
+                    forceRelay: forceRelay)),
           ),
         );
       }
@@ -2732,13 +2901,18 @@ connect(BuildContext context, String id,
       Navigator.push(
         context,
         MaterialPageRoute(
-          builder: (BuildContext context) => TerminalPage(
-            id: id,
-            loginMethod: loginMethod,
-            password: password,
-            isSharedPassword: isSharedPassword,
-            forceRelay: forceRelay,
-          ),
+          builder: (BuildContext context) {
+            final page = TerminalPage(
+              id: id,
+              loginMethod: loginMethod,
+              password: password,
+              isSharedPassword: isSharedPassword,
+              forceRelay: forceRelay,
+            );
+            return isAndroid || isIOS
+                ? mobileSessionTextScale(context, page)
+                : page;
+          },
         ),
       );
     } else {
@@ -2760,12 +2934,14 @@ connect(BuildContext context, String id,
         Navigator.push(
           context,
           MaterialPageRoute(
-            builder: (BuildContext context) => RemotePage(
-                id: id,
-                loginMethod: loginMethod,
-                password: password,
-                isSharedPassword: isSharedPassword,
-                forceRelay: forceRelay),
+            builder: (BuildContext context) => mobileSessionTextScale(
+                context,
+                RemotePage(
+                    id: id,
+                    loginMethod: loginMethod,
+                    password: password,
+                    isSharedPassword: isSharedPassword,
+                    forceRelay: forceRelay)),
           ),
         );
       }
@@ -3042,41 +3218,42 @@ Widget dialogButton(String text,
     Widget? icon,
     TextStyle? style,
     ButtonStyle? buttonStyle}) {
-  if (isDesktop || isWebDesktop) {
-    if (isOutline) {
-      return icon == null
-          ? OutlinedButton(
-              onPressed: onPressed,
-              child: Text(translate(text), style: style),
-            )
-          : OutlinedButton.icon(
-              icon: icon,
-              onPressed: onPressed,
-              label: Text(translate(text), style: style),
-            );
-    } else {
-      return icon == null
-          ? ElevatedButton(
-              style: ElevatedButton.styleFrom(elevation: 0).merge(buttonStyle),
-              onPressed: onPressed,
-              child: Text(translate(text), style: style),
-            )
-          : ElevatedButton.icon(
-              icon: icon,
-              style: ElevatedButton.styleFrom(elevation: 0).merge(buttonStyle),
-              onPressed: onPressed,
-              label: Text(translate(text), style: style),
-            );
-    }
-  } else {
-    return TextButton(
-      onPressed: onPressed,
-      child: Text(
-        translate(text),
-        style: style,
-      ),
+  final desktop = isDesktop || isWebDesktop;
+  final size = Size(desktop ? 76 : 64, desktop ? 40 : 44);
+  final label = Text(translate(text),
+      style: const TextStyle(fontSize: 14).merge(style),
+      textAlign: TextAlign.center);
+  final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(8));
+  if (isOutline) {
+    final visual = OutlinedButton.styleFrom(
+      minimumSize: size,
+      alignment: Alignment.center,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      shape: shape,
     );
+    return icon == null
+        ? OutlinedButton(onPressed: onPressed, style: visual, child: label)
+        : OutlinedButton.icon(
+            onPressed: onPressed, style: visual, icon: icon, label: label);
   }
+  final visual = ElevatedButton.styleFrom(
+    backgroundColor: MyTheme.brandAction,
+    foregroundColor: Colors.white,
+    minimumSize: size,
+    alignment: Alignment.center,
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    shape: shape,
+  )
+      .copyWith(
+        elevation: const MaterialStatePropertyAll(0.0),
+        shadowColor: const MaterialStatePropertyAll(Colors.transparent),
+        surfaceTintColor: const MaterialStatePropertyAll(Colors.transparent),
+      )
+      .merge(buttonStyle);
+  return icon == null
+      ? ElevatedButton(onPressed: onPressed, style: visual, child: label)
+      : ElevatedButton.icon(
+          onPressed: onPressed, style: visual, icon: icon, label: label);
 }
 
 int versionCmp(String v1, String v2) {
@@ -3714,16 +3891,18 @@ class ComboBox extends StatelessWidget {
       child: Obx(() => DropdownButton<String>(
             isExpanded: true,
             value: ref.value,
-            elevation: 16,
+            elevation: 3,
+            borderRadius: BorderRadius.circular(8),
+            dropdownColor: Theme.of(context).brightness == Brightness.dark
+                ? const Color(0xFF202127)
+                : Colors.white,
             underline: Container(),
             style: TextStyle(
                 color: enabled
                     ? Theme.of(context).textTheme.titleMedium?.color
                     : disabledTextColor(context, enabled)),
-            icon: const Icon(
-              Icons.expand_more_sharp,
-              size: 20,
-            ).marginOnly(right: 15),
+            icon: const ZZDeskIcon(ZZDeskGlyph.chevronDown, size: 18)
+                .marginOnly(right: 12),
             onChanged: enabled
                 ? (String? newValue) {
                     if (newValue != null && newValue != ref.value) {

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:zzdesk/common/widgets/setting_widgets.dart';
+import 'package:zzdesk/common/widgets/brand_icon.dart';
 import 'package:zzdesk/desktop/pages/desktop_setting_page.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
@@ -26,7 +27,7 @@ class SettingsPage extends StatefulWidget implements PageShape {
   final title = translate("Settings");
 
   @override
-  final icon = Icon(Icons.settings);
+  final icon = const ZZDeskIcon(ZZDeskGlyph.settings);
 
   @override
   final appBarActions = bind.isDisableSettings() ? [] : [ScanButton()];
@@ -380,7 +381,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
       if (enable2fa && _enableTrustedDevices)
         SettingsTile(
             title: Text(translate('Manage trusted devices')),
-            trailing: Icon(Icons.arrow_forward_ios),
+            trailing: const ZZDeskIcon(ZZDeskGlyph.chevronRight, size: 18),
             onPressed: (context) {
               Navigator.push(context, MaterialPageRoute(builder: (context) {
                 return _ManageTrustedDevices();
@@ -413,8 +414,11 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                     : 'Use IP Whitelisting'))),
             Offstage(
                     offstage: !entry.value,
-                    child: const Icon(Icons.warning_amber_rounded,
-                        color: Color.fromARGB(255, 255, 204, 0)))
+                    child: ZZDeskIcon(ZZDeskGlyph.warning,
+                        size: 19,
+                        color: Theme.of(context).brightness == Brightness.dark
+                            ? const Color(0xFFF2B84B)
+                            : const Color(0xFF9A6700)))
                 .marginOnly(left: 5)
           ]),
           initialValue: entry.value,
@@ -430,8 +434,11 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
           Expanded(child: Text(translate('Use ID whitelisting'))),
           Offstage(
                   offstage: !_onlyIdWhiteList,
-                  child: const Icon(Icons.warning_amber_rounded,
-                      color: Color.fromARGB(255, 255, 204, 0)))
+                  child: ZZDeskIcon(ZZDeskGlyph.warning,
+                      size: 19,
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? const Color(0xFFF2B84B)
+                          : const Color(0xFF9A6700)))
               .marginOnly(left: 5)
         ]),
         initialValue: _onlyIdWhiteList,
@@ -496,10 +503,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                   offstage: !_enableDirectIPAccess,
                   child: IconButton(
                       padding: EdgeInsets.zero,
-                      icon: Icon(
-                        Icons.edit,
-                        size: 20,
-                      ),
+                      icon: const ZZDeskIcon(ZZDeskGlyph.edit, size: 20),
                       onPressed: isOptionFixed(kOptionDirectAccessPort)
                           ? null
                           : () async {
@@ -543,10 +547,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                   offstage: !_allowAutoDisconnect,
                   child: IconButton(
                       padding: EdgeInsets.zero,
-                      icon: Icon(
-                        Icons.edit,
-                        size: 20,
-                      ),
+                      icon: const ZZDeskIcon(ZZDeskGlyph.edit, size: 20),
                       onPressed: isOptionFixed(kOptionAutoDisconnectTimeout)
                           ? null
                           : () async {
@@ -728,13 +729,17 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     final hideSecuritySettings =
         bind.mainGetBuildinOption(key: kOptionHideSecuritySetting) == 'Y';
     final settings = SettingsList(
+      contentPadding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+      lightTheme: const SettingsThemeData(settingsListBackground: Colors.white),
+      darkTheme: SettingsThemeData(
+          settingsListBackground: Theme.of(context).scaffoldBackgroundColor),
       sections: [
         customClientSection,
-        SettingsSection(title: Text(translate("Settings")), tiles: [
+        BrandMobileSettingsSection(title: Text(translate("Settings")), tiles: [
           if (!disabledSettings && !_hideNetwork && !_hideServer)
             SettingsTile(
                 title: Text(translate('ID/Relay Server')),
-                leading: Icon(Icons.cloud),
+                leading: const ZZDeskIcon(ZZDeskGlyph.network, size: 19),
                 onPressed: (context) {
                   showServerSettings(gFFI.dialogManager, (callback) async {
                     _isUsingPublicServer = await bind.mainIsUsingPublicServer();
@@ -744,7 +749,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
           if (!_hideNetwork && !_hideProxy)
             SettingsTile(
                 title: Text(translate('Socks5/Http(s) Proxy')),
-                leading: Icon(Icons.network_ping),
+                leading: const ZZDeskIcon(ZZDeskGlyph.network, size: 19),
                 onPressed: (context) {
                   changeSocks5Proxy();
                 }),
@@ -872,7 +877,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             ),
           SettingsTile(
               title: Text(translate('Language')),
-              leading: Icon(Icons.translate),
+              leading: const ZZDeskIcon(ZZDeskGlyph.language, size: 19),
               onPressed: (context) {
                 showLanguageSettings(gFFI.dialogManager);
               }),
@@ -881,21 +886,23 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                 Theme.of(context).brightness == Brightness.light
                     ? 'Light Theme'
                     : 'Dark Theme')),
-            leading: Icon(Theme.of(context).brightness == Brightness.light
-                ? Icons.dark_mode
-                : Icons.light_mode),
+            leading: ZZDeskIcon(
+                Theme.of(context).brightness == Brightness.light
+                    ? ZZDeskGlyph.moon
+                    : ZZDeskGlyph.sun,
+                size: 19),
             onPressed: (context) {
               showThemeSettings(gFFI.dialogManager);
             },
           ),
           if (!disabledSettings)
             SettingsTile.navigation(
-              leading: Icon(Icons.keyboard_outlined),
+              leading: const ZZDeskIcon(ZZDeskGlyph.keyboard, size: 19),
               title: Text(translate('Keyboard shortcuts')),
               description: Text(ShortcutModel.isEnabled()
                   ? translate('On')
                   : translate('Off')),
-              trailing: Icon(Icons.arrow_forward_ios),
+              trailing: const ZZDeskIcon(ZZDeskGlyph.chevronRight, size: 18),
               onPressed: (context) {
                 Navigator.push(
                     context,
@@ -921,24 +928,26 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             ),
         ]),
         if (isAndroid)
-          SettingsSection(title: Text(translate('Hardware Codec')), tiles: [
-            SettingsTile.switchTile(
-              title: Text(translate('Enable hardware codec')),
-              initialValue: _enableHardwareCodec,
-              onToggle: isOptionFixed(kOptionEnableHwcodec)
-                  ? null
-                  : (v) async {
-                      await mainSetBoolOption(kOptionEnableHwcodec, v);
-                      final newValue =
-                          await mainGetBoolOption(kOptionEnableHwcodec);
-                      setState(() {
-                        _enableHardwareCodec = newValue;
-                      });
-                    },
-            ),
-          ]),
+          BrandMobileSettingsSection(
+              title: Text(translate('Hardware Codec')),
+              tiles: [
+                SettingsTile.switchTile(
+                  title: Text(translate('Enable hardware codec')),
+                  initialValue: _enableHardwareCodec,
+                  onToggle: isOptionFixed(kOptionEnableHwcodec)
+                      ? null
+                      : (v) async {
+                          await mainSetBoolOption(kOptionEnableHwcodec, v);
+                          final newValue =
+                              await mainGetBoolOption(kOptionEnableHwcodec);
+                          setState(() {
+                            _enableHardwareCodec = newValue;
+                          });
+                        },
+                ),
+              ]),
         if (isAndroid)
-          SettingsSection(
+          BrandMobileSettingsSection(
             title: Text(translate("Recording")),
             tiles: [
               if (!outgoingOnly)
@@ -993,12 +1002,12 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             !disabledSettings &&
             !outgoingOnly &&
             !hideSecuritySettings)
-          SettingsSection(title: Text('2FA'), tiles: tfaTiles),
+          BrandMobileSettingsSection(title: Text('2FA'), tiles: tfaTiles),
         if (isAndroid &&
             !disabledSettings &&
             !outgoingOnly &&
             !hideSecuritySettings)
-          SettingsSection(
+          BrandMobileSettingsSection(
             title: Text(translate("Share screen")),
             tiles: shareScreenTiles,
           ),
@@ -1007,11 +1016,11 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             !disabledSettings &&
             !outgoingOnly &&
             !hideSecuritySettings)
-          SettingsSection(
+          BrandMobileSettingsSection(
             title: Text(translate("Enhancements")),
             tiles: enhancementsTiles,
           ),
-        SettingsSection(
+        BrandMobileSettingsSection(
           title: Text(translate("About")),
           tiles: [
             SettingsTile(
@@ -1020,14 +1029,14 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                   padding: EdgeInsets.symmetric(vertical: 8),
                   child: Text(''),
                 ),
-                leading: Icon(Icons.info)),
+                leading: const ZZDeskIcon(ZZDeskGlyph.info, size: 19)),
             SettingsTile(
                 title: Text(translate("Build Date")),
                 value: Padding(
                   padding: EdgeInsets.symmetric(vertical: 8),
                   child: Text(_buildDate),
                 ),
-                leading: Icon(Icons.query_builder)),
+                leading: const ZZDeskIcon(ZZDeskGlyph.clock, size: 19)),
             if (isAndroid)
               SettingsTile(
                   onPressed: (context) => onCopyFingerprint(_fingerprint),
@@ -1036,7 +1045,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                     padding: EdgeInsets.symmetric(vertical: 8),
                     child: Text(_fingerprint),
                   ),
-                  leading: Icon(Icons.fingerprint)),
+                  leading: const ZZDeskIcon(ZZDeskGlyph.fingerprint, size: 19)),
             SettingsTile(
                 onPressed: (context) => onCopyId(_myId),
                 title: Text(translate("ID")),
@@ -1044,7 +1053,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                   padding: EdgeInsets.symmetric(vertical: 8),
                   child: Text(_myId),
                 ),
-                leading: Icon(Icons.perm_identity))
+                leading: const ZZDeskIcon(ZZDeskGlyph.user, size: 19))
           ],
         ),
       ],
@@ -1064,13 +1073,13 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   }
 
   defaultDisplaySection() {
-    return SettingsSection(
+    return BrandMobileSettingsSection(
       title: Text(translate("Display Settings")),
       tiles: [
         SettingsTile(
             title: Text(translate('Display Settings')),
-            leading: Icon(Icons.desktop_windows_outlined),
-            trailing: Icon(Icons.arrow_forward_ios),
+            leading: const ZZDeskIcon(ZZDeskGlyph.display, size: 19),
+            trailing: const ZZDeskIcon(ZZDeskGlyph.chevronRight, size: 18),
             onPressed: (context) {
               Navigator.push(context, MaterialPageRoute(builder: (context) {
                 return _DisplayPage();
@@ -1163,7 +1172,7 @@ class ScanButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return IconButton(
-      icon: Icon(Icons.qr_code_scanner),
+      icon: const ZZDeskIcon(ZZDeskGlyph.scan, size: 22),
       onPressed: () {
         Navigator.push(
           context,
@@ -1174,6 +1183,62 @@ class ScanButton extends StatelessWidget {
       },
     );
   }
+}
+
+/// The two ordinary settings subpages share their existing AppBar styling.
+AppBar brandMobileSettingsAppBar(BuildContext context, String title,
+    {Widget? leading, List<Widget>? actions}) {
+  final theme = Theme.of(context);
+  final media = MediaQuery.of(context);
+  final titleStyle = theme.textTheme.titleLarge!;
+  final scale = media.textScaler;
+  var toolbarHeight = kToolbarHeight;
+  final scaled =
+      scale.scale(titleStyle.fontSize ?? 20) > (titleStyle.fontSize ?? 20);
+  if (scaled) {
+    // Flutter's title box is measured without a height limit and clipped by
+    // the toolbar. Reserve enough vertical space for the wrapped title,
+    // accounting for the normal back button, actions, and horizontal gaps.
+    final painter = TextPainter(
+      text: TextSpan(text: title, style: titleStyle),
+      textDirection: Directionality.of(context),
+      textScaler: scale,
+    )..layout(
+        maxWidth: (media.size.width -
+                media.padding.horizontal -
+                56 -
+                ((actions?.length ?? 0) * 48) -
+                32)
+            .clamp(64.0, double.infinity)
+            .toDouble());
+    toolbarHeight =
+        (painter.height + 16).clamp(kToolbarHeight, double.infinity).toDouble();
+    painter.dispose();
+  }
+  return AppBar(
+    backgroundColor: theme.scaffoldBackgroundColor,
+    foregroundColor: theme.colorScheme.onSurface,
+    elevation: 0,
+    titleTextStyle: titleStyle,
+    toolbarHeight: toolbarHeight,
+    bottom: PreferredSize(
+      preferredSize: const Size.fromHeight(1),
+      child: Divider(
+        height: 1,
+        thickness: 1,
+        color: theme.brightness == Brightness.dark
+            ? const Color(0xFF383A44)
+            : const Color(0xFFE8E8EC),
+      ),
+    ),
+    leading: leading,
+    title: Text(title,
+        softWrap: scaled ? true : null,
+        maxLines: scaled ? 100 : null,
+        overflow: scaled ? TextOverflow.visible : null),
+    centerTitle: true,
+    actions: actions,
+  );
 }
 
 class _DisplayPage extends StatefulWidget {
@@ -1199,77 +1264,87 @@ class __DisplayPageState extends State<_DisplayPage> {
     ];
     RxBool showCustomImageQuality = false.obs;
     return Scaffold(
-      appBar: AppBar(
+      appBar: brandMobileSettingsAppBar(
+        context,
+        translate('Display Settings'),
         leading: IconButton(
             onPressed: () => Navigator.pop(context),
-            icon: Icon(Icons.arrow_back_ios)),
-        title: Text(translate('Display Settings')),
-        centerTitle: true,
+            icon: const ZZDeskIcon(ZZDeskGlyph.chevronLeft, size: 20)),
       ),
-      body: SettingsList(sections: [
-        SettingsSection(
-          tiles: [
-            _getPopupDialogRadioEntry(
-              title: 'Default View Style',
-              list: [
-                _RadioEntry('Scale original', kRemoteViewStyleOriginal),
-                _RadioEntry('Scale adaptive', kRemoteViewStyleAdaptive)
+      body: SettingsList(
+          contentPadding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+          lightTheme:
+              const SettingsThemeData(settingsListBackground: Colors.white),
+          darkTheme: SettingsThemeData(
+              settingsListBackground:
+                  Theme.of(context).scaffoldBackgroundColor),
+          sections: [
+            BrandMobileSettingsSection(
+              tiles: [
+                _getPopupDialogRadioEntry(
+                  title: 'Default View Style',
+                  list: [
+                    _RadioEntry('Scale original', kRemoteViewStyleOriginal),
+                    _RadioEntry('Scale adaptive', kRemoteViewStyleAdaptive)
+                  ],
+                  getter: () =>
+                      bind.mainGetUserDefaultOption(key: kOptionViewStyle),
+                  asyncSetter: isOptionFixed(kOptionViewStyle)
+                      ? null
+                      : (value) async {
+                          await bind.mainSetUserDefaultOption(
+                              key: kOptionViewStyle, value: value);
+                        },
+                ),
+                _getPopupDialogRadioEntry(
+                  title: 'Default Image Quality',
+                  list: [
+                    _RadioEntry('Good image quality', kRemoteImageQualityBest),
+                    _RadioEntry('Balanced', kRemoteImageQualityBalanced),
+                    _RadioEntry(
+                        'Optimize reaction time', kRemoteImageQualityLow),
+                    _RadioEntry('Custom', kRemoteImageQualityCustom),
+                  ],
+                  getter: () {
+                    final v =
+                        bind.mainGetUserDefaultOption(key: kOptionImageQuality);
+                    showCustomImageQuality.value =
+                        v == kRemoteImageQualityCustom;
+                    return v;
+                  },
+                  asyncSetter: isOptionFixed(kOptionImageQuality)
+                      ? null
+                      : (value) async {
+                          await bind.mainSetUserDefaultOption(
+                              key: kOptionImageQuality, value: value);
+                          showCustomImageQuality.value =
+                              value == kRemoteImageQualityCustom;
+                        },
+                  tail: customImageQualitySetting(),
+                  showTail: showCustomImageQuality,
+                  notCloseValue: kRemoteImageQualityCustom,
+                ),
+                _getPopupDialogRadioEntry(
+                  title: 'Default Codec',
+                  list: codecList,
+                  getter: () => bind.mainGetUserDefaultOption(
+                      key: kOptionCodecPreference),
+                  asyncSetter: isOptionFixed(kOptionCodecPreference)
+                      ? null
+                      : (value) async {
+                          await bind.mainSetUserDefaultOption(
+                              key: kOptionCodecPreference, value: value);
+                        },
+                ),
               ],
-              getter: () =>
-                  bind.mainGetUserDefaultOption(key: kOptionViewStyle),
-              asyncSetter: isOptionFixed(kOptionViewStyle)
-                  ? null
-                  : (value) async {
-                      await bind.mainSetUserDefaultOption(
-                          key: kOptionViewStyle, value: value);
-                    },
             ),
-            _getPopupDialogRadioEntry(
-              title: 'Default Image Quality',
-              list: [
-                _RadioEntry('Good image quality', kRemoteImageQualityBest),
-                _RadioEntry('Balanced', kRemoteImageQualityBalanced),
-                _RadioEntry('Optimize reaction time', kRemoteImageQualityLow),
-                _RadioEntry('Custom', kRemoteImageQualityCustom),
-              ],
-              getter: () {
-                final v =
-                    bind.mainGetUserDefaultOption(key: kOptionImageQuality);
-                showCustomImageQuality.value = v == kRemoteImageQualityCustom;
-                return v;
-              },
-              asyncSetter: isOptionFixed(kOptionImageQuality)
-                  ? null
-                  : (value) async {
-                      await bind.mainSetUserDefaultOption(
-                          key: kOptionImageQuality, value: value);
-                      showCustomImageQuality.value =
-                          value == kRemoteImageQualityCustom;
-                    },
-              tail: customImageQualitySetting(),
-              showTail: showCustomImageQuality,
-              notCloseValue: kRemoteImageQualityCustom,
+            BrandMobileSettingsSection(
+              title: Text(translate('Other Default Options')),
+              tiles: otherDefaultSettings()
+                  .map((e) => otherRow(e.$1, e.$2))
+                  .toList(),
             ),
-            _getPopupDialogRadioEntry(
-              title: 'Default Codec',
-              list: codecList,
-              getter: () =>
-                  bind.mainGetUserDefaultOption(key: kOptionCodecPreference),
-              asyncSetter: isOptionFixed(kOptionCodecPreference)
-                  ? null
-                  : (value) async {
-                      await bind.mainSetUserDefaultOption(
-                          key: kOptionCodecPreference, value: value);
-                    },
-            ),
-          ],
-        ),
-        SettingsSection(
-          title: Text(translate('Other Default Options')),
-          tiles:
-              otherDefaultSettings().map((e) => otherRow(e.$1, e.$2)).toList(),
-        ),
-      ]),
+          ]),
     );
   }
 
@@ -1306,12 +1381,12 @@ class __ManageTrustedDevicesState extends State<_ManageTrustedDevices> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: Text(translate('Manage trusted devices')),
-        centerTitle: true,
+      appBar: brandMobileSettingsAppBar(
+        context,
+        translate('Manage trusted devices'),
         actions: [
           Obx(() => IconButton(
-              icon: Icon(Icons.delete, color: Colors.white),
+              icon: const ZZDeskIcon(ZZDeskGlyph.trash, size: 22),
               onPressed: selectedDevices.isEmpty
                   ? null
                   : () {
@@ -1331,7 +1406,8 @@ class __ManageTrustedDevicesState extends State<_ManageTrustedDevices> {
             }
             final devices = snapshot.data as List<TrustedDevice>;
             trustedDevices = devices.obs;
-            return trustedDevicesTable(trustedDevices, selectedDevices);
+            return BrandTrustedDevicesList(
+                devices: trustedDevices, selectedDevices: selectedDevices);
           }),
     );
   }
@@ -1382,19 +1458,21 @@ SettingsTile _getPopupDialogRadioEntry({
             };
 
       return CustomAlertDialog(
+          title: Text(translate(title)),
           content: Obx(
-        () => Column(children: [
-          ...list
-              .map((e) => getRadio(Text(translate(e.label)), e.value,
-                  groupValue.value, onChanged))
-              .toList(),
-          Offstage(
-            offstage:
-                !(tail != null && showTail != null && showTail.value == true),
-            child: tail,
-          ),
-        ]),
-      ));
+            () => Column(children: [
+              ...list
+                  .map((e) => getRadio(Text(translate(e.label)), e.value,
+                      groupValue.value, onChanged))
+                  .toList(),
+              Offstage(
+                offstage: !(tail != null &&
+                    showTail != null &&
+                    showTail.value == true),
+                child: tail,
+              ),
+            ]),
+          ));
     }, backDismiss: true, clickMaskDismiss: true);
   }
 
@@ -1406,4 +1484,345 @@ SettingsTile _getPopupDialogRadioEntry({
       child: Obx(() => Text(translate(valueText.value))),
     ),
   );
+}
+
+/// Presentation-only surface for the existing SettingsTile model. It keeps
+/// native switch behavior, existing callbacks, visibility and policy gates;
+/// only spacing, typography and grouping differ from the package renderer.
+class BrandMobileSettingsSection extends AbstractSettingsSection {
+  const BrandMobileSettingsSection(
+      {super.key, this.title, required this.tiles});
+  final Widget? title;
+  final List<AbstractSettingsTile> tiles;
+
+  @override
+  Widget build(BuildContext context) {
+    if (tiles.isEmpty) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 20),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        if (title != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(2, 0, 2, 8),
+            child: DefaultTextStyle(
+              style: theme.textTheme.titleSmall!.copyWith(
+                color: colors.onSurfaceVariant,
+                fontWeight: FontWeight.w400,
+              ),
+              child: title!,
+            ),
+          ),
+        Material(
+          color: colors.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+            side: BorderSide(
+                color: (theme.brightness == Brightness.dark
+                    ? const Color(0xFF383A44)
+                    : const Color(0xFFE8E8EC))),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(children: [
+            for (var i = 0; i < tiles.length; i++) ...[
+              if (i > 0)
+                Divider(
+                    height: 1,
+                    thickness: 1,
+                    color: (theme.brightness == Brightness.dark
+                        ? const Color(0xFF383A44)
+                        : const Color(0xFFE8E8EC))),
+              if (tiles[i] is SettingsTile)
+                _BrandMobileSettingsRow(
+                    key: tiles[i].key, tile: tiles[i] as SettingsTile)
+              else
+                tiles[i],
+            ],
+          ]),
+        ),
+      ]),
+    );
+  }
+}
+
+class _BrandMobileSettingsRow extends StatelessWidget {
+  const _BrandMobileSettingsRow({super.key, required this.tile});
+  final SettingsTile tile;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final switchTheme = SwitchTheme.of(context);
+    final isSwitch = tile.tileType == SettingsTileType.switchTile;
+    final ios = theme.platform == TargetPlatform.iOS;
+    final toggle = tile.enabled ? tile.onToggle : null;
+    final press = tile.enabled ? tile.onPressed : null;
+    VoidCallback? onTap;
+    // Match the old package: Android switch rows can toggle; on iOS the
+    // switch itself controls the value (unless a row handler was supplied).
+    if (isSwitch && !ios) {
+      if (toggle != null) {
+        onTap = () => toggle(!(tile.initialValue ?? false));
+      }
+    } else if (press != null) {
+      onTap = () => press(context);
+    }
+    final active = tile.enabled && (!isSwitch || toggle != null);
+    final textColor = active ? colors.onSurface : theme.disabledColor;
+    final mutedColor = active ? colors.onSurfaceVariant : theme.disabledColor;
+
+    final value = tile.value;
+    final description = tile.description;
+    final stackValue =
+        value != null && MediaQuery.textScalerOf(context).scale(15) > 15 * 1.25;
+    return IgnorePointer(
+      ignoring: !tile.enabled,
+      child: InkWell(
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 52),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            child:
+                Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+              if (tile.leading != null) ...[
+                IconTheme.merge(
+                  data: IconThemeData(color: mutedColor, size: 19),
+                  child: tile.leading!,
+                ),
+                const SizedBox(width: 10),
+              ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    DefaultTextStyle(
+                      style: theme.textTheme.bodyMedium!.copyWith(
+                        color: textColor,
+                        fontSize: 15,
+                        height: 1.30,
+                      ),
+                      child: tile.title,
+                    ),
+                    if (stackValue) ...[
+                      const SizedBox(height: 4),
+                      DefaultTextStyle(
+                        style: theme.textTheme.bodySmall!
+                            .copyWith(color: mutedColor, height: 1.3),
+                        child: value!,
+                      ),
+                    ],
+                    if (description != null) ...[
+                      const SizedBox(height: 4),
+                      DefaultTextStyle(
+                        style: theme.textTheme.bodySmall!.copyWith(
+                          color: mutedColor,
+                          height: 1.30,
+                        ),
+                        child: description,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (value != null && !stackValue) ...[
+                const SizedBox(width: 8),
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: (MediaQuery.sizeOf(context).width * .36)
+                        .clamp(72.0, 180.0)
+                        .toDouble(),
+                  ),
+                  child: DefaultTextStyle(
+                    style:
+                        theme.textTheme.bodySmall!.copyWith(color: mutedColor),
+                    textAlign: TextAlign.end,
+                    child: value,
+                  ),
+                ),
+              ],
+              if (tile.trailing != null) ...[
+                const SizedBox(width: 8),
+                IconTheme.merge(
+                  data: IconThemeData(color: mutedColor, size: 18),
+                  child: tile.trailing!,
+                ),
+              ] else if (isSwitch) ...[
+                const SizedBox(width: 6),
+                Switch.adaptive(
+                  value: tile.initialValue ?? false,
+                  onChanged: toggle,
+                  // Adaptive iOS/macOS switches otherwise drop the Material
+                  // SwitchTheme. Forward the common brand state properties,
+                  // while honoring any future explicit per-tile color.
+                  activeColor: tile.activeSwitchColor,
+                  thumbColor: tile.activeSwitchColor != null && !ios
+                      ? null
+                      : switchTheme.thumbColor,
+                  trackColor: tile.activeSwitchColor != null && ios
+                      ? null
+                      : switchTheme.trackColor,
+                  trackOutlineColor: switchTheme.trackOutlineColor,
+                  trackOutlineWidth: switchTheme.trackOutlineWidth,
+                  overlayColor: switchTheme.overlayColor,
+                  thumbIcon: switchTheme.thumbIcon,
+                  splashRadius: switchTheme.splashRadius,
+                  materialTapTargetSize: MaterialTapTargetSize.padded,
+                ),
+              ] else if (press != null) ...[
+                const SizedBox(width: 8),
+                ZZDeskIcon(ZZDeskGlyph.chevronRight,
+                    size: 17, color: mutedColor),
+              ],
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Mobile version of the existing trusted-devices table. It presents the same
+/// fields and selection semantics without scaling a desktop table to tiny text.
+class BrandTrustedDevicesList extends StatelessWidget {
+  const BrandTrustedDevicesList({
+    super.key,
+    required this.devices,
+    required this.selectedDevices,
+  });
+  final RxList<TrustedDevice> devices;
+  final RxList<Uint8List> selectedDevices;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final line = theme.brightness == Brightness.dark
+        ? const Color(0xFF383A44)
+        : const Color(0xFFE8E8EC);
+    final largeText = MediaQuery.textScalerOf(context).scale(15) > 15 * 1.25;
+    final buttonTarget = theme.platform == TargetPlatform.android ? 48.0 : 44.0;
+    return Obx(() {
+      final all =
+          devices.isNotEmpty && selectedDevices.length == devices.length;
+      return ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Material(
+            color: colors.surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+              side: BorderSide(color: line),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(children: [
+              Row(children: [
+                Checkbox(
+                  value: all,
+                  onChanged: devices.isEmpty
+                      ? null
+                      : (value) {
+                          if (value == true) {
+                            selectedDevices.clear();
+                            selectedDevices.addAll(
+                                devices.map((device) => device.recordId));
+                          } else {
+                            selectedDevices.clear();
+                          }
+                        },
+                ),
+                if (largeText)
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(0, 6, 12, 6),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(translate('Select All'),
+                              style: theme.textTheme.bodyMedium),
+                          const SizedBox(height: 4),
+                          Text(translate('Days remaining'),
+                              textAlign: TextAlign.end,
+                              style: theme.textTheme.bodySmall
+                                  ?.copyWith(color: colors.onSurfaceVariant)),
+                        ],
+                      ),
+                    ),
+                  )
+                else ...[
+                  Expanded(
+                      child: Text(translate('Select All'),
+                          style: theme.textTheme.bodyMedium)),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 12),
+                    child: Text(translate('Days remaining'),
+                        style: theme.textTheme.bodySmall
+                            ?.copyWith(color: colors.onSurfaceVariant)),
+                  ),
+                ],
+              ]),
+              for (final device in devices) ...[
+                Divider(height: 1, thickness: 1, color: line),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(0, 10, 8, 10),
+                  child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Checkbox(
+                          value: selectedDevices.contains(device.recordId),
+                          onChanged: (value) {
+                            if (value == null) return;
+                            if (value) {
+                              selectedDevices.remove(device.recordId);
+                              selectedDevices.add(device.recordId);
+                            } else {
+                              selectedDevices.remove(device.recordId);
+                            }
+                          },
+                        ),
+                        Expanded(
+                            child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(device.platform,
+                                style: theme.textTheme.bodyMedium),
+                            const SizedBox(height: 3),
+                            Text('${translate('ID')}: ${device.id}',
+                                style: theme.textTheme.bodySmall
+                                    ?.copyWith(color: colors.onSurfaceVariant)),
+                            Text(device.name,
+                                style: theme.textTheme.bodySmall
+                                    ?.copyWith(color: colors.onSurfaceVariant)),
+                          ],
+                        )),
+                        const SizedBox(width: 8),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 100),
+                          child: Text(device.daysRemaining(),
+                              textAlign: TextAlign.end,
+                              style: theme.textTheme.bodySmall),
+                        ),
+                        if (device.expiresAt != 0)
+                          IconButton(
+                            tooltip: translate('Renew trust'),
+                            onPressed: () => renewTrustedDevice(
+                                device, devices, selectedDevices),
+                            constraints: BoxConstraints(
+                                minWidth: buttonTarget,
+                                minHeight: buttonTarget),
+                            icon:
+                                const ZZDeskIcon(ZZDeskGlyph.refresh, size: 18),
+                          ),
+                      ]),
+                ),
+              ],
+            ]),
+          ),
+        ],
+      );
+    });
+  }
 }

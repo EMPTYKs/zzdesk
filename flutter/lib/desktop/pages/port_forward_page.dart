@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:zzdesk/common/widgets/brand_icon.dart';
 import 'package:flutter/services.dart';
 import 'package:zzdesk/common.dart';
 import 'package:zzdesk/desktop/widgets/tabbar_widget.dart';
@@ -10,7 +11,7 @@ import 'package:get/get.dart';
 
 const double _kColumn1Width = 30;
 const double _kColumn4Width = 100;
-const double _kRowHeight = 60;
+const double _kRowHeight = 54;
 const double _kTextLeftMargin = 20;
 
 class _PortForward {
@@ -115,8 +116,10 @@ class _PortForwardPageState extends State<PortForwardPage>
                 Flexible(
                   child: Container(
                     decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.background,
-                        border: Border.all(width: 1, color: MyTheme.border)),
+                        color: Theme.of(context).colorScheme.surface,
+                        borderRadius: BorderRadius.circular(8),
+                        border:
+                            Border.all(color: Theme.of(context).dividerColor)),
                     child:
                         widget.isRDP ? buildRdp(context) : buildTunnel(context),
                   ),
@@ -135,18 +138,26 @@ class _PortForwardPageState extends State<PortForwardPage>
           offstage: pfs.isEmpty && !widget.isRDP,
           child: Container(
               height: 45,
-              color: const Color(0xFF007F00),
+              decoration: BoxDecoration(
+                color: Color.alphaBlend(MyTheme.accent.withOpacity(0.08),
+                    Theme.of(context).colorScheme.surface),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Theme.of(context).dividerColor),
+              ),
               child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Text(
                       translate('Listening ...'),
-                      style: const TextStyle(fontSize: 16, color: Colors.white),
+                      style: const TextStyle(
+                          fontSize: 14, fontWeight: FontWeight.normal),
                     ),
                     Text(
                       translate('not_close_tcp_tip'),
-                      style: const TextStyle(
-                          fontSize: 10, color: Color(0xFFDDDDDD), height: 1.2),
+                      style: TextStyle(
+                          fontSize: 11,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          height: 1.2),
                     )
                   ])).marginOnly(bottom: 8),
         ));
@@ -166,15 +177,16 @@ class _PortForwardPageState extends State<PortForwardPage>
           itemBuilder: ((context, index) {
             if (index == 0) {
               return Container(
-                height: 25,
-                color: Theme.of(context).scaffoldBackgroundColor,
+                height: 30,
+                color: Theme.of(context).cardColor,
                 child: Row(children: [
                   text('Local Port'),
                   const SizedBox(width: _kColumn1Width),
                   text('Remote Host'),
                   text('Remote Port'),
                   SizedBox(
-                      width: _kColumn4Width, child: Text(translate('Action')))
+                      width: _kColumn4Width,
+                      child: Center(child: Text(translate('Action'))))
                 ]),
               );
             } else if (index == 1) {
@@ -194,44 +206,50 @@ class _PortForwardPageState extends State<PortForwardPage>
 
     return Container(
       height: _kRowHeight,
-      decoration:
-          BoxDecoration(color: Theme.of(context).colorScheme.background),
+      decoration: BoxDecoration(color: Theme.of(context).colorScheme.surface),
       child: Row(children: [
         buildTunnelInputCell(context,
             controller: localPortController,
             inputFormatters: portInputFormatter),
         const SizedBox(
-            width: _kColumn1Width, child: Icon(Icons.arrow_forward_sharp)),
+            width: _kColumn1Width,
+            child: ZZDeskIcon(ZZDeskGlyph.chevronRight, size: 18)),
         buildTunnelInputCell(context,
             controller: remoteHostController, hint: 'localhost'),
         buildTunnelInputCell(context,
             controller: remotePortController,
             inputFormatters: portInputFormatter),
-        ElevatedButton(
-          onPressed: () async {
-            int? localPort = int.tryParse(localPortController.text);
-            int? remotePort = int.tryParse(remotePortController.text);
-            if (localPort != null &&
-                remotePort != null &&
-                (remoteHostController.text.isEmpty ||
-                    remoteHostController.text.trim().isNotEmpty)) {
-              await bind.sessionAddPortForward(
-                  sessionId: _ffi.sessionId,
-                  localPort: localPort,
-                  remoteHost: remoteHostController.text.trim().isEmpty
-                      ? 'localhost'
-                      : remoteHostController.text.trim(),
-                  remotePort: remotePort);
-              localPortController.clear();
-              remoteHostController.clear();
-              remotePortController.clear();
-              refreshTunnelConfig();
-            }
-          },
-          child: Text(
-            translate('Add'),
+        SizedBox(
+          width: _kColumn4Width,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: ElevatedButton(
+              onPressed: () async {
+                int? localPort = int.tryParse(localPortController.text);
+                int? remotePort = int.tryParse(remotePortController.text);
+                if (localPort != null &&
+                    remotePort != null &&
+                    (remoteHostController.text.isEmpty ||
+                        remoteHostController.text.trim().isNotEmpty)) {
+                  await bind.sessionAddPortForward(
+                      sessionId: _ffi.sessionId,
+                      localPort: localPort,
+                      remoteHost: remoteHostController.text.trim().isEmpty
+                          ? 'localhost'
+                          : remoteHostController.text.trim(),
+                      remotePort: remotePort);
+                  localPortController.clear();
+                  remoteHostController.clear();
+                  remotePortController.clear();
+                  refreshTunnelConfig();
+                }
+              },
+              child: Text(
+                translate('Add'),
+              ),
+            ),
           ),
-        ).marginSymmetric(horizontal: 10),
+        ),
       ]),
     );
   }
@@ -254,17 +272,15 @@ class _PortForwardPageState extends State<PortForwardPage>
 
   Widget buildTunnelDataRow(BuildContext context, _PortForward pf, int index) {
     text(String label) => Expanded(
-        child: Text(label, style: const TextStyle(fontSize: 20))
+        child: Text(label, style: const TextStyle(fontSize: 14))
             .marginOnly(left: _kTextLeftMargin));
 
     return Container(
       height: _kRowHeight,
       decoration: BoxDecoration(
           color: index % 2 == 0
-              ? MyTheme.currentThemeMode() == ThemeMode.dark
-                  ? const Color(0xFF202020)
-                  : const Color(0xFFF4F5F6)
-              : Theme.of(context).colorScheme.background),
+              ? Theme.of(context).cardColor
+              : Theme.of(context).colorScheme.surface),
       child: Row(children: [
         text(pf.localPort.toString()),
         const SizedBox(width: _kColumn1Width),
@@ -273,7 +289,7 @@ class _PortForwardPageState extends State<PortForwardPage>
         SizedBox(
           width: _kColumn4Width,
           child: IconButton(
-            icon: const Icon(Icons.close),
+            icon: const ZZDeskIcon(ZZDeskGlyph.close, size: 18),
             onPressed: () async {
               await bind.sessionRemovePortForward(
                   sessionId: _ffi.sessionId, localPort: pf.localPort);
@@ -302,7 +318,7 @@ class _PortForwardPageState extends State<PortForwardPage>
     text2(String label) => Expanded(
             child: Text(
           label,
-          style: const TextStyle(fontSize: 20),
+          style: const TextStyle(fontSize: 14),
         ).marginOnly(left: _kTextLeftMargin));
     return Theme(
       data: Theme.of(context)
@@ -313,8 +329,8 @@ class _PortForwardPageState extends State<PortForwardPage>
           itemBuilder: ((context, index) {
             if (index == 0) {
               return Container(
-                height: 25,
-                color: Theme.of(context).scaffoldBackgroundColor,
+                height: 30,
+                color: Theme.of(context).cardColor,
                 child: Row(children: [
                   text1('Local Port'),
                   const SizedBox(width: _kColumn1Width),
@@ -325,8 +341,8 @@ class _PortForwardPageState extends State<PortForwardPage>
             } else {
               return Container(
                 height: _kRowHeight,
-                decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.background),
+                decoration:
+                    BoxDecoration(color: Theme.of(context).colorScheme.surface),
                 child: Row(children: [
                   Expanded(
                     child: Align(
@@ -345,7 +361,7 @@ class _PortForwardPageState extends State<PortForwardPage>
                   ),
                   const SizedBox(
                       width: _kColumn1Width,
-                      child: Icon(Icons.arrow_forward_sharp)),
+                      child: ZZDeskIcon(ZZDeskGlyph.chevronRight, size: 18)),
                   text2('localhost'),
                   text2('RDP'),
                 ]),

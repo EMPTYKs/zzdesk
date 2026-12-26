@@ -6,6 +6,8 @@ import 'package:zzdesk/consts.dart';
 import 'package:zzdesk/models/platform_model.dart';
 import 'package:get/get.dart';
 
+import 'brand_icon.dart';
+
 customImageQualityWidget(
     {required double initQuality,
     required double initFps,
@@ -44,107 +46,149 @@ customImageQualityWidget(
     debouncerQuality.value = qualityValue.value;
   }
 
-  return Column(
-    children: [
-      Obx(() => Row(
-            children: [
-              Expanded(
-                flex: 3,
-                child: Slider(
-                  value: qualityValue.value,
-                  min: kMinQuality,
-                  max: moreQualityChecked.value ? kMaxMoreQuality : kMaxQuality,
-                  divisions: moreQualityChecked.value
-                      ? ((kMaxMoreQuality - kMinQuality) / 10).round()
-                      : ((kMaxQuality - kMinQuality) / 5).round(),
-                  onChanged: setQuality == null
-                      ? null
-                      : (double value) async {
-                          qualityValue.value = value;
-                          debouncerQuality.value = value;
-                        },
-                ),
-              ),
-              Expanded(
-                  flex: 1,
-                  child: Text(
-                    '${qualityValue.value.round()}%',
-                    style: const TextStyle(fontSize: 15),
-                  )),
-              Expanded(
-                  flex: isMobile ? 2 : 1,
-                  child: Text(
-                    translate('Bitrate'),
-                    style: const TextStyle(fontSize: 15),
-                  )),
-              // mobile doesn't have enough space
-              if (showMoreQuality && !isMobile)
-                Expanded(
-                    flex: 1,
-                    child: Row(
-                      children: [
-                        Checkbox(
-                          value: moreQualityChecked.value,
-                          onChanged: onMoreChanged,
-                        ),
-                        Expanded(
-                          child: Text(translate('More')),
-                        )
-                      ],
-                    ))
-            ],
-          )),
-      if (showMoreQuality && isMobile)
-        Obx(() => Row(
-              children: [
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    child: Checkbox(
-                      value: moreQualityChecked.value,
-                      onChanged: onMoreChanged,
-                    ),
-                  ),
-                ),
-                Expanded(
-                  child: Text(translate('More')),
-                )
-              ],
-            )),
-      if (showFps)
+  Widget qualitySlider() => Slider(
+        value: qualityValue.value,
+        min: kMinQuality,
+        max: moreQualityChecked.value ? kMaxMoreQuality : kMaxQuality,
+        divisions: moreQualityChecked.value
+            ? ((kMaxMoreQuality - kMinQuality) / 10).round()
+            : ((kMaxQuality - kMinQuality) / 5).round(),
+        onChanged: setQuality == null
+            ? null
+            : (double value) async {
+                qualityValue.value = value;
+                debouncerQuality.value = value;
+              },
+      );
+  Widget fpsSlider() => Slider(
+        value: fpsValue.value,
+        min: kMinFps,
+        max: kMaxFps,
+        divisions: ((kMaxFps - kMinFps) / 5).round(),
+        onChanged: setFps == null
+            ? null
+            : (double value) async {
+                fpsValue.value = value;
+                debouncerFps.value = value;
+              },
+      );
+
+  Widget numericLabel(String label, String value, Widget slider) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          spacing: 12,
+          runSpacing: 4,
+          children: [
+            Text(label, style: const TextStyle(fontSize: 15)),
+            Text(value, style: const TextStyle(fontSize: 15)),
+          ],
+        ),
+        slider,
+      ],
+    );
+  }
+
+  return Builder(builder: (context) {
+    // Large accessibility text cannot fit the old six-column layout
+    // without breaking a numeric percentage into separate characters.
+    // Desktop and remote-session layout stay unchanged at scale 1.
+    if (MediaQuery.textScalerOf(context).scale(15) > 15 * 1.25) {
+      return Column(children: [
+        Obx(() => numericLabel(translate('Bitrate'),
+            '${qualityValue.value.round()}%', qualitySlider())),
+        if (showMoreQuality)
+          Obx(() => CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              title: Text(translate('More')),
+              value: moreQualityChecked.value,
+              onChanged: onMoreChanged)),
+        if (showFps)
+          Obx(() => numericLabel(
+              translate('FPS'), '${fpsValue.value.round()}', fpsSlider())),
+      ]);
+    }
+    return Column(
+      children: [
         Obx(() => Row(
               children: [
                 Expanded(
                   flex: 3,
-                  child: Slider(
-                    value: fpsValue.value,
-                    min: kMinFps,
-                    max: kMaxFps,
-                    divisions: ((kMaxFps - kMinFps) / 5).round(),
-                    onChanged: setFps == null
-                        ? null
-                        : (double value) async {
-                            fpsValue.value = value;
-                            debouncerFps.value = value;
-                          },
-                  ),
+                  child: qualitySlider(),
                 ),
                 Expanded(
                     flex: 1,
                     child: Text(
-                      '${fpsValue.value.round()}',
+                      '${qualityValue.value.round()}%',
                       style: const TextStyle(fontSize: 15),
                     )),
                 Expanded(
-                    flex: 2,
+                    flex: isMobile ? 2 : 1,
                     child: Text(
-                      translate('FPS'),
+                      translate('Bitrate'),
                       style: const TextStyle(fontSize: 15),
-                    ))
+                    )),
+                // mobile doesn't have enough space
+                if (showMoreQuality && !isMobile)
+                  Expanded(
+                      flex: 1,
+                      child: Row(
+                        children: [
+                          Checkbox(
+                            value: moreQualityChecked.value,
+                            onChanged: onMoreChanged,
+                          ),
+                          Expanded(
+                            child: Text(translate('More')),
+                          )
+                        ],
+                      ))
               ],
             )),
-    ],
-  );
+        if (showMoreQuality && isMobile)
+          Obx(() => Row(
+                children: [
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: Checkbox(
+                        value: moreQualityChecked.value,
+                        onChanged: onMoreChanged,
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: Text(translate('More')),
+                  )
+                ],
+              )),
+        if (showFps)
+          Obx(() => Row(
+                children: [
+                  Expanded(
+                    flex: 3,
+                    child: fpsSlider(),
+                  ),
+                  Expanded(
+                      flex: 1,
+                      child: Text(
+                        '${fpsValue.value.round()}',
+                        style: const TextStyle(fontSize: 15),
+                      )),
+                  Expanded(
+                      flex: 2,
+                      child: Text(
+                        translate('FPS'),
+                        style: const TextStyle(fontSize: 15),
+                      ))
+                ],
+              )),
+      ],
+    );
+  });
 }
 
 customImageQualitySetting() {
@@ -204,12 +248,14 @@ List<Widget> ServerConfigImportExportWidgets(
     Tooltip(
       message: translate('Import server config'),
       child: IconButton(
-          icon: Icon(Icons.paste, color: Colors.grey), onPressed: import),
+          icon: const ZZDeskIcon(ZZDeskGlyph.paste, size: 20),
+          onPressed: import),
     ),
     Tooltip(
         message: translate('Export Server Config'),
         child: IconButton(
-            icon: Icon(Icons.copy, color: Colors.grey), onPressed: export))
+            icon: const ZZDeskIcon(ZZDeskGlyph.copy, size: 20),
+            onPressed: export))
   ];
 }
 

@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:zzdesk/common.dart';
 import 'package:zzdesk/common/relay_fallback_delay.dart';
 import 'package:zzdesk/common/widgets/audio_input.dart';
+import 'package:zzdesk/common/widgets/brand_icon.dart';
 import 'package:zzdesk/common/widgets/setting_widgets.dart';
 import 'package:zzdesk/consts.dart';
 import 'package:zzdesk/desktop/pages/desktop_home_page.dart';
@@ -29,26 +30,24 @@ import 'package:url_launcher/url_launcher_string.dart';
 import '../../common/widgets/dialog.dart';
 
 const double _kTabWidth = 200;
-const double _kTabHeight = 42;
-const double _kCardFixedWidth = 540;
-const double _kCardLeftMargin = 15;
+const double _kTabHeight = 44;
+const double _kCardFixedWidth = 720;
+const double _kCardLeftMargin = 24;
 const double _kContentHMargin = 15;
 const double _kContentHSubMargin = _kContentHMargin + 33;
 const double _kCheckBoxLeftMargin = 10;
 const double _kRadioLeftMargin = 10;
 const double _kListViewBottomMargin = 15;
-const double _kTitleFontSize = 20;
+const double _kTitleFontSize = 16;
 const double _kContentFontSize = 15;
-const Color _accentColor = MyTheme.accent;
 const String _kSettingPageControllerTag = 'settingPageController';
 const String _kSettingPageTabKeyTag = 'settingPageTabKey';
 
 class _TabInfo {
   late final SettingsTabKey key;
   late final String label;
-  late final IconData unselected;
-  late final IconData selected;
-  _TabInfo(this.key, this.label, this.unselected, this.selected);
+  late final ZZDeskGlyph glyph;
+  _TabInfo(this.key, this.label, this.glyph);
 }
 
 enum SettingsTabKey {
@@ -118,6 +117,8 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
         WidgetsBindingObserver {
   late PageController controller;
   late Rx<SettingsTabKey> selectedTab;
+  final _railScrollController = ScrollController();
+  final _pageViewKey = GlobalKey();
 
   @override
   bool get wantKeepAlive => true;
@@ -178,6 +179,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
     Get.delete<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag);
     // Get.delete does not dispose a plain ChangeNotifier.
     controller.dispose();
+    _railScrollController.dispose();
     super.dispose();
   }
 
@@ -186,28 +188,22 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
     for (final tab in DesktopSettingPage.tabKeys) {
       switch (tab) {
         case SettingsTabKey.general:
-          settingTabs.add(_TabInfo(
-              tab, 'General', Icons.settings_outlined, Icons.settings));
+          settingTabs.add(_TabInfo(tab, 'General', ZZDeskGlyph.settings));
           break;
         case SettingsTabKey.safety:
-          settingTabs.add(_TabInfo(tab, 'Security',
-              Icons.enhanced_encryption_outlined, Icons.enhanced_encryption));
+          settingTabs.add(_TabInfo(tab, 'Security', ZZDeskGlyph.security));
           break;
         case SettingsTabKey.network:
-          settingTabs
-              .add(_TabInfo(tab, 'Network', Icons.link_outlined, Icons.link));
+          settingTabs.add(_TabInfo(tab, 'Network', ZZDeskGlyph.network));
           break;
         case SettingsTabKey.display:
-          settingTabs.add(_TabInfo(tab, 'Display',
-              Icons.desktop_windows_outlined, Icons.desktop_windows));
+          settingTabs.add(_TabInfo(tab, 'Display', ZZDeskGlyph.display));
           break;
         case SettingsTabKey.printer:
-          settingTabs
-              .add(_TabInfo(tab, 'Printer', Icons.print_outlined, Icons.print));
+          settingTabs.add(_TabInfo(tab, 'Printer', ZZDeskGlyph.printer));
           break;
         case SettingsTabKey.about:
-          settingTabs
-              .add(_TabInfo(tab, 'About', Icons.info_outline, Icons.info));
+          settingTabs.add(_TabInfo(tab, 'About', ZZDeskGlyph.info));
           break;
       }
     }
@@ -225,7 +221,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           children.add(const _Safety());
           break;
         case SettingsTabKey.network:
-          children.add(const _Network());
+          children.add(const DesktopNetworkSettingsView());
           break;
         case SettingsTabKey.display:
           children.add(const _Display());
@@ -234,14 +230,32 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           children.add(const _Printer());
           break;
         case SettingsTabKey.about:
-          children.add(const _About());
+          children.add(const DesktopAboutSettingsView());
           break;
       }
     }
-    return children;
+    final tabs = _settingTabs();
+    return List.generate(
+        children.length,
+        (i) => Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 22, 24, 2),
+                  child: Semantics(
+                      header: true,
+                      child: Text(
+                        translate(tabs[i].label),
+                        style: const TextStyle(
+                            fontSize: 21, fontWeight: FontWeight.w400),
+                      )),
+                ),
+                Expanded(child: children[i]),
+              ],
+            ));
   }
 
-  Widget _buildBlock({required List<Widget> children}) {
+  Widget _buildBlock({required Widget child}) {
     // check both mouseMoveTime and videoConnCount
     return Obx(() {
       final videoConnBlock =
@@ -252,7 +266,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           mask: false,
           use: canBeBlocked,
           child: preventMouseKeyBuilder(
-            child: Row(children: children),
+            child: child,
             block: videoConnBlock,
           ),
         ),
@@ -268,31 +282,50 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   Widget build(BuildContext context) {
     super.build(context);
     return Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.background,
-      body: _buildBlock(
-        children: <Widget>[
-          SizedBox(
-            width: _kTabWidth,
-            child: Column(
-              children: [
-                _header(context),
-                Flexible(child: _listView(tabs: _settingTabs())),
-              ],
-            ),
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      body: LayoutBuilder(builder: (context, constraints) {
+        final tabs = _settingTabs();
+        final page = Container(
+          color: Theme.of(context).scaffoldBackgroundColor,
+          child: PageView(
+            key: _pageViewKey,
+            controller: controller,
+            physics: const NeverScrollableScrollPhysics(),
+            children: _children(),
           ),
-          const VerticalDivider(width: 1),
-          Expanded(
-            child: Container(
-              color: Theme.of(context).scaffoldBackgroundColor,
-              child: PageView(
-                controller: controller,
-                physics: NeverScrollableScrollPhysics(),
-                children: _children(),
-              ),
-            ),
-          )
-        ],
-      ),
+        );
+        final compact = constraints.maxWidth < 620;
+        final body = compact
+            ? Column(children: [
+                _header(context),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: Wrap(
+                    children: [
+                      for (final tab in tabs)
+                        SizedBox(
+                          width: (constraints.maxWidth - 12) / 2,
+                          child: _listItem(tab: tab),
+                        ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(child: page),
+              ])
+            : Row(children: [
+                SizedBox(
+                  width: _kTabWidth,
+                  child: Column(children: [
+                    _header(context),
+                    Flexible(child: _listView(tabs: tabs)),
+                  ]),
+                ),
+                const VerticalDivider(width: 1),
+                Expanded(child: page),
+              ]);
+        return _buildBlock(child: body);
+      }),
     );
   }
 
@@ -300,9 +333,9 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
     final settingsText = Text(
       translate('Settings'),
       textAlign: TextAlign.left,
-      style: const TextStyle(
-        color: _accentColor,
-        fontSize: _kTitleFontSize,
+      style: TextStyle(
+        color: Theme.of(context).colorScheme.onSurface,
+        fontSize: 20,
         fontWeight: FontWeight.w400,
       ),
     );
@@ -315,7 +348,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
                 Navigator.pop(context);
               }
             },
-            icon: Icon(Icons.arrow_back),
+            icon: const ZZDeskIcon(ZZDeskGlyph.chevronLeft, size: 19),
           ).marginOnly(left: 5),
         if (isWeb)
           SizedBox(
@@ -328,17 +361,16 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
         if (!isWeb)
           SizedBox(
             height: 62,
-            child: settingsText,
-          ).marginOnly(left: 20, top: 10),
+            child: Align(alignment: Alignment.centerLeft, child: settingsText),
+          ).marginOnly(left: 20, top: 6),
         const Spacer(),
       ],
     );
   }
 
   Widget _listView({required List<_TabInfo> tabs}) {
-    final scrollController = ScrollController();
     return ListView(
-      controller: scrollController,
+      controller: _railScrollController,
       children: tabs.map((tab) => _listItem(tab: tab)).toList(),
     );
   }
@@ -346,41 +378,52 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   Widget _listItem({required _TabInfo tab}) {
     return Obx(() {
       bool selected = tab.key == selectedTab.value;
-      return SizedBox(
-        width: _kTabWidth,
-        height: _kTabHeight,
-        child: InkWell(
-          onTap: () {
-            if (selectedTab.value != tab.key) {
-              int index = DesktopSettingPage.tabKeys.indexOf(tab.key);
-              if (index == -1) {
-                return;
-              }
-              controller.jumpToPage(index);
-            }
-            selectedTab.value = tab.key;
-          },
-          child: Row(children: [
-            Container(
-              width: 4,
-              height: _kTabHeight * 0.7,
-              color: selected ? _accentColor : null,
-            ),
-            Icon(
-              selected ? tab.selected : tab.unselected,
-              color: selected ? _accentColor : null,
-              size: 20,
-            ).marginOnly(left: 13, right: 10),
-            Text(
-              translate(tab.label),
-              style: TextStyle(
-                  color: selected ? _accentColor : null,
-                  fontWeight: FontWeight.w400,
-                  fontSize: _kContentFontSize),
-            ),
-          ]),
-        ),
-      );
+      final theme = Theme.of(context);
+      return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+          child: SizedBox(
+              width: _kTabWidth,
+              height: _kTabHeight,
+              child: Material(
+                color: selected
+                    ? MyTheme.accent.withOpacity(0.09)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(8),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () {
+                    if (selectedTab.value != tab.key) {
+                      int index = DesktopSettingPage.tabKeys.indexOf(tab.key);
+                      if (index == -1) {
+                        return;
+                      }
+                      controller.jumpToPage(index);
+                    }
+                    selectedTab.value = tab.key;
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Row(children: [
+                      ZZDeskIcon(tab.glyph,
+                          size: 19,
+                          color: selected
+                              ? MyTheme.brandAction
+                              : theme.colorScheme.onSurfaceVariant),
+                      const SizedBox(width: 11),
+                      Expanded(
+                          child: Text(
+                        translate(tab.label),
+                        style: TextStyle(
+                            color: selected
+                                ? MyTheme.brandAction
+                                : theme.colorScheme.onSurface,
+                            fontWeight: FontWeight.w400,
+                            fontSize: _kContentFontSize),
+                      )),
+                    ]),
+                  ),
+                ),
+              )));
     });
   }
 }
@@ -395,6 +438,14 @@ class _General extends StatefulWidget {
 }
 
 class _GeneralState extends State<_General> {
+  final scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    scrollController.dispose();
+    super.dispose();
+  }
+
   final RxBool serviceStop =
       isWeb ? RxBool(false) : Get.find<RxBool>(tag: 'stop-service');
   RxBool serviceBtnEnabled = true.obs;
@@ -402,7 +453,6 @@ class _GeneralState extends State<_General> {
 
   @override
   Widget build(BuildContext context) {
-    final scrollController = ScrollController();
     return ListView(
       controller: scrollController,
       children: [
@@ -515,7 +565,10 @@ class _GeneralState extends State<_General> {
     final incomingOnly = bind.isIncomingOnly();
     final outgoingOnly = bind.isOutgoingOnly();
     final showAutoUpdate = (isWindows && bind.mainIsInstalled()) ||
-    (isMacOS && bind.mainIsInstalled() && bind.mainIsInstalledDaemon(prompt: false) && !bind.isCustomClient());
+        (isMacOS &&
+            bind.mainIsInstalled() &&
+            bind.mainIsInstalledDaemon(prompt: false) &&
+            !bind.isCustomClient());
     final children = <Widget>[
       if (!isWeb && isWindows && !incomingOnly)
         _OptionCheckBox(
@@ -943,6 +996,9 @@ class _GeneralState extends State<_General> {
                 SizedBox(
                   width: 95,
                   child: TextField(
+                    minLines: 1,
+                    maxLines: 1,
+                    textAlignVertical: TextAlignVertical.center,
                     controller: controller,
                     enabled: enabled && !isOptFixed,
                     onChanged: (v) => typed.value = v,
@@ -953,8 +1009,10 @@ class _GeneralState extends State<_General> {
                     ],
                     decoration: const InputDecoration(
                       hintText: relayFallbackDelayDefault,
+                      isDense: true,
+                      constraints: BoxConstraints(minHeight: 44),
                       contentPadding:
-                          EdgeInsets.symmetric(vertical: 12, horizontal: 12),
+                          EdgeInsets.symmetric(vertical: 10, horizontal: 12),
                     ),
                   ).workaroundFreezeLinuxMint().marginOnly(right: 15),
                 ),
@@ -1000,6 +1058,12 @@ class _Safety extends StatefulWidget {
 }
 
 class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
+  @override
+  void dispose() {
+    scrollController.dispose();
+    super.dispose();
+  }
+
   @override
   bool get wantKeepAlive => true;
   bool locked = bind.mainIsInstalled();
@@ -1127,15 +1191,16 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
               child: _OptionCheckBox(context, "Enable trusted devices",
                   kOptionEnableTrustedDevices,
                   optSetter: (key, value) async {
-                try {
-                  await mainSetBoolOption(key, value);
-                } catch (error) {
-                  showToast(error.toString());
-                }
-              },
-                  enabled: !locked, update: (v) {
-                setState(() {});
-              }),
+                    try {
+                      await mainSetBoolOption(key, value);
+                    } catch (error) {
+                      showToast(error.toString());
+                    }
+                  },
+                  enabled: !locked,
+                  update: (v) {
+                    setState(() {});
+                  }),
             ),
           ),
           if (mainGetBoolOptionSync(kOptionEnableTrustedDevices))
@@ -1507,6 +1572,9 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
                 SizedBox(
                   width: 95,
                   child: TextField(
+                    minLines: 1,
+                    maxLines: 1,
+                    textAlignVertical: TextAlignVertical.center,
                     controller: controller,
                     enabled: enabled && !locked && !isOptFixed,
                     onChanged: (_) => applyEnabled.value = true,
@@ -1516,8 +1584,10 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
                     ],
                     decoration: const InputDecoration(
                       hintText: '31118',
+                      isDense: true,
+                      constraints: BoxConstraints(minHeight: 44),
                       contentPadding:
-                          EdgeInsets.symmetric(vertical: 12, horizontal: 12),
+                          EdgeInsets.symmetric(vertical: 10, horizontal: 12),
                     ),
                   ).workaroundFreezeLinuxMint().marginOnly(right: 15),
                 ),
@@ -1576,8 +1646,12 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
                   Offstage(
                     offstage: !hasEntries.value,
                     child: MouseRegion(
-                      child: const Icon(Icons.warning_amber_rounded,
-                              color: Color.fromARGB(255, 255, 204, 0))
+                      child: ZZDeskIcon(ZZDeskGlyph.warning,
+                              size: 19,
+                              color: Theme.of(context).brightness ==
+                                      Brightness.dark
+                                  ? const Color(0xFFF2B84B)
+                                  : const Color(0xFF9A6700))
                           .marginOnly(right: 5),
                       cursor: SystemMouseCursors.click,
                     ),
@@ -1628,8 +1702,12 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
                 Offstage(
                   offstage: !hasIdWhitelist.value,
                   child: MouseRegion(
-                    child: const Icon(Icons.warning_amber_rounded,
-                            color: Color.fromARGB(255, 255, 204, 0))
+                    child: ZZDeskIcon(ZZDeskGlyph.warning,
+                            size: 19,
+                            color:
+                                Theme.of(context).brightness == Brightness.dark
+                                    ? const Color(0xFFF2B84B)
+                                    : const Color(0xFF9A6700))
                         .marginOnly(right: 5),
                     cursor: SystemMouseCursors.click,
                   ),
@@ -1714,6 +1792,9 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
               SizedBox(
                 width: 95,
                 child: TextField(
+                  minLines: 1,
+                  maxLines: 1,
+                  textAlignVertical: TextAlignVertical.center,
                   controller: controller,
                   enabled: enabled && !locked && !isOptFixed,
                   onChanged: (_) => applyEnabled.value = true,
@@ -1723,8 +1804,10 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
                   ],
                   decoration: const InputDecoration(
                     hintText: '10',
+                    isDense: true,
+                    constraints: BoxConstraints(minHeight: 44),
                     contentPadding:
-                        EdgeInsets.symmetric(vertical: 12, horizontal: 12),
+                        EdgeInsets.symmetric(vertical: 10, horizontal: 12),
                   ),
                 ).workaroundFreezeLinuxMint().marginOnly(right: 15),
               ),
@@ -1785,14 +1868,22 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
   }
 }
 
-class _Network extends StatefulWidget {
-  const _Network({Key? key}) : super(key: key);
+/// Native network settings section used by the actual settings navigator.
+class DesktopNetworkSettingsView extends StatefulWidget {
+  const DesktopNetworkSettingsView({super.key});
 
   @override
-  State<_Network> createState() => _NetworkState();
+  State<DesktopNetworkSettingsView> createState() => _NetworkState();
 }
 
-class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
+class _NetworkState extends State<DesktopNetworkSettingsView>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  void dispose() {
+    scrollController.dispose();
+    super.dispose();
+  }
+
   @override
   bool get wantKeepAlive => true;
   bool locked = !isWeb && bind.mainIsInstalled();
@@ -1830,7 +1921,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
 
     // Helper function to create network setting ListTiles
     Widget listTile({
-      required IconData icon,
+      required ZZDeskGlyph icon,
       required String title,
       VoidCallback? onTap,
       Widget? trailing,
@@ -1852,11 +1943,17 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
             );
 
       return ListTile(
-        leading: Icon(icon, color: _accentColor),
+        leading: ZZDeskIcon(icon,
+            size: 19, color: Theme.of(context).colorScheme.onSurfaceVariant),
         title: titleWidget,
         enabled: !locked,
         onTap: onTap,
-        trailing: trailing,
+        trailing: trailing ??
+            (onTap == null
+                ? null
+                : ZZDeskIcon(ZZDeskGlyph.chevronRight,
+                    size: 17,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant)),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(10),
         ),
@@ -1866,7 +1963,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
       );
     }
 
-    Widget switchWidget(IconData icon, String title, String tooltipMessage,
+    Widget switchWidget(ZZDeskGlyph icon, String title, String tooltipMessage,
             String optionKey) =>
         listTile(
           icon: icon,
@@ -1888,7 +1985,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
 
     final divider = const Divider(height: 1, indent: 16, endIndent: 16);
     return _Card(
-      title: 'Network',
+      title: null,
       children: [
         Container(
           child: Column(
@@ -1896,21 +1993,21 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
             children: [
               if (!hideServer)
                 listTile(
-                  icon: Icons.dns_outlined,
+                  icon: ZZDeskGlyph.cloud,
                   title: 'ID/Relay Server',
                   onTap: () => showServerSettings(gFFI.dialogManager, setState),
                 ),
               if (!hideProxy && !hideServer) divider,
               if (!hideProxy)
                 listTile(
-                  icon: Icons.network_ping_outlined,
+                  icon: ZZDeskGlyph.network,
                   title: 'Socks5/Http(s) Proxy',
                   onTap: changeSocks5Proxy,
                 ),
               if (!hideWebSocket && (!hideServer || !hideProxy)) divider,
               if (!hideWebSocket)
                 switchWidget(
-                    Icons.web_asset_outlined,
+                    ZZDeskGlyph.connection,
                     'Use WebSocket',
                     '${translate('websocket_tip')}\n\n${translate('server-oss-not-support-tip')}',
                     kOptionAllowWebSocket),
@@ -1926,14 +2023,14 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                           if (!hideServer || !hideProxy || !hideWebSocket)
                             divider,
                           switchWidget(
-                              Icons.no_encryption_outlined,
+                              ZZDeskGlyph.security,
                               'Allow insecure TLS fallback',
                               'allow-insecure-tls-fallback-tip',
                               kOptionAllowInsecureTLSFallback),
                           if (!outgoingOnly) divider,
                           if (!outgoingOnly)
                             listTile(
-                              icon: Icons.lan_outlined,
+                              icon: ZZDeskGlyph.network,
                               title: 'Disable UDP',
                               showTooltip: true,
                               tooltipMessage:
@@ -1991,9 +2088,16 @@ class _Display extends StatefulWidget {
 }
 
 class _DisplayState extends State<_Display> {
+  final scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    scrollController.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final scrollController = ScrollController();
     return ListView(controller: scrollController, children: [
       viewStyle(context),
       scrollStyle(context),
@@ -2337,9 +2441,16 @@ class _Printer extends StatefulWidget {
 }
 
 class __PrinterState extends State<_Printer> {
+  final scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    scrollController.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final scrollController = ScrollController();
     return ListView(controller: scrollController, children: [
       outgoing(context),
       incoming(context),
@@ -2476,14 +2587,23 @@ class __PrinterState extends State<_Printer> {
   }
 }
 
-class _About extends StatefulWidget {
-  const _About({Key? key}) : super(key: key);
+/// The real About view; the parent navigator supplies the single page title.
+class DesktopAboutSettingsView extends StatefulWidget {
+  const DesktopAboutSettingsView({super.key});
 
   @override
-  State<_About> createState() => _AboutState();
+  State<DesktopAboutSettingsView> createState() => _AboutState();
 }
 
-class _AboutState extends State<_About> {
+class _AboutState extends State<DesktopAboutSettingsView> {
+  final scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    scrollController.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     return futureBuilder(future: () async {
@@ -2505,11 +2625,9 @@ class _AboutState extends State<_About> {
       final buildDate = data['buildDate'].toString();
       final fingerprint = data['fingerprint'].toString();
       final myId = data['myId'].toString();
-      const linkStyle = TextStyle(decoration: TextDecoration.underline);
-      final scrollController = ScrollController();
       return SingleChildScrollView(
         controller: scrollController,
-        child: _Card(title: translate('About ZZDesk'), children: [
+        child: _Card(title: null, children: [
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -2530,9 +2648,17 @@ class _AboutState extends State<_About> {
                   child: Text('${translate('ID')}: $myId')
                       .marginSymmetric(vertical: 4.0)),
               Container(
-                decoration: const BoxDecoration(color: Color(0xFF2c8cff)),
+                decoration: BoxDecoration(
+                  color:
+                      Theme.of(context).colorScheme.onSurface.withOpacity(.035),
+                  border: Border.all(
+                      color: (Theme.of(context).brightness == Brightness.dark
+                          ? const Color(0xFF383A44)
+                          : const Color(0xFFE8E8EC))),
+                  borderRadius: BorderRadius.circular(10),
+                ),
                 padding:
-                    const EdgeInsets.symmetric(vertical: 24, horizontal: 8),
+                    const EdgeInsets.symmetric(vertical: 18, horizontal: 14),
                 child: SelectionArea(
                     child: Row(
                   children: [
@@ -2542,14 +2668,9 @@ class _AboutState extends State<_About> {
                         children: [
                           Text(
                             'Copyright © ${DateTime.now().toString().substring(0, 4)} ZZDesk\n$license',
-                            style: const TextStyle(color: Colors.white),
-                          ),
-                          Text(
-                            translate('Slogan_tip'),
                             style: TextStyle(
-                                fontWeight: FontWeight.w800,
-                                color: Colors.white),
-                          )
+                                color: Theme.of(context).colorScheme.onSurface),
+                          ),
                         ],
                       ),
                     ),
@@ -2570,39 +2691,56 @@ class _AboutState extends State<_About> {
 
 // ignore: non_constant_identifier_names
 Widget _Card(
-    {required String title,
+    {required String? title,
     required List<Widget> children,
     List<Widget>? title_suffix}) {
-  return Row(
-    children: [
-      Flexible(
-        child: SizedBox(
-          width: _kCardFixedWidth,
-          child: Card(
+  return Row(children: [
+    Flexible(
+      child: SizedBox(
+        width: _kCardFixedWidth,
+        child: Builder(builder: (context) {
+          final theme = Theme.of(context);
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(_kCardLeftMargin, 16, 24, 0),
             child: Column(
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                        child: Text(
-                      translate(title),
-                      textAlign: TextAlign.start,
-                      style: const TextStyle(
-                        fontSize: _kTitleFontSize,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (title != null || (title_suffix?.isNotEmpty ?? false))
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(2, 0, 2, 8),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Expanded(
+                              child: Text(title == null ? '' : translate(title),
+                                  style: const TextStyle(
+                                      fontSize: _kTitleFontSize))),
+                          ...?title_suffix,
+                        ],
                       ),
-                    )),
-                    ...?title_suffix
-                  ],
-                ).marginOnly(left: _kContentHMargin, top: 10, bottom: 10),
-                ...children
-                    .map((e) => e.marginOnly(top: 4, right: _kContentHMargin)),
-              ],
-            ).marginOnly(bottom: 10),
-          ).marginOnly(left: _kCardLeftMargin, top: 15),
-        ),
+                    ),
+                  Card(
+                    elevation: 0,
+                    color: theme.colorScheme.surface,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      side: BorderSide(
+                          color: (theme.brightness == Brightness.dark
+                              ? const Color(0xFF383A44)
+                              : const Color(0xFFE8E8EC))),
+                    ),
+                    margin: EdgeInsets.zero,
+                    child: Column(children: [
+                      ...children.map(
+                          (e) => e.marginOnly(top: 4, right: _kContentHMargin)),
+                    ]).marginSymmetric(vertical: 10),
+                  ),
+                ]),
+          );
+        }),
       ),
-    ],
-  );
+    ),
+  ]);
 }
 
 // ignore: non_constant_identifier_names
@@ -2668,13 +2806,15 @@ Widget _OptionCheckBox(
             Expanded(
                 child: Text(
               translate(label),
-              style: TextStyle(color: disabledTextColor(context, enabled)),
+              style: TextStyle(
+                  color: disabledTextColor(context, enabled && !isOptFixed)),
             ))
           else ...[
             Flexible(
               child: Text(
                 translate(label),
-                style: TextStyle(color: disabledTextColor(context, enabled)),
+                style: TextStyle(
+                    color: disabledTextColor(context, enabled && !isOptFixed)),
               ),
             ),
             trailing,
@@ -2912,7 +3052,7 @@ Widget _Button(String label, Function() onPressed,
     child = Tooltip(message: translate(tip), child: button);
   }
   return Row(children: [
-    child,
+    Flexible(child: child),
   ]).marginOnly(left: _kContentHMargin);
 }
 
@@ -2933,62 +3073,151 @@ Widget _SubButton(String label, Function() onPressed, [bool enabled = true]) {
 // ignore: non_constant_identifier_names
 Widget _SubLabeledWidget(BuildContext context, String label, Widget child,
     {bool enabled = true}) {
-  return Row(
-    children: [
-      Text(
-        '${translate(label)}: ',
-        style: TextStyle(color: disabledTextColor(context, enabled)),
-      ),
-      SizedBox(
-        width: 10,
-      ),
-      child,
-    ],
-  ).marginOnly(left: _kContentHSubMargin);
+  final title = Text(
+    '${translate(label)}: ',
+    style: TextStyle(color: disabledTextColor(context, enabled)),
+  );
+  return LayoutBuilder(builder: (context, constraints) {
+    if (constraints.maxWidth < 380) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        title,
+        const SizedBox(height: 6),
+        child,
+      ]);
+    }
+    return Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+      Flexible(child: title),
+      const SizedBox(width: 10),
+      Expanded(child: child),
+    ]);
+  }).marginOnly(left: _kContentHSubMargin);
 }
 
 Widget _lock(
   bool locked,
   String label,
   Function() onUnlock,
-) {
-  return Offstage(
+) =>
+    SettingsUnlockRow(locked: locked, label: label, onUnlock: onUnlock);
+
+/// The actual locked-state entry shared by Security and Network. Presentation
+/// does not change the original PIN or operating-system authorization flow.
+class SettingsUnlockRow extends StatelessWidget {
+  const SettingsUnlockRow({
+    super.key,
+    required this.locked,
+    required this.label,
+    required this.onUnlock,
+  });
+  final bool locked;
+  final String label;
+  final Function() onUnlock;
+
+  @override
+  Widget build(BuildContext context) {
+    return Offstage(
       offstage: !locked,
-      child: Row(
-        children: [
-          Flexible(
-            child: SizedBox(
-              width: _kCardFixedWidth,
-              child: Card(
-                child: ElevatedButton(
-                  child: SizedBox(
-                      height: 25,
-                      child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Icon(
-                              Icons.security_sharp,
-                              size: 20,
-                            ),
-                            Text(translate(label)).marginOnly(left: 5),
-                          ]).marginSymmetric(vertical: 2)),
-                  onPressed: () async {
-                    final unlockPin = bind.mainGetUnlockPin();
-                    if (unlockPin.isEmpty || isUnlockPinDisabled()) {
-                      bool checked = await callMainCheckSuperUserPermission();
-                      if (checked) {
-                        onUnlock();
-                      }
-                    } else {
-                      checkUnlockPinDialog(unlockPin, onUnlock);
-                    }
-                  },
-                ).marginSymmetric(horizontal: 2, vertical: 4),
-              ).marginOnly(left: _kCardLeftMargin),
-            ).marginOnly(top: 10),
+      child: Row(children: [
+        Flexible(
+          child: SizedBox(
+            width: _kCardFixedWidth,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(_kCardLeftMargin, 12, 24, 0),
+              child: SettingsUnlockButton(
+                label: translate(label),
+                onPressed: () async {
+                  final unlockPin = bind.mainGetUnlockPin();
+                  if (unlockPin.isEmpty || isUnlockPinDisabled()) {
+                    final checked = await callMainCheckSuperUserPermission();
+                    if (checked) onUnlock();
+                  } else {
+                    checkUnlockPinDialog(unlockPin, onUnlock);
+                  }
+                },
+              ),
+            ),
           ),
+        ),
+      ]),
+    );
+  }
+}
+
+/// A flat, quiet action rather than a primary filled button inside a Card.
+/// Explicit state properties prevent inherited hover/pressed elevation.
+class SettingsUnlockButton extends StatelessWidget {
+  const SettingsUnlockButton({
+    super.key,
+    required this.label,
+    required this.onPressed,
+  });
+  final String label;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final base = dark ? const Color(0xFF25272E) : const Color(0xFFF7F8FA);
+    final hover = dark ? const Color(0xFF283343) : const Color(0xFFF0F5FC);
+    final pressed = dark ? const Color(0xFF293B52) : const Color(0xFFE7F0FD);
+    final line = dark ? const Color(0xFF383A44) : const Color(0xFFE1E5EA);
+    final focus = dark ? const Color(0xFF77ACFF) : MyTheme.brandAction;
+    final muted = theme.colorScheme.onSurface;
+    final disabled = theme.disabledColor;
+    bool emphasized(Set<WidgetState> states) =>
+        states.contains(WidgetState.hovered) ||
+        states.contains(WidgetState.focused) ||
+        states.contains(WidgetState.pressed);
+    return OutlinedButton(
+      onPressed: onPressed,
+      style: ButtonStyle(
+        elevation: const WidgetStatePropertyAll(0),
+        shadowColor: const WidgetStatePropertyAll(Colors.transparent),
+        surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+        overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+        backgroundColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.disabled)) return base;
+          if (states.contains(WidgetState.pressed)) return pressed;
+          return emphasized(states) ? hover : base;
+        }),
+        foregroundColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.disabled)) return disabled;
+          return emphasized(states) ? focus : muted;
+        }),
+        side: WidgetStateProperty.resolveWith((states) => BorderSide(
+              color:
+                  !states.contains(WidgetState.disabled) && emphasized(states)
+                      ? focus
+                      : line,
+              width: 1,
+            )),
+        shape: WidgetStatePropertyAll(RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+        )),
+        minimumSize: const WidgetStatePropertyAll(Size(0, 44)),
+        padding: const WidgetStatePropertyAll(
+            EdgeInsets.symmetric(vertical: 10, horizontal: 14)),
+        tapTargetSize: MaterialTapTargetSize.padded,
+        visualDensity: VisualDensity.standard,
+        animationDuration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 100),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const ZZDeskIcon(ZZDeskGlyph.security, size: 18),
+          const SizedBox(width: 8),
+          Flexible(
+              child: Text(label,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 14, height: 1.3))),
         ],
-      ));
+      ),
+    );
+  }
 }
 
 _LabeledTextField(
@@ -3023,7 +3252,14 @@ _LabeledTextField(
             enabled: enabled,
             obscureText: secure,
             autocorrect: false,
+            minLines: 1,
+            maxLines: 1,
+            textAlignVertical: TextAlignVertical.center,
             decoration: InputDecoration(
+              isDense: true,
+              constraints: const BoxConstraints(minHeight: 44),
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               errorText: errorText.isNotEmpty ? errorText : null,
             ),
             style: TextStyle(
@@ -3117,7 +3353,7 @@ class _ShortcutsConfigureRow extends StatelessWidget {
           Expanded(
             child: Text(translate('Configure shortcuts...')),
           ),
-          Icon(Icons.arrow_forward_ios,
+          ZZDeskIcon(ZZDeskGlyph.chevronRight,
                   size: 16, color: disabledTextColor(context, true))
               .marginOnly(right: 4),
         ],
@@ -3194,93 +3430,16 @@ void changeSocks5Proxy() async {
 
     return CustomAlertDialog(
       title: Text(translate('Socks5/Http(s) Proxy')),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(minWidth: 500),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                if (!isMobile)
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(minWidth: 140),
-                    child: Align(
-                        alignment: Alignment.centerRight,
-                        child: Row(
-                          children: [
-                            Text(
-                              translate('Server'),
-                            ),
-                          ],
-                        )).marginOnly(right: 10),
-                  ),
-                Expanded(
-                  child: TextField(
-                    decoration: InputDecoration(
-                      errorText: proxyMsg.isNotEmpty ? proxyMsg : null,
-                      labelText: isMobile ? translate('Server') : null,
-                      helperText:
-                          isMobile ? translate("default_proxy_tip") : null,
-                      helperMaxLines: isMobile ? 3 : null,
-                    ),
-                    controller: proxyController,
-                    autofocus: true,
-                    enabled: !isOptFixed,
-                  ).workaroundFreezeLinuxMint(),
-                ),
-              ],
-            ).marginOnly(bottom: 8),
-            Row(
-              children: [
-                if (!isMobile)
-                  ConstrainedBox(
-                      constraints: const BoxConstraints(minWidth: 140),
-                      child: Text(
-                        '${translate("Username")}:',
-                        textAlign: TextAlign.right,
-                      ).marginOnly(right: 10)),
-                Expanded(
-                  child: TextField(
-                    controller: userController,
-                    decoration: InputDecoration(
-                      labelText: isMobile ? translate('Username') : null,
-                    ),
-                    enabled: !isOptFixed,
-                  ).workaroundFreezeLinuxMint(),
-                ),
-              ],
-            ).marginOnly(bottom: 8),
-            Row(
-              children: [
-                if (!isMobile)
-                  ConstrainedBox(
-                      constraints: const BoxConstraints(minWidth: 140),
-                      child: Text(
-                        '${translate("Password")}:',
-                        textAlign: TextAlign.right,
-                      ).marginOnly(right: 10)),
-                Expanded(
-                  child: Obx(() => TextField(
-                        obscureText: obscure.value,
-                        decoration: InputDecoration(
-                            labelText: isMobile ? translate('Password') : null,
-                            suffixIcon: IconButton(
-                                onPressed: () => obscure.value = !obscure.value,
-                                icon: Icon(obscure.value
-                                    ? Icons.visibility_off
-                                    : Icons.visibility))),
-                        controller: pwdController,
-                        enabled: !isOptFixed,
-                        maxLength: bind.mainMaxEncryptLen(),
-                      ).workaroundFreezeLinuxMint()),
-                ),
-              ],
-            ),
-            // NOT use Offstage to wrap LinearProgressIndicator
-            if (isInProgress)
-              const LinearProgressIndicator().marginOnly(top: 8),
-          ],
-        ),
+      content: SettingsProxyFields(
+        proxyController: proxyController,
+        userController: userController,
+        pwdController: pwdController,
+        proxyMessage: proxyMsg,
+        fixed: isOptFixed,
+        obscure: obscure,
+        mobile: isMobile,
+        maxPasswordLength: bind.mainMaxEncryptLen(),
+        inProgress: isInProgress,
       ),
       actions: [
         dialogButton('Cancel', onPressed: close, isOutline: true),
@@ -3293,3 +3452,147 @@ void changeSocks5Proxy() async {
 }
 
 //#endregion
+
+/// Actual proxy form presentation. The existing route owns validation,
+/// clipboard/native values and submit behavior; this view only lays out fields.
+class SettingsProxyFields extends StatelessWidget {
+  const SettingsProxyFields({
+    super.key,
+    required this.proxyController,
+    required this.userController,
+    required this.pwdController,
+    required this.proxyMessage,
+    required this.fixed,
+    required this.obscure,
+    required this.mobile,
+    required this.maxPasswordLength,
+    required this.inProgress,
+  });
+  final TextEditingController proxyController;
+  final TextEditingController userController;
+  final TextEditingController pwdController;
+  final String proxyMessage;
+  final bool fixed;
+  final RxBool obscure;
+  final bool mobile;
+  final int maxPasswordLength;
+  final bool inProgress;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 520,
+      child: LayoutBuilder(builder: (context, constraints) {
+        final stacked = mobile || constraints.maxWidth < 355;
+        Widget field(String label, Widget child) {
+          if (stacked) return child;
+          // The password counter and a server validation message extend
+          // below the input. Align the desktop label to the input body,
+          // not to the combined input + helper/counter height.
+          final inputFontSize =
+              Theme.of(context).textTheme.titleMedium?.fontSize ?? 16;
+          final inputBodyHeight =
+              (MediaQuery.textScalerOf(context).scale(inputFontSize) * 1.25 +
+                      24)
+                  .clamp(44.0, double.infinity)
+                  .toDouble();
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: 108,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: inputBodyHeight),
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: Text(label, textAlign: TextAlign.end),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(child: child),
+            ],
+          );
+        }
+
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            field(
+                translate('Server'),
+                TextField(
+                  minLines: 1,
+                  maxLines: 1,
+                  textAlignVertical: TextAlignVertical.center,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    constraints: const BoxConstraints(minHeight: 44),
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 12),
+                    errorText: proxyMessage.isNotEmpty ? proxyMessage : null,
+                    errorMaxLines: 3,
+                    labelText: stacked ? translate('Server') : null,
+                    helperText: mobile ? translate('default_proxy_tip') : null,
+                    helperMaxLines: mobile ? 3 : null,
+                  ),
+                  controller: proxyController,
+                  autofocus: true,
+                  enabled: !fixed,
+                ).workaroundFreezeLinuxMint()),
+            const SizedBox(height: 10),
+            field(
+                translate('Username'),
+                TextField(
+                  controller: userController,
+                  minLines: 1,
+                  maxLines: 1,
+                  textAlignVertical: TextAlignVertical.center,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    constraints: const BoxConstraints(minHeight: 44),
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 12),
+                    labelText: stacked ? translate('Username') : null,
+                  ),
+                  enabled: !fixed,
+                ).workaroundFreezeLinuxMint()),
+            const SizedBox(height: 10),
+            field(
+                translate('Password'),
+                Obx(() => TextField(
+                      obscureText: obscure.value,
+                      minLines: 1,
+                      maxLines: 1,
+                      textAlignVertical: TextAlignVertical.center,
+                      decoration: InputDecoration(
+                        isDense: true,
+                        constraints: const BoxConstraints(minHeight: 44),
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 12),
+                        labelText: stacked ? translate('Password') : null,
+                        suffixIconConstraints: const BoxConstraints.tightFor(
+                            width: 44, height: 44),
+                        suffixIcon: IconButton(
+                          constraints: const BoxConstraints.tightFor(
+                              width: 44, height: 44),
+                          padding: EdgeInsets.zero,
+                          onPressed: () => obscure.value = !obscure.value,
+                          icon: ZZDeskIcon(
+                              obscure.value
+                                  ? ZZDeskGlyph.visibilityOff
+                                  : ZZDeskGlyph.visibility,
+                              size: 20),
+                        ),
+                      ),
+                      controller: pwdController,
+                      enabled: !fixed,
+                      maxLength: maxPasswordLength,
+                    ).workaroundFreezeLinuxMint())),
+            if (inProgress) const LinearProgressIndicator().marginOnly(top: 8),
+          ],
+        );
+      }),
+    );
+  }
+}

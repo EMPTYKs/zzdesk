@@ -36,11 +36,15 @@ void setTemporaryPasswordLengthDialog(
 
     return CustomAlertDialog(
       title: Text(translate("Set one-time password length")),
-      content: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+      content: Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 8,
           children: lengths
               .map(
                 (value) => Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(value),
                     Radio(
@@ -110,7 +114,9 @@ void showServerSettingsWithValue(
     Widget buildField(
         String label, TextEditingController controller, String errorMsg,
         {String? Function(String?)? validator, bool autofocus = false}) {
-      if (isDesktop || isWeb) {
+      // AlertDialog computes intrinsic dimensions; use the actual window size
+      // rather than LayoutBuilder (which does not support intrinsic sizing).
+      if ((isDesktop || isWeb) && MediaQuery.sizeOf(context).width >= 560) {
         return Row(
           children: [
             SizedBox(
@@ -124,7 +130,7 @@ void showServerSettingsWithValue(
                 controller: controller,
                 errorMsg: errorMsg,
                 contentPadding:
-                    EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+                    EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                 showLabelText: false,
                 validator: validator,
                 autofocus: autofocus,
@@ -149,8 +155,11 @@ void showServerSettingsWithValue(
           ...ServerConfigImportExportWidgets(controllers, errMsgs),
         ],
       ),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(minWidth: 500),
+      // Match the original wide server configuration form, but let the
+      // shared dialog constrain it to the actual narrow viewport.
+      contentBoxConstraints: const BoxConstraints.tightFor(width: 520),
+      content: SizedBox(
+        width: 520,
         child: Form(
           child: Obx(() => Column(
                 mainAxisSize: MainAxisSize.min,
@@ -164,11 +173,15 @@ void showServerSettingsWithValue(
                     SizedBox(height: 8),
                   ],
                   buildField('Key', keyCtrl, ''),
-                  if (isInProgress)
-                    Padding(
-                      padding: EdgeInsets.only(top: 8),
-                      child: LinearProgressIndicator(),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: SizedBox(
+                      height: 4,
+                      child: isInProgress
+                          ? const LinearProgressIndicator(minHeight: 4)
+                          : null,
                     ),
+                  ),
                 ],
               )),
         ),
@@ -205,10 +218,16 @@ TextFormField serverSettingsTextFormField({
 }) {
   return TextFormField(
     controller: controller,
+    minLines: 1,
+    maxLines: 1,
+    textAlignVertical: TextAlignVertical.center,
     decoration: InputDecoration(
+      isDense: true,
+      constraints: const BoxConstraints(minHeight: 44),
       labelText: showLabelText ? label : null,
       errorText: errorMsg.isEmpty ? null : errorMsg,
-      contentPadding: contentPadding,
+      contentPadding: contentPadding ??
+          const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
     ),
     validator: validator,
     autofocus: autofocus,
@@ -237,7 +256,7 @@ void setPrivacyModeDialog(
           children: privacyModeList
               .map((value) => CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
-                    visualDensity: VisualDensity.compact,
+                    visualDensity: VisualDensity.standard,
                     title: value.child,
                     value: value.value,
                     onChanged: value.onChanged,

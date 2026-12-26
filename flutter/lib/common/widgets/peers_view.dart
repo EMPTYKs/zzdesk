@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
 
-import 'package:dynamic_layouts/dynamic_layouts.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:zzdesk/consts.dart';
@@ -16,6 +15,7 @@ import '../../common.dart';
 import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
 import 'peer_card.dart';
+import 'brand_icon.dart';
 
 typedef PeerFilter = bool Function(Peer peer);
 typedef PeerCardBuilder = Widget Function(Peer peer);
@@ -100,6 +100,8 @@ class _PeersViewState extends State<_PeersView>
   bool _isActive = true;
 
   final _scrollController = ScrollController();
+  final _portraitScrollController = ScrollController();
+  final _gridScrollController = ScrollController();
 
   _PeersViewState() {
     _startCheckOnlines();
@@ -117,6 +119,9 @@ class _PeersViewState extends State<_PeersView>
     windowManager.removeListener(this);
     WidgetsBinding.instance.removeObserver(this);
     _exit = true;
+    _scrollController.dispose();
+    _portraitScrollController.dispose();
+    _gridScrollController.dispose();
     super.dispose();
   }
 
@@ -185,10 +190,10 @@ class _PeersViewState extends State<_PeersView>
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(
-                  Icons.sentiment_very_dissatisfied_rounded,
-                  color: Theme.of(context).tabBarTheme.labelColor,
-                  size: 40,
+                ZZDeskIcon(
+                  ZZDeskGlyph.display,
+                  color: Theme.of(context).hintColor,
+                  size: 32,
                 ).paddingOnly(bottom: 10),
                 Text(
                   translate(
@@ -231,59 +236,80 @@ class _PeersViewState extends State<_PeersView>
             var peers = snapshot.data!;
             if (peers.length > 1000) peers = peers.sublist(0, 1000);
             gFFI.peerTabModel.setCurrentTabCachedPeers(peers);
-            buildOnePeer(Peer peer, bool isPortrait) {
-              final visibilityChild = VisibilityDetector(
-                key: ValueKey(_cardId(peer.id)),
-                onVisibilityChanged: onVisibilityChanged,
-                child: widget.peerCardBuilder(peer),
-              );
-              // `Provider.of<PeerTabModel>(context)` will causes infinete loop.
-              // Because `gFFI.peerTabModel.setCurrentTabCachedPeers(peers)` will trigger `notifyListeners()`.
-              //
-              // No need to listen the currentTab change event.
-              // Because the currentTab change event will trigger the peers change event,
-              // and the peers change event will trigger _buildPeersView().
-              return !isPortrait
-                  ? Obx(() => peerCardUiType.value == PeerUiType.list
-                      ? Container(height: 45, child: visibilityChild)
-                      : peerCardUiType.value == PeerUiType.grid
-                          ? SizedBox(
-                              width: 220, height: 140, child: visibilityChild)
-                          : SizedBox(
-                              width: 220, height: 42, child: visibilityChild))
-                  : Container(child: visibilityChild);
-            }
+            Widget buildOnePeer(Peer peer) => VisibilityDetector(
+                  key: ValueKey(_cardId(peer.id)),
+                  onVisibilityChanged: onVisibilityChanged,
+                  child: widget.peerCardBuilder(peer),
+                );
 
-            // We should avoid too many rebuilds. Win10(Some machines) on Flutter 3.19.6.
-            // Continuous rebuilds of `ListView.builder` will cause memory leak.
-            // Simple demo can reproduce this issue.
-            final Widget child = Obx(() => stateGlobal.isPortrait.isTrue
-                ? ListView.builder(
-                    itemCount: peers.length,
-                    itemBuilder: (BuildContext context, int index) {
-                      return buildOnePeer(peers[index], true).marginOnly(
-                          top: index == 0 ? 0 : space / 2, bottom: space / 2);
-                    },
-                  )
-                : peerCardUiType.value == PeerUiType.list
-                    ? ListView.builder(
-                        controller: _scrollController,
+            final indices = <String, int>{
+              for (var i = 0; i < peers.length; i++) _cardId(peers[i].id): i
+            };
+            int? findPeer(Key key) =>
+                key is ValueKey<String> ? indices[key.value] : null;
+
+            // Keep lazy lists and the original visibility/online-query logic.
+            // Only item dimensions and layout change, with per-view scroll
+            // positions retained instead of recreating a controller.
+            final Widget child = peers.isEmpty
+                ? Center(
+                    child: Text(translate('Empty'),
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodyMedium))
+                : Obx(() {
+                    final portrait = stateGlobal.isPortrait.isTrue;
+                    final type = peerCardUiType.value;
+                    if (portrait || type == PeerUiType.list) {
+                      return ListView.builder(
+                        key: PageStorageKey(
+                            '${widget.peers.name}:${portrait ? 'portrait' : 'list'}'),
+                        controller: portrait
+                            ? _portraitScrollController
+                            : _scrollController,
                         itemCount: peers.length,
-                        itemBuilder: (BuildContext context, int index) {
-                          return buildOnePeer(peers[index], false).marginOnly(
-                              right: space,
-                              top: index == 0 ? 0 : space / 2,
-                              bottom: space / 2);
-                        },
-                      )
-                    : DynamicGridView.builder(
-                        gridDelegate: SliverGridDelegateWithWrapping(
-                            mainAxisSpacing: space / 2,
-                            crossAxisSpacing: space),
+                        findChildIndexCallback: findPeer,
+                        itemBuilder: (context, index) => KeyedSubtree(
+                          key: ValueKey(_cardId(peers[index].id)),
+                          child: Padding(
+                            padding: EdgeInsets.only(
+                                bottom: portrait ? 0 : space / 2),
+                            child: portrait
+                                ? buildOnePeer(peers[index])
+                                : SizedBox(
+                                    height: 58,
+                                    child: buildOnePeer(peers[index])),
+                          ),
+                        ),
+                      );
+                    }
+                    return LayoutBuilder(builder: (context, limits) {
+                      final big = type == PeerUiType.grid;
+                      final columns = big
+                          ? (limits.maxWidth >= 620 ? 2 : 1)
+                          : (limits.maxWidth >= 870
+                              ? 3
+                              : limits.maxWidth >= 580
+                                  ? 2
+                                  : 1);
+                      return GridView.builder(
+                        key:
+                            PageStorageKey('${widget.peers.name}:${type.name}'),
+                        controller: _gridScrollController,
                         itemCount: peers.length,
-                        itemBuilder: (BuildContext context, int index) {
-                          return buildOnePeer(peers[index], false);
-                        }));
+                        findChildIndexCallback: findPeer,
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: columns,
+                          mainAxisExtent: big ? 88 : 60,
+                          mainAxisSpacing: space,
+                          crossAxisSpacing: space,
+                        ),
+                        itemBuilder: (context, index) => KeyedSubtree(
+                          key: ValueKey(_cardId(peers[index].id)),
+                          child: buildOnePeer(peers[index]),
+                        ),
+                      );
+                    });
+                  });
 
             if (updateEvent == UpdateEvent.load) {
               _curPeers.clear();

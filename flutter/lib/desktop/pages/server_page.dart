@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:zzdesk/common/widgets/brand_icon.dart';
 import 'package:zzdesk/common/widgets/audio_input.dart';
 import 'package:zzdesk/consts.dart';
 import 'package:zzdesk/desktop/widgets/tabbar_widget.dart';
@@ -14,7 +15,6 @@ import 'package:get/get.dart';
 import 'package:percent_indicator/linear_percent_indicator.dart';
 import 'package:provider/provider.dart';
 import 'package:window_manager/window_manager.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../common.dart';
 import '../../models/file_model.dart';
@@ -65,7 +65,9 @@ class _DesktopServerPageState extends State<DesktopServerPage>
     // Other platforms keep the old behaviour exactly: the ambiguity this guards against is a
     // Linux session logout, which closes every window in the session.
     final byOperator = _cmClosedByOperator || !isLinux;
-    Future.wait([gFFI.serverModel.closeAll(byOperator: byOperator), gFFI.close()]).then((_) {
+    Future.wait(
+            [gFFI.serverModel.closeAll(byOperator: byOperator), gFFI.close()])
+        .then((_) {
       if (isMacOS) {
         RdPlatformChannel.instance.terminate();
       } else {
@@ -227,10 +229,8 @@ class ConnectionManagerState extends State<ConnectionManager>
                     borderWidth = 0;
                   }
                   final realClosedWidth =
-                      kConnectionManagerWindowSizeCollapsed.width -
-                          borderWidth;
-                  final sidePageWidth =
-                      constrains.maxWidth - realClosedWidth;
+                      kConnectionManagerWindowSizeCollapsed.width - borderWidth;
+                  final sidePageWidth = constrains.maxWidth - realClosedWidth;
                   final row = Row(children: [
                     if (constrains.maxWidth >
                         kConnectionManagerWindowSizeCollapsed.width)
@@ -366,7 +366,9 @@ Widget buildConnectionCard(Client client) {
         Expanded(
           child: Align(
             alignment: Alignment.bottomCenter,
-            child: _CmControlPanel(client: client),
+            child: SingleChildScrollView(
+              child: _CmControlPanel(client: client),
+            ),
           ),
         )
       ],
@@ -446,15 +448,9 @@ class _CmHeaderState extends State<_CmHeader>
     super.build(context);
     return Container(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(10.0),
-        gradient: LinearGradient(
-          begin: Alignment.topRight,
-          end: Alignment.bottomLeft,
-          colors: [
-            Color(0xff00bfe1),
-            Color(0xff0071ff),
-          ],
-        ),
+        borderRadius: BorderRadius.circular(8),
+        color: Theme.of(context).colorScheme.surface,
+        border: Border.all(color: Theme.of(context).dividerColor),
       ),
       margin: EdgeInsets.symmetric(horizontal: 5.0, vertical: 10.0),
       padding: EdgeInsets.only(
@@ -476,9 +472,9 @@ class _CmHeaderState extends State<_CmHeader>
                     child: Text(
                   client.name,
                   style: TextStyle(
-                    color: Colors.white,
+                    color: Theme.of(context).colorScheme.onSurface,
                     fontWeight: FontWeight.bold,
-                    fontSize: 20,
+                    fontSize: 18,
                     overflow: TextOverflow.ellipsis,
                   ),
                   maxLines: 1,
@@ -486,35 +482,45 @@ class _CmHeaderState extends State<_CmHeader>
                 FittedBox(
                   child: Text(
                     "(${client.peerId})",
-                    style: TextStyle(color: Colors.white, fontSize: 14),
+                    style: TextStyle(
+                        color: Theme.of(context).colorScheme.onSurface,
+                        fontSize: 14),
                   ),
                 ),
                 if (client.type_() == ClientType.terminal)
                   FittedBox(
                     child: Text(
                       translate("Terminal"),
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                      style: TextStyle(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          fontSize: 12),
                     ),
                   ),
                 if (client.type_() == ClientType.file)
                   FittedBox(
                     child: Text(
                       translate("Transfer file"),
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                      style: TextStyle(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          fontSize: 12),
                     ),
                   ),
                 if (client.type_() == ClientType.camera)
                   FittedBox(
                     child: Text(
                       translate("View camera"),
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                      style: TextStyle(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          fontSize: 12),
                     ),
                   ),
                 if (client.portForward.isNotEmpty)
                   FittedBox(
                     child: Text(
                       "Port Forward: ${client.portForward}",
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                      style: TextStyle(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          fontSize: 12),
                     ),
                   ),
                 SizedBox(height: 10.0),
@@ -527,7 +533,8 @@ class _CmHeaderState extends State<_CmHeader>
                               ? translate("Disconnected")
                               : translate("Connected")
                           : "${translate("Request access to your device")}...",
-                      style: TextStyle(color: Colors.white),
+                      style: TextStyle(
+                          color: Theme.of(context).colorScheme.onSurface),
                     ).marginOnly(right: 8.0),
                     if (client.authorized)
                       Obx(
@@ -535,7 +542,10 @@ class _CmHeaderState extends State<_CmHeader>
                           formatDurationToTime(
                             Duration(seconds: _time.value),
                           ),
-                          style: TextStyle(color: Colors.white),
+                          style: TextStyle(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant),
                         ),
                       )
                   ],
@@ -546,9 +556,9 @@ class _CmHeaderState extends State<_CmHeader>
           Offstage(
             offstage: !client.authorized || client.type_() != ClientType.file,
             child: IconButton(
-              onPressed: () =>
-                  checkClickTime(client.id, () => gFFI.sessionUiModel.toggleCMFilePage()),
-              icon: SvgPicture.asset('assets/file_transfer.svg'),
+              onPressed: () => checkClickTime(
+                  client.id, () => gFFI.sessionUiModel.toggleCMFilePage()),
+              icon: const ZZDeskIcon(ZZDeskGlyph.folderTransfer, size: 24),
               splashRadius: kDesktopIconButtonSplashRadius,
             ),
           )
@@ -602,35 +612,49 @@ class _PrivilegeBoard extends StatefulWidget {
 
 class _PrivilegeBoardState extends State<_PrivilegeBoard> {
   late final client = widget.client;
-  Widget buildPermissionIcon(bool enabled, IconData iconData,
+  Widget buildPermissionIcon(bool enabled, ZZDeskGlyph glyph,
       Function(bool)? onTap, String tooltipText,
       {required bool canModify}) {
     return Tooltip(
       message: "$tooltipText: ${enabled ? "ON" : "OFF"}",
       waitDuration: Duration.zero,
-      child: Container(
-        decoration: BoxDecoration(
-          color: enabled
-              ? (canModify ? MyTheme.accent : MyTheme.accent.withOpacity(0.6))
-              : Colors.grey[700],
-          borderRadius: BorderRadius.circular(10.0),
+      child: Material(
+        color: enabled
+            ? Color.alphaBlend(
+                MyTheme.accent.withOpacity(canModify ? 0.10 : 0.06),
+                Theme.of(context).colorScheme.surface)
+            : Theme.of(context).cardColor,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: BorderSide(
+              color: enabled
+                  ? MyTheme.accent.withOpacity(0.28)
+                  : Theme.of(context).dividerColor),
         ),
-        padding: EdgeInsets.all(8.0),
+        clipBehavior: Clip.antiAlias,
         child: InkWell(
+          borderRadius: BorderRadius.circular(8),
           onTap: canModify
               ? () =>
                   checkClickTime(widget.client.id, () => onTap?.call(!enabled))
               : null,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: [
-              Expanded(
-                child: Icon(
-                  iconData,
-                  color: Colors.white,
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.spaceAround,
+              children: [
+                Expanded(
+                  child: ZZDeskIcon(
+                    glyph,
+                    color: enabled
+                        ? (Theme.of(context).brightness == Brightness.dark
+                            ? const Color(0xFF8DBAFF)
+                            : MyTheme.accent)
+                        : Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -650,16 +674,9 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
       margin: EdgeInsets.all(5.0),
       padding: EdgeInsets.all(5.0),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(10.0),
-        color: Theme.of(context).colorScheme.background,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.2),
-            spreadRadius: 1,
-            blurRadius: 1,
-            offset: Offset(0, 1.5),
-          ),
-        ],
+        borderRadius: BorderRadius.circular(8),
+        color: Theme.of(context).colorScheme.surface,
+        border: Border.all(color: Theme.of(context).dividerColor),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.center,
@@ -679,7 +696,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                   ? [
                       buildPermissionIcon(
                         client.audio,
-                        Icons.volume_up_rounded,
+                        ZZDeskGlyph.volume,
                         (enabled) {
                           bind.cmSwitchPermission(
                               connId: client.id,
@@ -694,7 +711,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                       ),
                       buildPermissionIcon(
                         client.recording,
-                        Icons.videocam_rounded,
+                        ZZDeskGlyph.camera,
                         (enabled) {
                           bind.cmSwitchPermission(
                               connId: client.id,
@@ -711,7 +728,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                   : [
                       buildPermissionIcon(
                         client.keyboard,
-                        Icons.keyboard,
+                        ZZDeskGlyph.keyboard,
                         (enabled) {
                           bind.cmSwitchPermission(
                               connId: client.id,
@@ -726,7 +743,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                       ),
                       buildPermissionIcon(
                         client.clipboard,
-                        Icons.assignment_rounded,
+                        ZZDeskGlyph.copy,
                         (enabled) {
                           bind.cmSwitchPermission(
                               connId: client.id,
@@ -741,7 +758,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                       ),
                       buildPermissionIcon(
                         client.audio,
-                        Icons.volume_up_rounded,
+                        ZZDeskGlyph.volume,
                         (enabled) {
                           bind.cmSwitchPermission(
                               connId: client.id,
@@ -756,7 +773,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                       ),
                       buildPermissionIcon(
                         client.file,
-                        Icons.upload_file_rounded,
+                        ZZDeskGlyph.upload,
                         (enabled) {
                           bind.cmSwitchPermission(
                               connId: client.id,
@@ -771,7 +788,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                       ),
                       buildPermissionIcon(
                         client.restart,
-                        Icons.restart_alt_rounded,
+                        ZZDeskGlyph.refresh,
                         (enabled) {
                           bind.cmSwitchPermission(
                               connId: client.id,
@@ -786,7 +803,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                       ),
                       buildPermissionIcon(
                         client.recording,
-                        Icons.videocam_rounded,
+                        ZZDeskGlyph.camera,
                         (enabled) {
                           bind.cmSwitchPermission(
                               connId: client.id,
@@ -803,7 +820,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                       if (isWindows)
                         buildPermissionIcon(
                           client.blockInput,
-                          Icons.block,
+                          ZZDeskGlyph.lock,
                           (enabled) {
                             bind.cmSwitchPermission(
                                 connId: client.id,
@@ -819,7 +836,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                       if (bind.mainSupportedPrivacyModeImpls() != '[]')
                         buildPermissionIcon(
                           client.privacyMode,
-                          Icons.visibility_off,
+                          ZZDeskGlyph.visibilityOff,
                           (enabled) {
                             bind.cmSwitchPermission(
                                 connId: client.id,
@@ -872,7 +889,7 @@ class _CmControlPanel extends StatelessWidget {
             children: [
               Expanded(
                 child: buildButton(context,
-                    color: MyTheme.accent,
+                    color: MyTheme.brandAction,
                     onClick: null, onTapDown: (details) async {
                   final devicesInfo =
                       await AudioInput.getDevicesInfo(true, true);
@@ -927,11 +944,8 @@ class _CmControlPanel extends StatelessWidget {
                         .toList(),
                   );
                 },
-                    icon: Icon(
-                      Icons.call_rounded,
-                      color: Colors.white,
-                      size: 14,
-                    ),
+                    icon: const ZZDeskIcon(ZZDeskGlyph.microphone,
+                        color: Colors.white, size: 14),
                     text: "Audio input",
                     textColor: Colors.white),
               ),
@@ -940,11 +954,8 @@ class _CmControlPanel extends StatelessWidget {
                   context,
                   color: Colors.red,
                   onClick: () => closeVoiceCall(),
-                  icon: Icon(
-                    Icons.call_end_rounded,
-                    color: Colors.white,
-                    size: 14,
-                  ),
+                  icon: const ZZDeskIcon(ZZDeskGlyph.close,
+                      color: Colors.white, size: 14),
                   text: "Stop voice call",
                   textColor: Colors.white,
                 ),
@@ -957,7 +968,8 @@ class _CmControlPanel extends StatelessWidget {
           child: buildButton(context,
               color: Colors.purple,
               onClick: () => handleSwitchBack(context),
-              icon: Icon(Icons.reply, color: Colors.white),
+              icon: const ZZDeskIcon(ZZDeskGlyph.swap,
+                  color: Colors.white, size: 18),
               text: "Switch Sides",
               textColor: Colors.white),
         ),
@@ -965,16 +977,13 @@ class _CmControlPanel extends StatelessWidget {
           offstage: !showElevation,
           child: buildButton(
             context,
-            color: MyTheme.accent,
+            color: MyTheme.brandAction,
             onClick: () {
               handleElevate(context);
               windowManager.minimize();
             },
-            icon: Icon(
-              Icons.security_rounded,
-              color: Colors.white,
-              size: 14,
-            ),
+            icon: const ZZDeskIcon(ZZDeskGlyph.security,
+                color: Colors.white, size: 14),
             text: 'Elevate',
             textColor: Colors.white,
           ),
@@ -986,11 +995,8 @@ class _CmControlPanel extends StatelessWidget {
                   color: Colors.redAccent,
                   onClick: handleDisconnect,
                   text: 'Disconnect',
-                  icon: Icon(
-                    Icons.link_off_rounded,
-                    color: Colors.white,
-                    size: 14,
-                  ),
+                  icon: const ZZDeskIcon(ZZDeskGlyph.close,
+                      color: Colors.white, size: 14),
                   textColor: Colors.white),
             ),
           ],
@@ -1005,7 +1011,7 @@ class _CmControlPanel extends StatelessWidget {
       children: [
         Expanded(
             child: buildButton(context,
-                color: MyTheme.accent,
+                color: MyTheme.brandAction,
                 onClick: handleClose,
                 text: 'Close',
                 textColor: Colors.white)),
@@ -1034,11 +1040,8 @@ class _CmControlPanel extends StatelessWidget {
             windowManager.minimize();
           },
               text: 'Accept and Elevate',
-              icon: Icon(
-                Icons.security_rounded,
-                color: Colors.white,
-                size: 14,
-              ),
+              icon: const ZZDeskIcon(ZZDeskGlyph.security,
+                  color: Colors.white, size: 14),
               textColor: Colors.white,
               tooltip: 'accept_and_elevate_btn_tooltip'),
         ),
@@ -1051,7 +1054,7 @@ class _CmControlPanel extends StatelessWidget {
                   children: [
                     buildButton(
                       context,
-                      color: MyTheme.accent,
+                      color: MyTheme.brandAction,
                       onClick: () {
                         handleAccept(context);
                         windowManager.minimize();
@@ -1088,45 +1091,48 @@ class _CmControlPanel extends StatelessWidget {
       String? tooltip,
       GestureTapDownCallback? onTapDown}) {
     assert(!(onClick == null && onTapDown == null));
-    Widget textWidget;
-    if (icon != null) {
-      textWidget = Text(
+    final textWidget = Flexible(
+      child: Text(
         translate(text),
         style: TextStyle(color: textColor),
         textAlign: TextAlign.center,
-      );
-    } else {
-      textWidget = Expanded(
-        child: Text(
-          translate(text),
-          style: TextStyle(color: textColor),
-          textAlign: TextAlign.center,
-        ),
-      );
-    }
-    final borderRadius = BorderRadius.circular(10.0);
+        softWrap: true,
+      ),
+    );
+    final borderRadius = BorderRadius.circular(8);
     final btn = Container(
-      height: 28,
-      decoration: BoxDecoration(
-          color: color, borderRadius: borderRadius, border: border),
-      child: InkWell(
-        borderRadius: borderRadius,
-        onTap: () {
-          if (onClick == null) return;
-          checkClickTime(client.id, onClick);
-        },
-        onTapDown: (details) {
-          if (onTapDown == null) return;
-          checkClickTime(client.id, () {
-            onTapDown.call(details);
-          });
-        },
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Offstage(offstage: icon == null, child: icon).marginOnly(right: 5),
-            textWidget,
-          ],
+      constraints: const BoxConstraints(minHeight: 32),
+      child: Material(
+        color: color ?? Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: borderRadius,
+          side: border is Border && border.isUniform
+              ? border.top
+              : BorderSide.none,
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          borderRadius: borderRadius,
+          onTap: () {
+            if (onClick == null) return;
+            checkClickTime(client.id, onClick);
+          },
+          onTapDown: (details) {
+            if (onTapDown == null) return;
+            checkClickTime(client.id, () {
+              onTapDown.call(details);
+            });
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (icon != null) icon.marginOnly(right: 5),
+                textWidget,
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -1208,10 +1214,9 @@ class __FileTransferLogPageState extends State<_FileTransferLogPage> {
   Widget generateCard(Widget child) {
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        borderRadius: BorderRadius.all(
-          Radius.circular(15.0),
-        ),
+        color: Theme.of(context).colorScheme.surface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Theme.of(context).dividerColor),
       ),
       child: child,
     );
@@ -1227,10 +1232,8 @@ class __FileTransferLogPageState extends State<_FileTransferLogPage> {
           children: [
             Transform.rotate(
               angle: item.action == CmFileAction.remoteToLocal ? 0 : pi,
-              child: SvgPicture.asset(
-                "assets/arrow.svg",
-                colorFilter: svgColor(Theme.of(context).tabBarTheme.labelColor),
-              ),
+              child: ZZDeskIcon(ZZDeskGlyph.chevronRight,
+                  size: 24, color: Theme.of(context).tabBarTheme.labelColor),
             ),
             Text(item.action == CmFileAction.remoteToLocal
                 ? translate('Send')
@@ -1240,30 +1243,24 @@ class __FileTransferLogPageState extends State<_FileTransferLogPage> {
       case CmFileAction.remove:
         return Column(
           children: [
-            Icon(
-              Icons.delete,
-              color: Theme.of(context).tabBarTheme.labelColor,
-            ),
+            ZZDeskIcon(ZZDeskGlyph.delete,
+                color: Theme.of(context).tabBarTheme.labelColor, size: 20),
             Text(translate('Delete'))
           ],
         );
       case CmFileAction.createDir:
         return Column(
           children: [
-            Icon(
-              Icons.create_new_folder,
-              color: Theme.of(context).tabBarTheme.labelColor,
-            ),
+            ZZDeskIcon(ZZDeskGlyph.folderPlus,
+                size: 20, color: Theme.of(context).tabBarTheme.labelColor),
             Text(translate('Create Folder'))
           ],
         );
       case CmFileAction.rename:
         return Column(
           children: [
-            Icon(
-              Icons.drive_file_move_outlined,
-              color: Theme.of(context).tabBarTheme.labelColor,
-            ),
+            ZZDeskIcon(ZZDeskGlyph.edit,
+                color: Theme.of(context).tabBarTheme.labelColor, size: 20),
             Text(translate('Rename'))
           ],
         );
@@ -1385,12 +1382,12 @@ class __FileTransferLogPageState extends State<_FileTransferLogPage> {
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            SvgPicture.asset(
-                              "assets/transfer.svg",
-                              colorFilter: svgColor(
-                                  Theme.of(context).tabBarTheme.labelColor),
-                              height: 40,
-                            ).paddingOnly(bottom: 10),
+                            ZZDeskIcon(ZZDeskGlyph.swap,
+                                    size: 40,
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant)
+                                .paddingOnly(bottom: 10),
                             Text(
                               translate("No transfers in progress"),
                               textAlign: TextAlign.center,
