@@ -434,8 +434,6 @@
 					"-framework",
 					"\"url_launcher_ios\"",
 					"-framework",
-					"\"video_player_avfoundation\"",
-					"-framework",
 					"\"wakelock_plus\"",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.zzk.zzdesk;
@@ -630,8 +628,6 @@
 					"-framework",
 					"\"url_launcher_ios\"",
 					"-framework",
-					"\"video_player_avfoundation\"",
-					"-framework",
 					"\"wakelock_plus\"",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.zzk.zzdesk;
@@ -717,8 +713,6 @@
 					"\"uni_links\"",
 					"-framework",
 					"\"url_launcher_ios\"",
-					"-framework",
-					"\"video_player_avfoundation\"",
 					"-framework",
 					"\"wakelock_plus\"",
 				);
