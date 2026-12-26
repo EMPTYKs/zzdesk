@@ -558,7 +558,7 @@ pub(crate) fn valid_candidate_addr(addr: SocketAddr) -> bool {
         IpAddr::V6(ip) => {
             !ip.is_unspecified()
                 && !ip.is_loopback()
-                && !ip.is_unicast_link_local()
+                && (ip.segments()[0] & 0xffc0) != 0xfe80
                 && !ip.is_multicast()
                 && ip.to_ipv4_mapped().is_none()
         }
