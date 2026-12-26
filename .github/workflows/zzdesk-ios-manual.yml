@@ -46,7 +46,7 @@ jobs:
 
       - name: Clear DYLD_LIBRARY_PATH
         run: echo DYLD_LIBRARY_PATH= >> $GITHUB_ENV
-        - name: Install flutter
+      - name: Install flutter
         uses: subosito/flutter-action@v2
         with:
           channel: "stable"
