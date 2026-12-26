@@ -1844,6 +1844,8 @@ pub fn cm_get_clients_length() -> usize {
 
 pub fn main_init(app_dir: String, custom_client_config: String) {
     initialize(&app_dir, &custom_client_config);
+    #[cfg(not(any(target_os = "android",target_os = "ios")))]
+    crate::ui_interface::schedule_rtc_listener_sync();
     crate::keyboard::shortcuts::reload_from_config();
 }
 

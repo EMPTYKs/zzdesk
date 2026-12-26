@@ -578,17 +578,34 @@ impl WebRTCStream {
             return Err(anyhow::anyhow!("WebRTC I/O runtime unavailable"));
         };
         let remote_endpoint = remote_endpoint.to_owned();
-        rt.spawn(Self::new_inner(remote_endpoint, force_relay, ms_timeout))
+        rt.spawn(Self::new_inner(remote_endpoint, force_relay, ms_timeout, None, false))
             .await
             .map_err(|err| anyhow::anyhow!("WebRTC setup task failed: {}", err))??
             .into_inner()
             .ok_or_else(|| anyhow::anyhow!("WebRTC setup handoff was empty"))
     }
 
+    /// Dedicated signed signaling uses an independent, random server session
+    /// namespace. An equal SDP fingerprint in a different session can never
+    /// return an existing data channel. Its ICE policy is direct-only: no TURN.
+    /// Host-only mode additionally avoids external STUN for contained tests.
+    pub async fn new_authenticated(
+        remote_endpoint: &str, session: &[u8], ms_timeout: u64, host_only: bool,
+    ) -> ResultType<Self> {
+        if session.len()!=32 {return Err(anyhow::anyhow!("Invalid authenticated RTC session"));}
+        let Some(rt)=WEBRTC_RT.as_ref() else{return Err(anyhow::anyhow!("WebRTC I/O runtime unavailable"));};
+        let namespace=BASE64_STANDARD.encode(session);
+        rt.spawn(Self::new_inner(remote_endpoint.to_owned(),false,ms_timeout,Some(namespace),host_only))
+            .await.map_err(|err|anyhow::anyhow!("WebRTC setup task failed: {}",err))??
+            .into_inner().ok_or_else(||anyhow::anyhow!("WebRTC setup handoff was empty"))
+    }
+
     async fn new_inner(
         remote_endpoint: String,
         force_relay: bool,
         ms_timeout: u64,
+        namespace: Option<String>,
+        host_only: bool,
     ) -> ResultType<NewStreamHandoff> {
         // The endpoint contains a Base64-encoded SDP with host addresses and live ICE
         // credentials. Log only its size so debug logs cannot disclose that information.
@@ -604,12 +621,16 @@ impl WebRTCStream {
 
         let mut key = Self::get_key_for_sdp_json(&remote_offer)?;
         let start_local_offer = remote_offer.is_empty();
+        let cache_key_for=|fingerprint:&str|{
+            let key=Self::cache_key(fingerprint,start_local_offer);
+            match namespace.as_ref(){Some(n)=>format!("rtc:{n}:{key}"),None=>key}
+        };
         if !key.is_empty() {
             // Claim inside the lock: `close_if_abandoned` commits under it too, so this hit
             // either registers in time to call that close off, or finds the entry already rejected.
             let cached = {
                 let sessions_lock = SESSIONS.lock().await;
-                match sessions_lock.get(&Self::cache_key(&key, start_local_offer)) {
+                match sessions_lock.get(&cache_key_for(&key)) {
                     Some(session) if session.is_reusable_for(force_relay) => {
                         Some(NewStreamHandoff::claim(session.clone()))
                     }
@@ -657,7 +678,12 @@ impl WebRTCStream {
 
         // Prepare the configuration, get ICE servers from config
         let config = RTCConfiguration {
-            ice_servers: Self::get_ice_servers(),
+            ice_servers: if host_only {Vec::new()} else if namespace.is_some() {
+                Self::get_ice_servers().into_iter().filter_map(|mut s|{
+                    s.urls.retain(|u|u.starts_with("stun:")||u.starts_with("stuns:"));
+                    (!s.urls.is_empty()).then_some(s)
+                }).collect()
+            } else {Self::get_ice_servers()},
             ice_transport_policy: if force_relay {
                 RTCIceTransportPolicy::Relay
             } else {
@@ -910,7 +936,7 @@ impl WebRTCStream {
         // Insert into the session cache, but never `await pc.close()` while holding this lock:
         // `close()` fires the peer-connection-state handler inline, which itself locks SESSIONS,
         // self-deadlocking the whole process. Resolve any duplicate off-lock.
-        let cache_key = Self::cache_key(&key, start_local_offer);
+        let cache_key = cache_key_for(&key);
         // Claim inside the lock, the insert included: with the pc cached but unclaimed, a hit
         // could take the only claim on it and release it again, closing it under this caller.
         let mut duplicate = None;
@@ -1091,6 +1117,49 @@ impl WebRTCStream {
     /// Whether the nominated pair reaches the peer over IPv6 — `None` before one is selected.
     /// The remote side on purpose: it is the address the peer is actually reached at, which the
     /// rendezvous-observed address the session is otherwise identified by cannot report.
+    /// The selected ICE pair exposes no accessor for its ID in pinned 0.13.
+    /// Extract that internal ID from its derived Debug prefix only; then use
+    /// the public typed statistics for exact actual candidate addresses.
+    /// Display is unsuitable: srflx appends related_address directly to port.
+    fn selected_pair_stats_id(pair: &webrtc::ice_transport::ice_candidate_pair::RTCIceCandidatePair) -> Option<String> {
+        let debug=format!("{pair:?}");
+        let id=debug.strip_prefix("RTCIceCandidatePair { stats_id: \"")?.split_once("\", local:")?.0;
+        if id.is_empty() || id.len()>256 || id.contains('\\') {return None;}
+        Some(id.to_owned())
+    }
+
+    fn direct_candidate_addr(c:&webrtc::stats::ICECandidateStats)->Option<SocketAddr>{
+        use webrtc::ice::{candidate::CandidateType,network_type::NetworkType};
+        if c.deleted || !matches!(c.candidate_type,CandidateType::Host|CandidateType::ServerReflexive|CandidateType::PeerReflexive)
+            || !matches!(c.network_type,NetworkType::Udp4|NetworkType::Udp6){return None;}
+        let ip=c.ip.parse::<IpAddr>().ok()?;
+        if ip.is_ipv4()!=(c.network_type==NetworkType::Udp4){return None;}
+        Some(SocketAddr::new(ip,c.port))
+    }
+
+    pub async fn selected_remote_addr(&self) -> Option<SocketAddr> {
+        use webrtc::stats::StatsReportType;
+        let dtls=self.pc.sctp().transport();
+        let ice=dtls.ice_transport();
+        let pair=ice.get_selected_candidate_pair().await?;
+        let id=Self::selected_pair_stats_id(&pair)?;
+        let report=self.pc.get_stats().await;
+        let pair_stats=report.reports.values().find_map(|s|match s {
+            StatsReportType::CandidatePair(p) if p.id==id=>Some(p),_=>None,
+        })?;
+        // Do not use nominated flags alone (stale checklist pairs retain them).
+        let local=report.reports.values().find_map(|s|match s{
+            StatsReportType::LocalCandidate(c) if c.id==pair_stats.local_candidate_id=>Some(c),_=>None,
+        })?;
+        let remote=report.reports.values().find_map(|s|match s{
+            StatsReportType::RemoteCandidate(c) if c.id==pair_stats.remote_candidate_id=>Some(c),_=>None,
+        })?;
+        Self::direct_candidate_addr(local)?;
+        let addr=Self::direct_candidate_addr(remote)?;
+        if Self::selected_pair_stats_id(&ice.get_selected_candidate_pair().await?)?!=id{return None;}
+        Some(addr)
+    }
+
     pub async fn is_remote_ipv6(&self) -> Option<bool> {
         let dtls = self.pc.sctp().transport();
         let pair = dtls.ice_transport().get_selected_candidate_pair().await?;
@@ -2539,7 +2608,7 @@ IHR5cCBzcmZseCByYWRkciAwLjAuMC4wIHJwb3J0IDY0MDA4XHJcbmE9ZW5kLW9mLWNhbmRpZGF0ZXNc
         let builder = WEBRTC_RT
             .as_ref()
             .expect("WebRTC I/O runtime")
-            .spawn(WebRTCStream::new_inner(String::new(), false, 20000))
+            .spawn(WebRTCStream::new_inner(String::new(), false, 20000, None, false))
             .await
             .expect("setup task")
             .expect("offerer builds");
@@ -2579,7 +2648,7 @@ IHR5cCBzcmZseCByYWRkciAwLjAuMC4wIHJwb3J0IDY0MDA4XHJcbmE9ZW5kLW9mLWNhbmRpZGF0ZXNc
         let builder = WEBRTC_RT
             .as_ref()
             .expect("WebRTC I/O runtime")
-            .spawn(WebRTCStream::new_inner(String::new(), false, 20000))
+            .spawn(WebRTCStream::new_inner(String::new(), false, 20000, None, false))
             .await
             .expect("setup task")
             .expect("offerer builds");
@@ -2840,5 +2909,27 @@ IHR5cCBzcmZseCByYWRkciAwLjAuMC4wIHJwb3J0IDY0MDA4XHJcbmE9ZW5kLW9mLWNhbmRpZGF0ZXNc
         timeout(Duration::from_secs(40), connect)
             .await
             .expect("concurrent WebRTC sends did not complete in time");
+    }
+}
+
+#[cfg(test)]
+mod authenticated_selected_pair_tests {
+    use super::*;
+    use webrtc::{ice::{candidate::CandidateType,network_type::NetworkType}, ice_transport::{ice_candidate::RTCIceCandidate,ice_candidate_pair::RTCIceCandidatePair},stats::{ICECandidateStats,RTCStatsType}};
+    #[test]
+    fn typed_srflx_host_and_relay_fixture() {
+        let local=RTCIceCandidate{stats_id:"local-host".into(),address:"192.168.3.10".into(),port:50000,..Default::default()};
+        let remote=RTCIceCandidate{stats_id:"remote-srflx".into(),address:"198.51.100.7".into(),port:54321,related_address:"192.168.3.20".into(),related_port:50001,..Default::default()};
+        let pair=RTCIceCandidatePair::new(local,remote);
+        assert_eq!(WebRTCStream::selected_pair_stats_id(&pair).as_deref(),Some("local-host-remote-srflx"));
+        let mut stats=ICECandidateStats{timestamp:tokio::time::Instant::now(),stats_type:RTCStatsType::RemoteCandidate,id:"remote-srflx".into(),
+            candidate_type:CandidateType::ServerReflexive,deleted:false,ip:"198.51.100.7".into(),network_type:NetworkType::Udp4,port:54321,
+            priority:1,relay_protocol:String::new(),url:String::new()};
+        assert_eq!(WebRTCStream::direct_candidate_addr(&stats).unwrap(),"198.51.100.7:54321".parse().unwrap());
+        stats.candidate_type=CandidateType::Host;stats.ip="2001:db8::1".into();stats.network_type=NetworkType::Udp6;
+        assert_eq!(WebRTCStream::direct_candidate_addr(&stats).unwrap(),"[2001:db8::1]:54321".parse().unwrap());
+        stats.candidate_type=CandidateType::Relay;assert!(WebRTCStream::direct_candidate_addr(&stats).is_none());
+        stats.candidate_type=CandidateType::Host;stats.network_type=NetworkType::Tcp6;assert!(WebRTCStream::direct_candidate_addr(&stats).is_none());
+        stats.network_type=NetworkType::Udp4;assert!(WebRTCStream::direct_candidate_addr(&stats).is_none());
     }
 }

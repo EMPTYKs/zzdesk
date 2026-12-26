@@ -1346,11 +1346,23 @@ pub fn get_ipv6_punch_enabled() -> bool {
     )
 }
 
-pub fn get_webrtc_enabled() -> bool {
+pub fn get_webrtc_requested() -> bool {
     config::option2bool(
         keys::OPTION_ENABLE_WEBRTC,
         &get_local_option(keys::OPTION_ENABLE_WEBRTC),
     )
+}
+
+// Native WebRTC needs authenticated rendezvous and peer signaling. The
+// current OSS server protocol has no signed capability confirming that
+// support; the client must neither claim it nor start speculative ICE.
+// Dedicated authenticated signaling uses rtc_signaling instead; legacy offer path stays disabled.
+pub(crate) fn legacy_webrtc_signaling_available() -> bool {
+    false
+}
+
+pub fn legacy_webrtc_enabled() -> bool {
+    get_webrtc_requested() && legacy_webrtc_signaling_available()
 }
 
 pub fn get_local_option(key: &str) -> String {
@@ -2159,10 +2171,12 @@ pub fn decode64<T: AsRef<[u8]>>(input: T) -> Result<Vec<u8>, base64::DecodeError
 }
 
 pub async fn get_key(sync: bool) -> String {
+    Config::migrate_managed_101_public_pin();
+    let endpoint = Config::get_rendezvous_server();
     #[cfg(windows)]
     if let Ok(lic) = crate::platform::windows::get_license_from_exe_name() {
         if !lic.key.is_empty() {
-            return lic.key;
+            return config::effective_managed_101_pin(&lic.host, &lic.key);
         }
     }
     #[cfg(target_os = "ios")]
@@ -2174,8 +2188,9 @@ pub async fn get_key(sync: bool) -> String {
         let mut options = crate::ipc::get_options_async().await;
         options.remove("key").unwrap_or_default()
     };
+    key = config::effective_managed_101_pin(&endpoint, &key);
     if key.is_empty() {
-        key = config::RS_PUB_KEY.to_owned();
+        key = config::LEGACY_ZZDESK_101_RS_PUB_KEY.to_owned();
     }
     key
 }
@@ -2297,7 +2312,7 @@ async fn secure_tcp_impl(conn: &mut Stream, key: &str, log_on_success: bool) -> 
     // as WebSocket Secure (wss://) already provides transport layer encryption.
     // This doesn't affect the end-to-end encryption between clients,
     // it only avoids redundant encryption between client and server.
-    if use_ws() {
+    if conn.has_verified_websocket_tls() {
         return Ok(());
     }
     key_exchange(conn, key, log_on_success).await.map(|_| ())
@@ -2385,7 +2400,7 @@ pub async fn secure_tcp(conn: &mut Stream, key: &str) -> ResultType<()> {
 /// `secure_tcp` keeps tolerating such a server, which the paths from before the exchange depend
 /// on. WebSocket is treated as `secure_tcp` treats it, as a transport that is encrypted already.
 pub async fn secure_tcp_required(conn: &mut Stream, key: &str) -> ResultType<()> {
-    if use_ws() {
+    if conn.has_verified_websocket_tls() {
         return Ok(());
     }
     // The API proxy opens a new connection for every heartbeat.
@@ -2928,6 +2943,8 @@ fn punch_tid(packet: &[u8], tag: &[u8; 4]) -> Option<u64> {
 /// shorter than its header. A listener that stopped here would go mute while a peer whose own
 /// probe or answer was lost - the normal state of a hole that is still opening - kept probing an
 /// endpoint that works, until it timed out. So the listener stops on the peer's first real packet.
+pub(crate) const UDP_PUNCH_MAX_TIME: Duration = Duration::from_secs(3);
+
 pub async fn punch_udp(
     socket: Arc<UdpSocket>,
     listen: bool,
@@ -2943,7 +2960,7 @@ pub async fn punch_udp(
     // Both ends start within one rendezvous round trip of each other and the acknowledgement is
     // one peer round trip, so a pair that has not answered in this long is not going to. The old
     // 20s came from having no way to tell "not yet" from "never".
-    const MAX_TIME: Duration = Duration::from_secs(3);
+
     let mut probes_sent = 0u32;
     let mut probes_seen = 0u32;
     let mut acked = false;
@@ -2955,7 +2972,7 @@ pub async fn punch_udp(
     // peer that keeps the receive side ready restarts a relative timer before it can fire. That
     // both defeats MAX_TIME and starves the retransmit, and the peer decides the rate - an
     // old-build peer's empty datagrams match no arm below and loop without even a pause.
-    let deadline = tm + MAX_TIME;
+    let deadline = tm + UDP_PUNCH_MAX_TIME;
     let mut next_probe = tm + retry_interval;
 
     loop {

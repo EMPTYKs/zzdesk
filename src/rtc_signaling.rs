@@ -1,0 +1,1274 @@
+//! Dedicated authenticated RTC rendezvous. The legacy PunchHole/ICE signaling is never enabled.
+use hbb_common::tokio::{self, time::timeout};
+use hbb_common::{
+    anyhow::{anyhow, bail},
+    bytes::Bytes,
+    config::{self, Config},
+    log,
+    protobuf::Message as _,
+    rendezvous_proto::{RendezvousMessage, RtcControl},
+    sodiumoxide::{crypto::sign, randombytes},
+    webrtc::WebRTCStream,
+    websocket::WsFramedStream,
+    ResultType, Stream,
+};
+use std::{
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
+
+const VERSION: u32 = 1;
+const CAP: u64 = 1;
+const CAP_DURATION:u64=2;
+const HELLO: u32 = 1;
+const CHALLENGE: u32 = 2;
+const PROVE: u32 = 3;
+const READY: u32 = 4;
+const OPEN: u32 = 5;
+const INVITE: u32 = 6;
+const OFFER: u32 = 7;
+const ANSWER: u32 = 8;
+const ICE: u32 = 9;
+const CLOSE: u32 = 10;
+const ERROR: u32 = 11;
+const PING: u32 = 12;
+const CONTROLLER: u32 = 1;
+const CONTROLLED: u32 = 2;
+const MAX_SDP: usize = 16384;
+const MAX_ICE: usize = 2048;
+const MAX_CANDIDATES: u32 = 64;
+const HANDSHAKE_MS: u64 = 1500;
+const ATTEMPT_MS: u64 = 10_000;
+pub(crate) const MAX_ATTEMPT_MS:u64=60_000;
+pub(crate) fn requested_attempt_ms(sole:bool,grace_ms:u64)->u64{
+    if sole {grace_ms.clamp(ATTEMPT_MS,MAX_ATTEMPT_MS)}else{ATTEMPT_MS}
+}
+fn agreed_attempt_ms(payload:&[u8],caps:u64,max_requested:Option<u64>)->ResultType<u64>{
+    let agreed=if caps&CAP_DURATION!=0 {
+        let bytes:[u8;4]=payload.try_into().map_err(|_|anyhow!("RTC invalid signed duration"))?;
+        u32::from_be_bytes(bytes) as u64
+    }else{if !payload.is_empty(){bail!("RTC unexpected legacy duration");} ATTEMPT_MS};
+    if !(ATTEMPT_MS..=MAX_ATTEMPT_MS).contains(&agreed) || max_requested.is_some_and(|v|agreed>v){bail!("RTC signed duration outside requested bounds");}
+    Ok(agreed)
+}
+
+fn nonce() -> Bytes {
+    randombytes::randombytes(32).into()
+}
+
+/// Canonical frame is independent of protobuf serialization/field ordering.
+fn canonical(m: &RtcControl) -> Vec<u8> {
+    let mut out = b"ZZDesk/RtcControl/v1\0".to_vec();
+    let fields: [&[u8]; 16] = [
+        &m.version.to_be_bytes(),
+        &m.kind.to_be_bytes(),
+        m.peer_id.as_bytes(),
+        m.target_id.as_bytes(),
+        &m.nonce,
+        &m.channel,
+        &m.challenge,
+        &m.session,
+        &m.role.to_be_bytes(),
+        &m.seq.to_be_bytes(),
+        &m.payload,
+        &m.peer_pk,
+        &m.capabilities.to_be_bytes(),
+        m.reason.as_bytes(),
+        &m.other_channel,
+        &m.signed_id_pk,
+    ];
+    for f in fields {
+        out.extend_from_slice(&(f.len() as u32).to_be_bytes());
+        out.extend_from_slice(f);
+    }
+    out
+}
+fn sign_frame(m: &mut RtcControl, sk: &sign::SecretKey) {
+    m.signature = sign::sign_detached(&canonical(m), sk)
+        .to_bytes()
+        .to_vec()
+        .into();
+}
+fn verify(m: &RtcControl, pk: &sign::PublicKey) -> bool {
+    sign::Signature::from_bytes(&m.signature)
+        .map(|s| sign::verify_detached(&s, &canonical(m), pk))
+        .unwrap_or(false)
+}
+
+// Only the selected configured server's host and intended TLS port are eligible.
+// No user-controlled redirect, raw WS, proxy bypass or arbitrary signal destination.
+fn endpoint(host: &str) -> Option<String> {
+    let explicit = host.starts_with("wss://");
+    if host.contains("://") && !explicit {
+        return None;
+    }
+    let raw = if explicit {
+        host.to_owned()
+    } else {
+        format!("https://{}", host)
+    };
+    let u = url::Url::parse(&raw).ok()?;
+    if !u.username().is_empty()
+        || u.password().is_some()
+        || u.query().is_some()
+        || u.fragment().is_some()
+    {
+        return None;
+    }
+    if explicit && u.path() != "/ws/id" {
+        return None;
+    }
+    if !explicit && u.path() != "/" {
+        return None;
+    }
+    let h = u.host()?;
+    let authority = match h {
+        url::Host::Ipv6(ip) => format!("[{}]", ip),
+        _ => h.to_string(),
+    };
+    let port = if explicit {
+        u.port().unwrap_or(443)
+    } else {
+        Config::get_option(config::keys::OPTION_WEBSOCKET_PORT)
+            .parse::<u16>()
+            .ok()
+            .filter(|v| *v > 0)
+            .unwrap_or(443)
+    };
+    Some(format!("wss://{authority}:{port}/ws/rtc"))
+}
+fn keys() -> ResultType<(String, sign::PublicKey, sign::SecretKey)> {
+    let (sk, pk) = Config::get_existing_key_pair()
+        .ok_or_else(|| anyhow!("RTC device identity not registered"))?;
+    let id = Config::get_id();
+    if id.is_empty() {
+        bail!("RTC device identity unavailable");
+    }
+    let sk =
+        sign::SecretKey::from_slice(&sk).ok_or_else(|| anyhow!("invalid RTC device identity"))?;
+    let pk =
+        sign::PublicKey::from_slice(&pk).ok_or_else(|| anyhow!("invalid RTC device identity"))?;
+    Ok((id, pk, sk))
+}
+struct Channel {
+    stream: Stream,
+    root: sign::PublicKey,
+    own_id: String,
+    role: u32,
+    channel: Bytes,
+    sk: sign::SecretKey,
+    ctl_seq: u32,
+    pending_ping: Option<RtcControl>,
+    capabilities:u64,
+    requested_open_ms:u64,
+}
+impl Channel {
+    async fn send(&mut self, m: RtcControl) -> ResultType<()> {
+        let mut msg = RendezvousMessage::new();
+        msg.set_rtc_control(m);
+        self.stream.send(&msg).await
+    }
+    async fn recv(&mut self) -> ResultType<RtcControl> {
+        let b = self
+            .stream
+            .next()
+            .await
+            .ok_or_else(|| anyhow!("RTC signaling closed"))??;
+        if b.len() > MAX_SDP + 4096 {
+            bail!("RTC signal too large");
+        }
+        let mut m = RendezvousMessage::parse_from_bytes(&b)?;
+        if !m.has_rtc_control() {
+            bail!("not an RTC signal");
+        }
+        let m = m.take_rtc_control();
+        if m.version != VERSION {
+            bail!("unsupported RTC version");
+        }
+        Ok(m)
+    }
+    async fn connect(host: &str, key: &str, role: u32) -> ResultType<Self> {
+        if Config::is_proxy() {
+            bail!("RTC unavailable through explicit proxy");
+        }
+        let endpoint = endpoint(host).ok_or_else(|| anyhow!("no valid RTC WSS route"))?;
+        let root =
+            crate::get_rs_pk(key).ok_or_else(|| anyhow!("RTC requires pinned server identity"))?;
+        let (own_id, pk, sk) = keys()?;
+        Self::connect_identity(&endpoint, root, own_id, pk, sk, role).await
+    }
+    async fn connect_identity(
+        endpoint:&str,root:sign::PublicKey,own_id:String,pk:sign::PublicKey,sk:sign::SecretKey,role:u32,
+    )->ResultType<Self>{
+        // New duration negotiation is optional. A legacy server rejecting the
+        // new HELLO may be retried once with the same strict TLS & pinned proof.
+        match Self::connect_identity_with_cap(endpoint,root,own_id.clone(),pk,sk.clone(),role,CAP_DURATION).await {
+            Ok(ch)=>Ok(ch),
+            Err(_)=>{log::debug!("RTC duration capability unavailable; bounded legacy signaling retry");Self::connect_identity_with_cap(endpoint,root,own_id,pk,sk,role,0).await}
+        }
+    }
+    async fn connect_identity_with_cap(
+        endpoint: &str,
+        root: sign::PublicKey,
+        own_id: String,
+        pk: sign::PublicKey,
+        sk: sign::SecretKey,
+        role: u32,
+        requested_cap:u64,
+    ) -> ResultType<Self> {
+        if !matches!(requested_cap,0|CAP_DURATION){bail!("RTC unsupported capability request");}
+        let ws = WsFramedStream::new(endpoint, None, HANDSHAKE_MS).await?;
+        let mut stream = Stream::WebSocket(ws);
+        if !stream.has_verified_websocket_tls() {
+            bail!("RTC requires verified TLS");
+        }
+        log::info!("RTC signaling: strict TLS verified, role={}",role);
+        stream.set_max_packet_length(MAX_SDP + 4096);
+        let mut ch = Self {
+            stream,
+            root,
+            own_id,
+            role,
+            channel: Bytes::new(),
+            sk,
+            ctl_seq: 0,
+            pending_ping: None,
+            capabilities:CAP|requested_cap,
+            requested_open_ms:ATTEMPT_MS,
+        };
+        let hello = RtcControl {
+            version: VERSION,
+            kind: HELLO,
+            peer_id: ch.own_id.clone(),
+            role,
+            nonce: nonce(),
+            capabilities:requested_cap,
+            ..Default::default()
+        };
+        ch.send(hello.clone()).await?;
+        log::info!("RTC signaling: HELLO sent, role={}",role);
+        let challenge = ch.recv().await?;
+        let expected = RtcControl {
+            version: VERSION,
+            kind: CHALLENGE,
+            peer_id: ch.own_id.clone(),
+            role,
+            nonce: hello.nonce,
+            channel: challenge.channel.clone(),
+            challenge: challenge.challenge.clone(),
+            peer_pk: pk.0.to_vec().into(),
+            capabilities: CAP|requested_cap,
+            ..Default::default()
+        };
+        if challenge.channel.len() != 32
+            || challenge.challenge.len() != 32
+            || canonical(&challenge) != canonical(&expected)
+            || !verify(&challenge, &ch.root)
+        {
+            bail!("RTC server capability/challenge not authenticated");
+        }
+        log::info!("RTC signaling: signed CHALLENGE verified, role={}",role);
+        ch.channel = challenge.channel.clone();
+        let mut prove = expected;
+        prove.kind = PROVE;
+        sign_frame(&mut prove, &ch.sk);
+        ch.send(prove.clone()).await?;
+        log::info!("RTC signaling: signed PROVE sent, role={}",role);
+        let ready = ch.recv().await?;
+        prove.kind = READY;
+        if canonical(&ready) != canonical(&prove) || !verify(&ready, &ch.root) {
+            bail!("RTC server did not authenticate endpoint");
+        }
+        Ok(ch)
+    }
+    fn accept_ping(&mut self, m: &RtcControl) -> ResultType<()> {
+        let expected = self
+            .pending_ping
+            .as_ref()
+            .ok_or_else(|| anyhow!("unsolicited RTC heartbeat"))?;
+        if canonical(m) != canonical(expected) || !verify(m, &self.root) {
+            bail!("RTC heartbeat mismatch");
+        }
+        self.pending_ping = None;
+        Ok(())
+    }
+    fn open(&mut self,target:String,nonce:Bytes,requested_ms:u64)->ResultType<RtcControl>{
+        if !(ATTEMPT_MS..=MAX_ATTEMPT_MS).contains(&requested_ms){bail!("RTC invalid duration preference");}
+        self.requested_open_ms=if self.capabilities&CAP_DURATION!=0 {requested_ms}else{ATTEMPT_MS};
+        let mut m=self.control(OPEN,target,nonce)?;
+        if self.requested_open_ms>ATTEMPT_MS {
+            m.payload=(self.requested_open_ms as u32).to_be_bytes().to_vec().into();
+            sign_frame(&mut m,&self.sk);
+        }
+        Ok(m)
+    }
+    fn control(&mut self, kind: u32, target_id: String, nonce: Bytes) -> ResultType<RtcControl> {
+        let mut m = RtcControl {
+            version: VERSION,
+            kind,
+            peer_id: self.own_id.clone(),
+            target_id,
+            nonce,
+            channel: self.channel.clone(),
+            role: self.role,
+            seq: self.ctl_seq,
+            ..Default::default()
+        };
+        self.ctl_seq = self
+            .ctl_seq
+            .checked_add(1)
+            .ok_or_else(|| anyhow!("RTC control sequence overflow"))?;
+        sign_frame(&mut m, &self.sk);
+        Ok(m)
+    }
+}
+struct Session {
+    id: Bytes,
+    own: String,
+    other: String,
+    channel: Bytes,
+    other_channel: Bytes,
+    role: u32,
+    other_pk: sign::PublicKey,
+    signed_id_pk: Vec<u8>,
+    send_seq: u32,
+    recv_seq: u32,
+    received_candidates: u32,
+    attempt_ms:u64,
+}
+impl Session {
+    fn invite(
+        ch: &Channel,
+        m: &RtcControl,
+        target: Option<&str>,
+        open_nonce: Option<&Bytes>,
+    ) -> ResultType<Self> {
+        if m.kind != INVITE
+            || m.role != ch.role
+            || m.channel != ch.channel
+            || m.session.len() != 32
+            || m.other_channel.len() != 32
+            || m.other_channel == ch.channel
+            || m.nonce.len() != 32
+            || !verify(m, &ch.root)
+            || m.peer_id == m.target_id
+            || (ch.role == CONTROLLER
+                && (m.peer_id != ch.own_id
+                    || Some(m.target_id.as_str()) != target
+                    || open_nonce != Some(&m.nonce)))
+            || (ch.role == CONTROLLED && m.target_id != ch.own_id)
+        {
+            bail!("invalid RTC session invitation");
+        }
+        let other = if ch.role == CONTROLLER {
+            m.target_id.clone()
+        } else {
+            m.peer_id.clone()
+        };
+        let (id, pk) = crate::decode_id_pk(&m.signed_id_pk, &ch.root)?;
+        if id != other || m.peer_pk.as_ref() != pk.as_slice() {
+            bail!("RTC invitation peer identity mismatch");
+        }
+        let attempt_ms=agreed_attempt_ms(&m.payload,ch.capabilities,
+            (ch.role==CONTROLLER).then_some(ch.requested_open_ms))?;
+        Ok(Self {
+            id: m.session.clone(),
+            own: ch.own_id.clone(),
+            other,
+            channel: ch.channel.clone(),
+            other_channel: m.other_channel.clone(),
+            role: ch.role,
+            other_pk: sign::PublicKey(pk),
+            signed_id_pk: m.signed_id_pk.to_vec(),
+            send_seq: 0,
+            recv_seq: 0,
+            received_candidates: 0,
+            attempt_ms,
+        })
+    }
+    fn outgoing(
+        &mut self,
+        kind: u32,
+        payload: Bytes,
+        sk: &sign::SecretKey,
+    ) -> ResultType<RtcControl> {
+        let mut m = RtcControl {
+            version: VERSION,
+            kind,
+            peer_id: self.own.clone(),
+            target_id: self.other.clone(),
+            channel: self.channel.clone(),
+            other_channel: self.other_channel.clone(),
+            session: self.id.clone(),
+            role: self.role,
+            seq: self.send_seq,
+            payload,
+            ..Default::default()
+        };
+        self.send_seq = self
+            .send_seq
+            .checked_add(1)
+            .ok_or_else(|| anyhow!("RTC session sequence overflow"))?;
+        sign_frame(&mut m, sk);
+        Ok(m)
+    }
+    fn incoming(&mut self, m: &RtcControl) -> ResultType<()> {
+        let opposite = if self.role == CONTROLLER {
+            CONTROLLED
+        } else {
+            CONTROLLER
+        };
+        if m.session != self.id
+            || m.peer_id != self.other
+            || m.target_id != self.own
+            || m.channel != self.other_channel
+            || m.other_channel != self.channel
+            || m.role != opposite
+            || m.seq != self.recv_seq
+            || !verify(m, &self.other_pk)
+        {
+            bail!("RTC peer signature/session/sequence mismatch");
+        }
+        self.recv_seq = self
+            .recv_seq
+            .checked_add(1)
+            .ok_or_else(|| anyhow!("RTC receive sequence overflow"))?;
+        if m.kind == ICE {
+            self.received_candidates += 1;
+            if self.received_candidates > MAX_CANDIDATES {
+                bail!("RTC candidate budget exceeded");
+            }
+        }
+        Ok(())
+    }
+}
+fn sdp(payload: &[u8], kind: u32) -> ResultType<&str> {
+    if payload.len() > MAX_SDP {
+        bail!("RTC SDP too large");
+    }
+    let endpoint = std::str::from_utf8(payload)?;
+    let encoded = endpoint
+        .strip_prefix("webrtc://")
+        .ok_or_else(|| anyhow!("invalid RTC SDP envelope"))?;
+    let decoded = crate::decode64(encoded)?;
+    let json: serde_json::Value = serde_json::from_slice(&decoded)?;
+    let kind_str = if kind == OFFER {
+        "offer"
+    } else if kind == ANSWER {
+        "answer"
+    } else {
+        bail!("invalid RTC SDP kind")
+    };
+    if json.get("type").and_then(|v| v.as_str()) != Some(kind_str) {
+        bail!("RTC SDP type mismatch");
+    }
+    let s = json
+        .get("sdp")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("invalid RTC SDP"))?;
+    let mut media = s.lines().filter(|l| l.trim_start().starts_with("m="));
+    if !media
+        .next()
+        .is_some_and(|m| m.starts_with("m=application ") && m.ends_with("webrtc-datachannel"))
+        || media.next().is_some()
+    {
+        bail!("RTC requires exactly one data channel media line");
+    }
+    if !s.lines().any(|l| l.starts_with("a=fingerprint:sha-256 ")) {
+        bail!("RTC SDP lacks SHA-256 DTLS fingerprint");
+    }
+    if s.lines().any(|l| {
+        l.trim_start().starts_with("a=candidate:")
+            || l.trim_start().starts_with("a=remote-candidates:")
+    }) {
+        bail!("RTC SDP contains unvalidated ICE candidates");
+    }
+    Ok(endpoint)
+}
+fn candidate(payload: &[u8]) -> Option<&str> {
+    if payload.len() > MAX_ICE {
+        return None;
+    }
+    let json = std::str::from_utf8(payload).ok()?;
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let c = v.get("candidate")?.as_str()?;
+    let f: Vec<_> = c.split_ascii_whitespace().collect();
+    if f.len() < 8
+        || !f[0].starts_with("candidate:")
+        || f[1] != "1"
+        || !f[2].eq_ignore_ascii_case("udp")
+        || f[6] != "typ"
+        || !matches!(f[7], "host" | "srflx" | "prflx")
+    {
+        return None;
+    }
+    let ip = f[4].parse::<IpAddr>().ok()?;
+    let port = f[5].parse::<u16>().ok()?;
+    if !valid_candidate_addr(SocketAddr::new(ip, port)) {
+        return None;
+    }
+    Some(json)
+}
+#[derive(Debug,Default)]
+struct IceCandidateCounts {
+    host_v4:u32,host_v6:u32,srflx_v4:u32,srflx_v6:u32,prflx_v4:u32,prflx_v6:u32,rejected:u32,
+}
+impl IceCandidateCounts {
+    fn observe<'a>(&mut self,payload:&'a[u8])->Option<&'a str>{
+        let Some(json)=candidate(payload) else {self.rejected+=1;return None;};
+        // Existing validator already checked these exact fields. Re-read only
+        // address family/type for privacy-safe aggregate diagnostics.
+        let value:serde_json::Value=serde_json::from_str(json).ok()?;
+        let fields:Vec<_>=value.get("candidate")?.as_str()?.split_ascii_whitespace().collect();
+        let v6=matches!(fields[4].parse::<IpAddr>().ok()?,IpAddr::V6(_));
+        let count=match (fields[7],v6){
+            ("host",false)=>&mut self.host_v4,("host",true)=>&mut self.host_v6,
+            ("srflx",false)=>&mut self.srflx_v4,("srflx",true)=>&mut self.srflx_v6,
+            ("prflx",false)=>&mut self.prflx_v4,("prflx",true)=>&mut self.prflx_v6,
+            _=>{self.rejected+=1;return None;}
+        };
+        *count+=1;Some(json)
+    }
+}
+#[derive(Debug,Default)]
+struct RtcIceDiagnostics {
+    controller:bool,local:IceCandidateCounts,remote:IceCandidateCounts,
+    local_sent:u32,remote_added:u32,local_complete:bool,signed_sdp_ready:bool,verified_direct:bool,
+}
+impl Drop for RtcIceDiagnostics {
+    fn drop(&mut self){
+        // Counts only, emitted once even on timeout/cancellation. No peer ID,
+        // candidate IP/port, SDP, session nonce, signature or key logged.
+        log::info!("RTC ICE summary {:?}",self);
+    }
+}
+pub(crate) fn valid_candidate_addr(addr: SocketAddr) -> bool {
+    if addr.port() < 1024 {
+        return false;
+    }
+    match addr.ip() {
+        IpAddr::V4(ip) => {
+            !ip.is_unspecified()
+                && !ip.is_loopback()
+                && !ip.is_link_local()
+                && !ip.is_multicast()
+                && !ip.is_broadcast()
+                && ip.octets()[0] != 0
+        }
+        IpAddr::V6(ip) => {
+            !ip.is_unspecified()
+                && !ip.is_loopback()
+                && !ip.is_unicast_link_local()
+                && !ip.is_multicast()
+                && ip.to_ipv4_mapped().is_none()
+        }
+    }
+}
+pub(crate) struct RtcGuard(Option<WebRTCStream>);
+impl Drop for RtcGuard {
+    fn drop(&mut self) {
+        if let Some(s) = self.0.take() {
+            s.close_detached();
+        }
+    }
+}
+impl RtcGuard {
+    pub(crate) fn for_stream(stream:&Stream)->Self {
+        match stream {Stream::WebRTC(s)=>Self(Some(s.clone())),_=>Self(None)}
+    }
+    fn stream(&self) -> &WebRTCStream {
+        self.0.as_ref().expect("RTC stream guard")
+    }
+    fn adopt(mut self) -> WebRTCStream {
+        self.0.take().expect("RTC stream guard")
+    }
+}
+
+async fn signal_send(
+    ch: &mut Channel,
+    s: &mut Session,
+    kind: u32,
+    payload: Bytes,
+) -> ResultType<()> {
+    let msg = s.outgoing(kind, payload, &ch.sk)?;
+    ch.send(msg).await
+}
+async fn next_session(ch: &mut Channel, s: &mut Session) -> ResultType<RtcControl> {
+    loop {
+        let m = ch.recv().await?;
+        if m.kind == PING {
+            ch.accept_ping(&m)?;
+            continue;
+        }
+        if m.kind == ERROR {
+            if m.channel == ch.channel
+                && m.role == ch.role
+                && verify(&m, &ch.root)
+                && (m.session.is_empty() || m.session == s.id)
+            {
+                bail!("RTC signaling refused");
+            }
+            continue;
+        }
+        if m.session != s.id {
+            continue;
+        }
+        s.incoming(&m)?;
+        if m.kind == CLOSE {
+            bail!("RTC peer closed signaling");
+        }
+        return Ok(m);
+    }
+}
+async fn negotiate(
+    ch: &mut Channel,
+    s: &mut Session,
+    offerer: bool,
+    host_only: bool,
+) -> ResultType<WebRTCStream> {
+    let mut diagnostics=RtcIceDiagnostics::default(); diagnostics.controller=offerer;
+    let attempt_ms=s.attempt_ms;
+    let mut heartbeat=tokio::time::interval(Duration::from_secs(15));
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    heartbeat.tick().await;
+    let guard = if offerer {
+        RtcGuard(Some(
+            WebRTCStream::new_authenticated("", &s.id, attempt_ms, host_only).await?,
+        ))
+    } else {
+        let offer = next_session(ch, s).await?;
+        if offer.kind != OFFER {
+            bail!("RTC expected peer offer");
+        }
+        RtcGuard(Some(
+            WebRTCStream::new_authenticated(
+                sdp(&offer.payload, OFFER)?,
+                &s.id,
+                attempt_ms,
+                host_only,
+            )
+            .await?,
+        ))
+    };
+    let local = guard.stream().local_endpoint().as_bytes().to_vec();
+    sdp(&local, if offerer { OFFER } else { ANSWER })?;
+    signal_send(ch, s, if offerer { OFFER } else { ANSWER }, local.into()).await?;
+    log::debug!("RTC signed SDP sent; controller={}",offerer);
+    let mut ice_rx = guard
+        .stream()
+        .take_local_ice_rx()
+        .ok_or_else(|| anyhow!("RTC ICE receiver already used"))?;
+    let mut sent = 0u32;
+    let mut answer_ready = !offerer;
+    diagnostics.signed_sdp_ready=answer_ready;
+    let mut local_ice_open = true;
+    let mut waiting = guard.stream().clone();
+    let wait = async move { waiting.wait_connected(attempt_ms).await };
+    tokio::pin!(wait);
+    loop {
+        // A nominated candidate only wins after signed SDP, remote DTLS and real direct pair.
+        tokio::select! {
+            biased;
+            result=&mut wait, if answer_ready=>{
+                result?;
+                if guard.stream().is_relayed().await!=Some(false){bail!("RTC direct ICE pair not verified");}
+                let addr=guard.stream().selected_remote_addr().await.ok_or_else(||anyhow!("RTC nominated peer address unavailable"))?;
+                if !valid_candidate_addr(addr){bail!("unsafe RTC nominated address");}
+                diagnostics.verified_direct=true;
+                return Ok(guard.adopt());
+            }
+            _=heartbeat.tick()=>{
+                if ch.pending_ping.is_some(){bail!("RTC heartbeat timed out during negotiation");}
+                let ping=ch.control(PING,String::new(),Bytes::new())?;
+                ch.send(ping.clone()).await?;
+                ch.pending_ping=Some(ping);
+            }
+            msg=next_session(ch,s)=>{
+                let msg=msg?;
+                if !answer_ready {
+                    if msg.kind!=ANSWER {bail!("RTC expected peer answer");}
+                    guard.stream().set_remote_endpoint(sdp(&msg.payload,ANSWER)?).await?;
+                    answer_ready=true;
+                    diagnostics.signed_sdp_ready=true;
+                    log::debug!("RTC signed answer accepted; awaiting ICE/DTLS");
+                }else if msg.kind==ICE{
+                    if let Some(c)=diagnostics.remote.observe(&msg.payload){
+                        guard.stream().add_remote_ice_candidate(c).await?;
+                        diagnostics.remote_added+=1;
+                    }
+                }else{bail!("unexpected RTC signal");}
+            }
+            ice=ice_rx.recv(),if local_ice_open && sent<MAX_CANDIDATES=>{
+                match ice {
+                    None=>{local_ice_open=false;diagnostics.local_complete=true;},
+                    Some(c)=>if diagnostics.local.observe(c.as_bytes()).is_some(){
+                        signal_send(ch,s,ICE,c.into_bytes().into()).await?;
+                        sent+=1;diagnostics.local_sent+=1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Set only after positively authenticated server and peer invitation; native
+/// fallback must not wait on DNS, TLS or an unsupported peer.
+pub(crate) async fn connect_controller(
+    host: &str,
+    key: &str,
+    target: &str,
+    ready: tokio::sync::watch::Sender<bool>,
+    requested_ms:u64,
+) -> ResultType<(Stream, Option<Vec<u8>>)> {
+    let requested_ms=requested_ms.clamp(ATTEMPT_MS,MAX_ATTEMPT_MS);
+    timeout(Duration::from_millis(requested_ms), async {
+        log::info!("RTC controller: starting verified signaling");
+        let mut ch = timeout(
+            Duration::from_millis(HANDSHAKE_MS),
+            Channel::connect(host, key, CONTROLLER),
+        )
+        .await.map_err(|_| anyhow!("RTC controller authentication deadline"))?
+        .map_err(|_| anyhow!("RTC controller authentication failed"))?;
+        log::info!("RTC controller: signed READY verified");
+        let open_nonce = nonce();
+        let open = ch.open(target.to_owned(),open_nonce.clone(),requested_ms)?;
+        ch.send(open).await.map_err(|_| anyhow!("RTC OPEN transmission failed"))?;
+        log::info!("RTC controller: signed OPEN sent");
+        let invite = timeout(Duration::from_millis(HANDSHAKE_MS), ch.recv()).await
+            .map_err(|_| anyhow!("RTC invitation deadline"))?
+            .map_err(|_| anyhow!("RTC invitation unavailable"))?;
+        let mut s = Session::invite(&ch, &invite, Some(target), Some(&open_nonce))
+            .map_err(|_| anyhow!("RTC invitation rejected"))?;
+        log::info!("RTC controller: signed peer invitation verified; agreed negotiation {}ms",s.attempt_ms);
+        ready.send_replace(true);
+        let agreed=s.attempt_ms;
+        let stream = timeout(Duration::from_millis(agreed),negotiate(&mut ch, &mut s, true, false)).await
+            .map_err(|_| anyhow!("RTC signed negotiation duration expired"))?
+            .map_err(|_| anyhow!("RTC ICE/DTLS negotiation failed"))?;
+        log::info!("RTC controller: direct ICE pair and DTLS established");
+        // Own the negotiated PC until application encryption succeeds; dropping
+        // the attempt during KX must close the PC and its session cache entry.
+        let guard=RtcGuard(Some(stream));
+        let mut conn = Stream::WebRTC(guard.stream().clone());
+        let pk = crate::client::Client::secure_connection(target, s.signed_id_pk, key, &mut conn)
+            .await.map_err(|_| anyhow!("RTC peer encryption handshake failed"))?;
+        if !conn.is_secured() {
+            bail!("RTC peer identity did not complete authentication");
+        }
+        drop(guard.adopt());
+        Ok((conn, pk))
+    })
+    .await?
+}
+
+#[cfg(not(target_os = "ios"))]
+async fn listen_once(server: crate::server::ServerPtr, host: &str, key: &str) -> ResultType<()> {
+    let mut ch = timeout(
+        Duration::from_millis(HANDSHAKE_MS),
+        Channel::connect(host, key, CONTROLLED),
+    )
+    .await??;
+    log::info!("Authenticated WebRTC listener available");
+    let mut keep = hbb_common::tokio::time::interval(Duration::from_secs(15));
+    keep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        if !listener_enabled() || Config::get_rendezvous_server() != host {
+            bail!("RTC listener disabled or server changed");
+        }
+        tokio::select! {
+            biased;
+            _=keep.tick()=>{
+                if ch.pending_ping.is_some(){bail!("RTC heartbeat timed out");}
+                let ping=ch.control(PING,String::new(),Bytes::new())?;
+                ch.send(ping.clone()).await?;
+                ch.pending_ping=Some(ping);
+            }
+            msg=ch.recv()=>{
+                let m=msg?;
+                if m.kind==PING {
+                    ch.accept_ping(&m)?;
+                    continue;
+                }
+                if m.kind!=INVITE {continue;}
+                let mut s=Session::invite(&ch,&m,None,None)?;
+                log::info!("RTC listener: signed peer invitation verified; agreed negotiation {}ms",s.attempt_ms);
+                let agreed=s.attempt_ms;
+                let result=timeout(Duration::from_millis(agreed),negotiate(&mut ch,&mut s,false,false)).await;
+                // Negotiation sends its own paced signed heartbeats. Skip/reset
+                // elapsed idle ticks instead of bursting and falsely timing out.
+                keep.reset();
+                match result {
+                    Ok(Ok(stream))=>{
+                        let guard=RtcGuard(Some(stream));
+                        // Recheck nomination while the PC is still RAII-owned.
+                        // A disappearing pair or canceled listener cannot leak it.
+                        let Some(addr)=guard.stream().selected_remote_addr().await else {continue;};
+                        if !listener_enabled() || !valid_candidate_addr(addr){continue;}
+                        let server=server.clone();
+                        let peer_id=s.other.clone();
+                        tokio::spawn(async move{
+                            let _=crate::server::create_tcp_connection(server,Stream::WebRTC(guard.stream().clone()),addr,true,crate::server::ConnectionMeta{rtc_peer_id:Some(peer_id),..Default::default()}).await;
+                            drop(guard);
+                        });
+                    }
+                    _=>{log::info!("RTC listener: ICE/DTLS negotiation failed or expired");let _=signal_send(&mut ch,&mut s,CLOSE,Bytes::new()).await;}
+                }
+            }
+        }
+    }
+}
+/// Fixed-address IP policies cannot be safely carried across ICE re-nomination.
+/// Preserve native admission instead. Use the exact existing option snapshot
+/// and wildcard semantics; never rewrite either rule list.
+#[cfg(not(target_os = "ios"))]
+fn has_fixed_address_policy(options: &std::collections::HashMap<String, String>) -> bool {
+    let entries = |k: &str| {
+        options
+            .get(k)
+            .map(|s| {
+                s.split(',')
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+    let whitelist = entries("whitelist");
+    let restricted_whitelist = !whitelist.is_empty() && !whitelist.contains(&"0.0.0.0");
+    restricted_whitelist || !entries(base::config::keys::OPTION_IP_BLACKLIST).is_empty()
+}
+
+#[cfg(not(target_os = "ios"))]
+fn listener_enabled() -> bool {
+    // Service uses explicitly synced user preference; mobile/portable may read
+    // the same local preference. Never infer consent solely from a public server.
+    #[cfg(target_os = "android")]
+    let enabled = crate::get_webrtc_requested();
+    #[cfg(not(target_os = "android"))]
+    let enabled = if crate::platform::is_installed() {
+        Config::get_option("enable-webrtc-listener") == "Y"
+    } else {
+        crate::get_webrtc_requested()
+    };
+    enabled
+        && !Config::is_proxy()
+        && !config::is_outgoing_only()
+        && !config::option2bool("stop-service", &Config::get_option("stop-service"))
+        && !config::is_disable_tcp_listen()
+        && !has_fixed_address_policy(&Config::get_options())
+}
+#[cfg(not(target_os = "ios"))]
+async fn until_rtc_restart<F:std::future::Future>(restart:&mut tokio::sync::watch::Receiver<u64>,work:F)->Option<F::Output>{
+    tokio::select!{biased;_ = restart.changed()=>None,result=work=>Some(result)}
+}
+#[cfg(not(target_os = "ios"))]
+pub(crate) async fn listener(server: crate::server::ServerPtr) {
+    let mut delay = 5u64;
+    let mut previous = String::new();
+    let mut restart=crate::rendezvous_mediator::rtc_restart_receiver();
+    loop {
+        let enabled = listener_enabled();
+        let host = Config::get_rendezvous_server();
+        if !enabled {
+            previous.clear();
+            delay = 5;
+            let _=until_rtc_restart(&mut restart,tokio::time::sleep(Duration::from_secs(2))).await;
+            continue;
+        }
+        if previous != host {
+            previous = host.clone();
+            delay = 5;
+        }
+        let start = tokio::time::Instant::now();
+        let result=until_rtc_restart(&mut restart,async {
+            let key=crate::get_key(true).await;
+            listen_once(server.clone(),&host,&key).await
+        }).await;
+        match result {
+            None=>{delay=5;continue;}, // Established RTC data tasks are independently owned.
+            Some(Err(_))=>log::debug!("RTC listener disconnected or unavailable; bounded reconnect"),
+            Some(Ok(()))=>{},
+        }
+        if start.elapsed() > Duration::from_secs(20) {delay=5;}
+        let until=tokio::time::Instant::now()+Duration::from_secs(delay);
+        let mut interrupted=false;
+        while tokio::time::Instant::now()<until && listener_enabled() && Config::get_rendezvous_server()==host {
+            if until_rtc_restart(&mut restart,tokio::time::sleep(Duration::from_secs(1))).await.is_none(){interrupted=true;break;}
+        }
+        delay=if interrupted {5}else{(delay*2).min(60)};
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn signed_fields_and_replay() {
+        let (pk, sk) = sign::gen_keypair();
+        let mut m = RtcControl {
+            version: 1,
+            kind: OPEN,
+            peer_id: "abc".into(),
+            target_id: "def".into(),
+            nonce: nonce(),
+            channel: nonce(),
+            role: 1,
+            ..Default::default()
+        };
+        sign_frame(&mut m, &sk);
+        assert!(verify(&m, &pk));
+        m.target_id = "other".into();
+        assert!(!verify(&m, &pk));
+    }
+    #[test]
+    fn session_rejects_replay_and_cross_session() {
+        let (pk, sk) = sign::gen_keypair();
+        let mut s = Session {
+            id: nonce(),
+            own: "target".into(),
+            other: "controller".into(),
+            channel: nonce(),
+            other_channel: nonce(),
+            role: CONTROLLED,
+            other_pk: pk,
+            signed_id_pk: Vec::new(),
+            send_seq: 0,
+            recv_seq: 0,
+            received_candidates: 0,
+            attempt_ms:ATTEMPT_MS,
+        };
+        let mut m = RtcControl {
+            version: 1,
+            kind: ICE,
+            peer_id: s.other.clone(),
+            target_id: s.own.clone(),
+            channel: s.other_channel.clone(),
+            other_channel: s.channel.clone(),
+            session: s.id.clone(),
+            role: CONTROLLER,
+            seq: 0,
+            ..Default::default()
+        };
+        sign_frame(&mut m, &sk);
+        assert!(s.incoming(&m).is_ok());
+        assert!(s.incoming(&m).is_err());
+        m.seq = 1;
+        m.session = nonce();
+        sign_frame(&mut m, &sk);
+        assert!(s.incoming(&m).is_err());
+        m.session = s.id.clone();
+        sign_frame(&mut m, &sk);
+        m.payload = Bytes::from_static(b"changed");
+        assert!(s.incoming(&m).is_err());
+    }
+    #[test]
+    fn candidate_validation() {
+        for (addr, port, typ, expected) in [
+            ("127.0.0.1", 5000, "host", false),
+            ("169.254.1.2", 5000, "host", false),
+            ("224.0.0.1", 5000, "host", false),
+            ("0.0.0.0", 5000, "host", false),
+            ("192.168.3.2", 5000, "host", true),
+            ("192.168.3.2", 22, "host", false),
+            ("192.168.3.2", 5000, "relay", false),
+            ("::1", 5000, "host", false),
+        ] {
+            let c=serde_json::json!({"candidate":format!("candidate:1 1 udp 123 {addr} {port} typ {typ}")}).to_string();
+            assert_eq!(candidate(c.as_bytes()).is_some(), expected);
+        }
+    }
+    #[cfg(not(target_os = "ios"))]
+    #[test]
+    fn fixed_address_policy_disables_only_restricted_rtc() {
+        let mut options = std::collections::HashMap::new();
+        assert!(!has_fixed_address_policy(&options));
+        options.insert("whitelist".to_owned(), " ,  ".to_owned());
+        assert!(!has_fixed_address_policy(&options));
+        options.insert("whitelist".to_owned(), "0.0.0.0,192.168.3.2".to_owned());
+        assert!(!has_fixed_address_policy(&options));
+        options.insert(
+            "whitelist".to_owned(),
+            "192.168.3.2, 198.51.100.0/24".to_owned(),
+        );
+        assert!(has_fixed_address_policy(&options));
+        options.insert("whitelist".to_owned(), "0.0.0.0".to_owned());
+        options.insert(
+            base::config::keys::OPTION_IP_BLACKLIST.to_owned(),
+            "198.51.100.9".to_owned(),
+        );
+        assert!(has_fixed_address_policy(&options));
+        options.insert(
+            base::config::keys::OPTION_IP_BLACKLIST.to_owned(),
+            " , ".to_owned(),
+        );
+        assert!(!has_fixed_address_policy(&options));
+    }
+    #[tokio::test]
+    async fn adopted_pc_guard_closes_if_selected_address_disappears() -> ResultType<()> {
+        let stream=WebRTCStream::new_authenticated("", &nonce(), ATTEMPT_MS, true).await?;
+        let mut witness=stream.clone();
+        {
+            let guard=RtcGuard(Some(stream));
+            assert!(guard.stream().selected_remote_addr().await.is_none());
+            // Listener address lookup returned None: dropping this otherwise
+            // adopted PC must close it, not leave it in the process cache.
+        }
+        let error=witness.wait_connected(3000).await.unwrap_err().to_string();
+        assert!(error.contains("WebRTC connection closed:"),"unexpected terminal result: {error}");
+        Ok(())
+    }
+    #[tokio::test]
+    async fn real_pc_guard_releases_on_canceled_attempt_and_failed_kx() -> ResultType<()> {
+        for cancel in [true,false] {
+            let stream=WebRTCStream::new_authenticated("", &nonce(), ATTEMPT_MS, true).await?;
+            let mut witness=stream.clone();
+            if cancel {
+                let r=timeout(Duration::from_millis(20),async move {
+                    let _guard=RtcGuard(Some(stream));
+                    std::future::pending::<()>().await;
+                }).await;
+                assert!(r.is_err());
+            } else {
+                let r:ResultType<()> = async move {
+                    let guard=RtcGuard(Some(stream));
+                    let mut conn=Stream::WebRTC(guard.stream().clone());
+                    // No trusted identity was supplied; managed KX must fail
+                    // locally (no production connection or real user ID).
+                    crate::client::Client::secure_connection("synthetic-test",vec![],hbb_common::config::RS_PUB_KEY,&mut conn).await?;
+                    Ok(())
+                }.await;
+                assert!(r.is_err());
+            }
+            let error=witness.wait_connected(3000).await.unwrap_err().to_string();
+            assert!(error.contains("WebRTC connection closed:"),"unexpected terminal result: {error}");
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn explicit_restart_interrupts_retry_and_active_listener_without_lost_event(){
+        for event_before_wait in [true,false] {
+            let (tx,mut rx)=tokio::sync::watch::channel(0u64);
+            if event_before_wait {tx.send_replace(1);}
+            let work=until_rtc_restart(&mut rx,std::future::pending::<()>());
+            tokio::pin!(work);
+            if !event_before_wait {
+                assert!(hbb_common::futures::poll!(work.as_mut()).is_pending());
+                tx.send_replace(1);
+            }
+            assert!(timeout(Duration::from_millis(100),work).await.unwrap().is_none());
+        }
+        let (_tx,mut rx)=tokio::sync::watch::channel(0u64);
+        // With no restart, the disabled/idle wait completes normally.
+        assert!(until_rtc_restart(&mut rx,tokio::time::sleep(Duration::from_millis(10))).await.is_some());
+    }
+    #[test]
+    fn candidate_aggregate_counts_type_family_without_exposing_addresses(){
+        let mut c=IceCandidateCounts::default();
+        for (ip,typ) in [("192.168.1.2","host"),("198.51.100.2","srflx"),("2001:db8::2","srflx"),("198.51.100.3","prflx"),("127.0.0.1","host")] {
+            let data=serde_json::json!({"candidate":format!("candidate:1 1 udp 123 {ip} 5000 typ {typ}")}).to_string();
+            let _=c.observe(data.as_bytes());
+        }
+        assert_eq!((c.host_v4,c.host_v6,c.srflx_v4,c.srflx_v6,c.prflx_v4,c.prflx_v6,c.rejected),(1,0,1,1,1,0,1));
+    }
+    #[test]
+    fn signed_duration_default_bound_and_legacy_compatibility(){
+        assert_eq!(requested_attempt_ms(false,60_000),10_000);
+        assert_eq!(requested_attempt_ms(true,2500),10_000);
+        assert_eq!(requested_attempt_ms(true,20_000),20_000);
+        assert_eq!(requested_attempt_ms(true,99_900),60_000);
+        assert_eq!(agreed_attempt_ms(&[],CAP,Some(10_000)).unwrap(),10_000);
+        assert!(agreed_attempt_ms(&20_000u32.to_be_bytes(),CAP,Some(20_000)).is_err());
+        assert_eq!(agreed_attempt_ms(&20_000u32.to_be_bytes(),CAP|CAP_DURATION,Some(20_000)).unwrap(),20_000);
+        assert_eq!(agreed_attempt_ms(&60_000u32.to_be_bytes(),CAP|CAP_DURATION,None).unwrap(),60_000);
+        for bad in [0u32,9_999,60_001,u32::MAX]{assert!(agreed_attempt_ms(&bad.to_be_bytes(),CAP|CAP_DURATION,None).is_err());}
+        assert!(agreed_attempt_ms(&60_000u32.to_be_bytes(),CAP|CAP_DURATION,Some(20_000)).is_err());
+        assert!(agreed_attempt_ms(&[],CAP|CAP_DURATION,None).is_err());
+    }
+    #[test]
+    fn endpoint_policy() {
+        assert!(endpoint("ws://example.org/ws/id").is_none());
+        assert!(endpoint("wss://example.org/ws/relay").is_none());
+        assert_eq!(
+            endpoint("wss://example.org:8443/ws/id").as_deref(),
+            Some("wss://example.org:8443/ws/rtc")
+        );
+    }
+}
+
+// This test deliberately uses a separate Docker rendezvous with ephemeral device
+// and server identities, and TLS trust anchored ONLY in its per-process CA.
+// No user config or production identity is read or modified.
+#[cfg(all(test, not(target_os = "ios")))]
+mod integration {
+    use super::*;
+    use base::message_proto::{Message as AppMessage, TestDelay};
+    use hbb_common::rendezvous_proto::RegisterPk;
+    use hbb_common::tokio::net::UdpSocket;
+
+    async fn register(addr: &str, id: &str, pk: &sign::PublicKey) -> ResultType<UdpSocket> {
+        let addr = addr.parse::<SocketAddr>()?;
+        if !addr.ip().is_loopback() {
+            bail!("test registration must be loopback");
+        }
+        let sock = UdpSocket::bind("127.0.0.1:0").await?;
+        let mut msg = RendezvousMessage::new();
+        msg.set_register_pk(RegisterPk {
+            id: id.to_owned(),
+            uuid: randombytes::randombytes(16).into(),
+            pk: pk.0.to_vec().into(),
+            ..Default::default()
+        });
+        sock.send_to(&msg.write_to_bytes()?, addr).await?;
+        let mut b = [0u8; 2048];
+        let (n, from) = timeout(Duration::from_secs(3), sock.recv_from(&mut b)).await??;
+        if from != addr {
+            bail!("test registration source mismatch");
+        }
+        let reply = RendezvousMessage::parse_from_bytes(&b[..n])?;
+        if !reply.has_register_pk_response() || reply.register_pk_response().result.value() != 0 {
+            bail!("test synthetic peer not registered");
+        }
+        Ok(sock)
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires isolated RTC server and ephemeral TLS fixture"]
+    async fn real_server_signed_rtc_data_channel() -> ResultType<()> {
+        real_signed_rtc_exchange(None,ATTEMPT_MS,0,false).await
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires isolated RTC server and ephemeral TLS fixture"]
+    async fn sole_rtc_delayed_real_signed_data_channel_beats_fast_native_backstop() -> ResultType<()> {
+        let (tx,rx)=tokio::sync::watch::channel(false);
+        let rtc=async move {
+            // Real TLS, server/peer authentication, ICE/DTLS and encrypted app
+            // exchange; delay the start just beyond a fast native completion.
+            real_signed_rtc_exchange(Some(tx),ATTEMPT_MS,0,false).await?;
+            Ok(true)
+        };
+        let native=async {tokio::time::sleep(Duration::from_millis(100)).await;Ok(false)};
+        let got=crate::client::race_authenticated_rtc(native,rtc,rx,true,4000,|v|*v).await?;
+        assert!(got,"fast native fallback canceled delayed real RTC negotiation");
+        Ok(())
+    }
+    #[tokio::test(flavor="multi_thread")]
+    #[ignore="requires isolated duration-capable RTC server and ephemeral TLS fixture"]
+    async fn negotiated_20s_real_rtc_data_beyond_old_deadline() -> ResultType<()> {
+        let (tx,rx)=tokio::sync::watch::channel(false);
+        let rtc=async move {real_signed_rtc_exchange(Some(tx),20_000,11_000,false).await?;Ok(true)};
+        let native=async {tokio::time::sleep(Duration::from_millis(100)).await;Ok(false)};
+        let got=crate::client::race_authenticated_rtc(native,rtc,rx,true,20_000,|v|*v).await?;
+        assert!(got,"signed 20s real RTC failed after 11s delayed offer");Ok(())
+    }
+    #[tokio::test(flavor="multi_thread")]
+    #[ignore="requires isolated duration-capable RTC server and ephemeral TLS fixture"]
+    async fn requested_20s_with_legacy_target_negotiates_10s() -> ResultType<()> {
+        real_signed_rtc_exchange(None,20_000,0,true).await
+    }
+    async fn real_signed_rtc_exchange(ready: Option<tokio::sync::watch::Sender<bool>>,requested_ms:u64,delay_after_invite_ms:u64,legacy_target:bool) -> ResultType<()> {
+        let endpoint = std::env::var("ZZDESK_RTC_TEST_ENDPOINT")?;
+        let u = url::Url::parse(&endpoint)?;
+        if u.scheme() != "wss" || u.host_str() != Some("127.0.0.1") || u.path() != "/ws/rtc" {
+            bail!("test must use isolated local TLS");
+        }
+        let raw_root = std::env::var("ZZDESK_RTC_TEST_ROOT")?;
+        let root =
+            crate::get_rs_pk(&raw_root).ok_or_else(|| anyhow!("invalid ephemeral server pin"))?;
+        let reg = std::env::var("ZZDESK_RTC_TEST_REGISTER")?;
+        let controller_id = format!(
+            "qa{}",
+            uuid::Uuid::new_v4().simple().to_string()[..10].to_owned()
+        );
+        let controlled_id = format!(
+            "qa{}",
+            uuid::Uuid::new_v4().simple().to_string()[..10].to_owned()
+        );
+        let (cp, cs) = sign::gen_keypair();
+        let (tp, ts) = sign::gen_keypair();
+        let _controller_reg = register(&reg, &controller_id, &cp).await?;
+        let _controlled_reg = register(&reg, &controlled_id, &tp).await?;
+        let mut target = if legacy_target {
+            Channel::connect_identity_with_cap(&endpoint,root,controlled_id.clone(),tp,ts.clone(),CONTROLLED,0).await?
+        }else{
+            Channel::connect_identity(&endpoint,root,controlled_id.clone(),tp,ts.clone(),CONTROLLED).await?
+        };
+        if ready.is_some(){tokio::time::sleep(Duration::from_millis(500)).await;}
+        let mut controller =
+            Channel::connect_identity(&endpoint, root, controller_id.clone(), cp, cs, CONTROLLER)
+                .await?;
+        let open_nonce = nonce();
+        let open = controller.open(controlled_id.clone(),open_nonce.clone(),requested_ms)?;
+        controller.send(open).await?;
+        let invite_c = timeout(Duration::from_secs(3), controller.recv()).await??;
+        let invite_t = timeout(Duration::from_secs(3), target.recv()).await??;
+        let mut c = Session::invite(
+            &controller,
+            &invite_c,
+            Some(&controlled_id),
+            Some(&open_nonce),
+        )?;
+        let mut t = Session::invite(&target, &invite_t, None, None)?;
+        assert_eq!(c.id, t.id);
+        let expected=if legacy_target {ATTEMPT_MS}else{requested_ms};
+        assert_eq!(c.attempt_ms,expected);assert_eq!(t.attempt_ms,expected);
+        if let Some(ready)=ready {ready.send_replace(true);}
+        if delay_after_invite_ms>0 {tokio::time::sleep(Duration::from_millis(delay_after_invite_ms)).await;}
+        // Signed invitations are bound to both exact peers and session.
+        let mut tamper = invite_c.clone();
+        tamper.target_id = "wrong".into();
+        assert!(Session::invite(&controller, &tamper, Some("wrong"), Some(&open_nonce)).is_err());
+        let (a, b) = timeout(Duration::from_millis(expected), async {
+            tokio::join!(
+                negotiate(&mut controller, &mut c, true, true),
+                negotiate(&mut target, &mut t, false, true)
+            )
+        })
+        .await?;
+        let mut a = Stream::WebRTC(a?);
+        let mut b = Stream::WebRTC(b?);
+        // Actual DTLS channel, actual client handshake and actual controlled
+        // handshake (synthetic identity injected in-memory).
+        assert_eq!(
+            a.dtls_fingerprint(false).await,
+            b.dtls_fingerprint(true).await
+        );
+        let (client, server) = tokio::join!(
+            crate::client::Client::secure_connection(
+                &controlled_id,
+                c.signed_id_pk,
+                &raw_root,
+                &mut a
+            ),
+            crate::server::identity_handshake_with_identity(
+                &mut b,
+                true,
+                controlled_id.clone(),
+                ts.0.to_vec(),
+                tp.0.to_vec()
+            )
+        );
+        client?;
+        server?;
+        assert!(a.is_secured() && b.is_secured());
+        let mut m = AppMessage::new();
+        m.set_test_delay(TestDelay {
+            time: 123,
+            ..Default::default()
+        });
+        a.send(&m).await?;
+        let bytes = timeout(Duration::from_secs(3), b.next())
+            .await?
+            .ok_or_else(|| anyhow!("RTC peer closed"))??;
+        assert_eq!(AppMessage::parse_from_bytes(&bytes)?.test_delay().time, 123);
+        m.set_test_delay(TestDelay {
+            time: 456,
+            ..Default::default()
+        });
+        b.send(&m).await?;
+        let bytes = timeout(Duration::from_secs(3), a.next())
+            .await?
+            .ok_or_else(|| anyhow!("RTC peer closed"))??;
+        assert_eq!(AppMessage::parse_from_bytes(&bytes)?.test_delay().time, 456);
+        Ok(())
+    }
+}

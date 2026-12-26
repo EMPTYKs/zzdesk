@@ -206,6 +206,10 @@ impl<T: InvokeUiSession> Remote<T> {
         .await
         {
             Ok(((mut peer, direct, pk, kcp, stream_type), (feedback, rendezvous_server))) => {
+                // RTC peers remain in the process cache until explicitly closed.
+                // Keep a guard across trust-policy failures, UI cancellation and
+                // normal loop exit; native stream variants are untouched.
+                let _rtc_cleanup=crate::rtc_signaling::RtcGuard::for_stream(&peer);
                 self.handler
                     .connection_round_state
                     .lock()

@@ -261,7 +261,86 @@ pub fn set_local_option(key: String, value: String) {
     if key == keys::OPTION_ALLOW_UNICODE_INPUT {
         crate::keyboard::client::set_unicode_input_enabled(value == "Y");
     }
+    if key == keys::OPTION_ENABLE_WEBRTC && is_option_fixed(&key) {return;}
+    // Save before reconciliation; a retry must always read the latest desired
+    // preference, never the stale value captured by the earlier UI toggle.
     LocalConfig::set_option(key.clone(), value);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if key==keys::OPTION_ENABLE_WEBRTC {schedule_rtc_listener_sync();}
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn reconcile_rtc_listener(mut desired:impl FnMut()->Option<bool>,mut apply:impl FnMut(bool)->bool,mut wait:impl FnMut())->bool {
+    for attempt in 0..6 {
+        let Some(value)=desired() else {return true;}; // centrally fixed elsewhere: do not overwrite
+        if apply(value) && desired()==Some(value){return true;}
+        if attempt<5 {wait();}
+    }
+    false
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn rtc_listener_desired()->Option<bool>{
+    let key=keys::OPTION_ENABLE_WEBRTC;
+    // An explicit local overwrite is the effective policy; if the UI is fixed
+    // by another settings domain, leave its service policy untouched.
+    if is_option_fixed(key) && !config::OVERWRITE_LOCAL_SETTINGS.read().unwrap().contains_key(key){return None;}
+    Some(crate::get_webrtc_requested())
+}
+
+#[cfg(not(any(target_os = "android",target_os = "ios")))]
+static RTC_MIRROR_STATE:std::sync::Mutex<(u64,bool)>=std::sync::Mutex::new((0,false));
+
+#[cfg(not(any(target_os = "android",target_os = "ios")))]
+pub(crate) fn schedule_rtc_listener_sync(){
+    if !crate::platform::is_installed(){return;}
+    {
+        let mut state=RTC_MIRROR_STATE.lock().unwrap();
+        state.0=state.0.wrapping_add(1);
+        if state.1{return;}
+        state.1=true;
+    }
+    std::thread::spawn(||loop{
+        let generation=RTC_MIRROR_STATE.lock().unwrap().0;
+        let ok=reconcile_rtc_listener(rtc_listener_desired,|enabled|{
+            let value=if enabled{"Y"}else{"N"};
+            ipc::set_config("enable-webrtc-listener",value.to_owned()).is_ok()
+                && ipc::get_config("enable-webrtc-listener").ok().flatten().as_deref()==Some(value)
+        },||std::thread::sleep(std::time::Duration::from_millis(500)));
+        let mut state=RTC_MIRROR_STATE.lock().unwrap();
+        if state.0==generation{
+            state.1=false;
+            if !ok {log::warn!("RTC listener preference not acknowledged after bounded IPC retries");}
+            break;
+        }
+        // A newer toggle arrived while this generation was pending. Only one
+        // worker sends IPC, so the newest effective preference is sent last.
+    });
+}
+
+#[cfg(all(test,not(any(target_os = "android",target_os = "ios"))))]
+mod rtc_listener_sync_tests {
+    use super::reconcile_rtc_listener;
+    use std::cell::Cell;
+    #[test]
+    fn transient_service_unavailable_then_acknowledged(){
+        let attempts=Cell::new(0);
+        assert!(reconcile_rtc_listener(||Some(true),|v|{assert!(v);attempts.set(attempts.get()+1);attempts.get()==3},||{}));
+        assert_eq!(attempts.get(),3);
+    }
+    #[test]
+    fn latest_toggle_off_wins_during_retry(){
+        let desired=Cell::new(true);let applied=Cell::new(None);
+        assert!(reconcile_rtc_listener(||Some(desired.get()),|v|{applied.set(Some(v));if v {desired.set(false);false}else{true}},||{}));
+        assert_eq!(applied.get(),Some(false));
+    }
+    #[test]
+    fn fixed_policy_not_owned_is_never_written_and_failure_is_bounded(){
+        assert!(reconcile_rtc_listener(||None,|_|panic!("fixed policy must not be written"),||{}));
+        let attempts=Cell::new(0);
+        assert!(!reconcile_rtc_listener(||Some(false),|v|{assert!(!v);attempts.set(attempts.get()+1);false},||{}));
+        assert_eq!(attempts.get(),6);
+    }
 }
 
 /// Resolve relative avatar path (e.g. "/avatar/xxx") to absolute URL

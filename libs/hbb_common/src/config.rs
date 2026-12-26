@@ -117,12 +117,41 @@ pub const RENDEZVOUS_SERVERS: &[&str] = &["101.132.158.66"];
 // Fixed public key, mirroring the upstream default. The server must be
 // deployed with the matching key (`-k OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=`)
 // so clients connect without entering a key manually.
-pub const RS_PUB_KEY: &str = "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=";
+pub const LEGACY_ZZDESK_101_RS_PUB_KEY: &str = "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=";
+pub const RS_PUB_KEY: &str = "hkm9FdxpPrpI6TQSY0IXulv5pNAGScTPropHLoei2qA=";
 
 pub const RENDEZVOUS_PORT: i32 = 31116;
 pub const RELAY_PORT: i32 = 31117;
 pub const WS_RENDEZVOUS_PORT: i32 = 31118;
 pub const WS_RELAY_PORT: i32 = 31119;
+
+/// This explicitly authorized managed 101 migration must never rotate an
+/// unrelated custom server pin.
+pub fn is_managed_101_endpoint(endpoint: &str) -> bool {
+    matches!(endpoint, "101.132.158.66" | "101.132.158.66:31116"
+        | "wss://101.132.158.66/ws/id" | "wss://101.132.158.66:443/ws/id")
+}
+
+/// Match only the exact prior public pin or default for our managed server.
+pub fn effective_managed_101_pin(endpoint: &str, key: &str) -> String {
+    if is_managed_101_endpoint(endpoint)
+        && (key.is_empty() || key == LEGACY_ZZDESK_101_RS_PUB_KEY) {
+        RS_PUB_KEY.to_owned()
+    } else {
+        key.to_owned()
+    }
+}
+
+/// Modify only an actual, exactly matching persisted public pin.
+fn migrate_managed_101_stored_pin(endpoint: &str, options: &mut HashMap<String, String>) -> bool {
+    if !is_managed_101_endpoint(endpoint)
+        || options.get("key").map(String::as_str) != Some(LEGACY_ZZDESK_101_RS_PUB_KEY) {
+        return false;
+    }
+    options.insert("key".to_owned(), RS_PUB_KEY.to_owned());
+    true
+}
+
 
 #[inline]
 pub fn is_service_ipc_postfix(postfix: &str) -> bool {
@@ -1445,6 +1474,25 @@ impl Config {
 
     pub fn get_bool_option(k: &str) -> bool {
         option2bool(k, &Self::get_option(k))
+    }
+
+    /// Apply the authorized managed 101 public-pin rotation only on updated
+    /// clients. Fixed policy and unrelated custom servers remain untouched.
+    pub fn migrate_managed_101_public_pin() {
+        let endpoint = Self::get_rendezvous_server();
+        if !is_managed_101_endpoint(&endpoint) { return; }
+        let exe = EXE_RENDEZVOUS_SERVER.read().unwrap().clone();
+        let prod = PROD_RENDEZVOUS_SERVER.read().unwrap().clone();
+        let mut config = CONFIG2.write().unwrap();
+        if OVERWRITE_SETTINGS.read().unwrap().contains_key("key") { return; }
+        let custom = get_or(&OVERWRITE_SETTINGS, &config.options,
+            &DEFAULT_SETTINGS, "custom-rendezvous-server").unwrap_or_default();
+        let current = vec![exe, custom, prod, config.rendezvous_server.clone()]
+            .into_iter().find(|s| !s.is_empty()).unwrap_or_else(|| endpoint.clone());
+        if !is_managed_101_endpoint(&current) { return; }
+        if migrate_managed_101_stored_pin(&current, &mut config.options) {
+            config.store();
+        }
     }
 
     pub fn set_option(k: String, v: String) {
@@ -3004,9 +3052,29 @@ pub fn option2bool(option: &str, value: &str) -> bool {
     }
 }
 
-pub fn use_ws() -> bool {
+/// Saved preference; never rewritten merely because a route is unavailable.
+pub fn websocket_requested() -> bool {
     let option = keys::OPTION_ALLOW_WEBSOCKET;
     option2bool(option, &Config::get_option(option))
+}
+
+/// Effective routing policy, not proof of connection success. Direct literal-IP
+/// installations have no generated TLS route and retain native transports.
+pub fn use_ws() -> bool {
+    let endpoint = Config::get_rendezvous_server();
+    let api = Config::get_option("api-server");
+    websocket_route_eligible(websocket_requested(), &endpoint, &api)
+}
+
+pub fn websocket_route_eligible(requested: bool, endpoint: &str, api: &str) -> bool {
+    if endpoint.starts_with("wss://") { return true; }
+    if !requested || endpoint.starts_with("ws://") || crate::is_ip_str(endpoint) {
+        return false;
+    }
+    if let Some((host, _)) = crate::socket_client::split_host_port(endpoint) {
+        if host.parse::<IpAddr>().is_ok() { return false; }
+    }
+    crate::is_domain_port_str(endpoint) && api.starts_with("https://")
 }
 
 pub fn allow_insecure_tls_fallback() -> bool {
@@ -3899,5 +3967,34 @@ mod tests {
             UserDefaultConfig::default().get(keys::OPTION_KEYBOARD_MODE),
             "map"
         );
+    }
+}
+
+#[cfg(test)]
+mod managed_101_pin_tests {
+    use super::*;
+    #[test]
+    fn managed_identity_rotation_scope() {
+        let old = LEGACY_ZZDESK_101_RS_PUB_KEY;
+        for host in ["101.132.158.66","101.132.158.66:31116","wss://101.132.158.66/ws/id","wss://101.132.158.66:443/ws/id"] {
+            assert_eq!(effective_managed_101_pin(host, old), RS_PUB_KEY);
+            assert_eq!(effective_managed_101_pin(host, ""), RS_PUB_KEY);
+            assert_eq!(effective_managed_101_pin(host, "different-pinned-public-key"), "different-pinned-public-key");
+        }
+        for host in ["example.invalid:31116","101.132.158.66:21116","101.132.158.66.evil.invalid",
+            "wss://101.132.158.66.evil.invalid/ws/id","101.132.158.66:1234","wss://101.132.158.66/ws/relay"] {
+            assert_eq!(effective_managed_101_pin(host, old), old);
+            assert_eq!(effective_managed_101_pin(host, ""), "");
+        }
+        let mut options: HashMap<String,String> = HashMap::from([("key".into(), old.into()),("allow-websocket".into(),"Y".into()),("password-policy".into(),"unchanged".into()),("custom-rendezvous-server".into(),"101.132.158.66".into())]);
+        let snapshot = options.clone();
+        assert!(!migrate_managed_101_stored_pin("other.invalid", &mut options));
+        assert_eq!(options, snapshot);
+        assert!(migrate_managed_101_stored_pin("101.132.158.66:31116", &mut options));
+        assert_eq!(options.get("key").unwrap(), RS_PUB_KEY);
+        for (k,v) in &snapshot { if k!="key" { assert_eq!(options.get(k), Some(v)); } }
+        assert!(!migrate_managed_101_stored_pin("101.132.158.66:31116", &mut options));
+        options.remove("key");
+        assert!(!migrate_managed_101_stored_pin("101.132.158.66:31116", &mut options));
     }
 }

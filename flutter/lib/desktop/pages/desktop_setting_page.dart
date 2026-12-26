@@ -927,7 +927,9 @@ class _GeneralState extends State<_General> {
         update: (_) => setState(() {}),
       ),
       () {
-        final enabled = mainGetLocalBoolOptionSync(kOptionEnableWebrtc);
+        final enabled = mainGetLocalBoolOptionSync(kOptionEnableUdpPunch) ||
+            mainGetLocalBoolOptionSync(kOptionEnableIpv6Punch) ||
+            mainGetLocalBoolOptionSync(kOptionEnableWebrtc);
         final isOptFixed = isOptionFixed(kOptionRelayFallbackDelay);
         return Offstage(
           offstage: !enabled,

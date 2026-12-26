@@ -137,13 +137,118 @@ pub async fn connect_tcp<
             webrtc::WebRTCStream::new(&target.to_string(), false, ms_timeout).await?,
         ));
     }
-    let target_str = check_ws(&target.to_string());
+    let original = target.to_string();
+    // Explicit WS endpoints are handled by the strict connector, never
+    // auto-converted to a different unverified transport.
+    if crate::config::use_ws() && crate::is_ip_str(&original) {
+        anyhow::bail!("Secure WebSocket requires a configured WSS relay endpoint");
+    }
+    let target_str = check_ws(&original);
     if is_ws_endpoint(&target_str) {
         return Ok(Stream::WebSocket(
             websocket::WsFramedStream::new(target_str, None, ms_timeout).await?,
         ));
     }
     connect_tcp_local(target, None, ms_timeout).await
+}
+
+/// Bare configured addresses keep native P2P eligible. A requested WebSocket
+/// alternative is restricted to the actual configured literal server and its
+/// known ID/relay service ports. Never derive URLs from arbitrary peer addresses.
+const AUTO_WSS_TIMEOUT_MS: u64 = 1_500;
+
+fn literal_endpoint(endpoint: &str, default_port: i32) -> Option<(std::net::IpAddr, i32)> {
+    let (host, port) = split_host_port(endpoint)
+        .unwrap_or_else(|| (endpoint.to_owned(), default_port));
+    Some((host.trim_start_matches('[').trim_end_matches(']').parse().ok()?, port))
+}
+
+pub fn auto_ip_wss_url(
+    requested: bool,
+    configured: &str,
+    configured_relay: &str,
+    target: &str,
+    relay: bool,
+    https_port: u16,
+) -> Option<String> {
+    use crate::config::{RELAY_PORT, RENDEZVOUS_PORT};
+    if !requested || https_port == 0 { return None; }
+    let (id_ip, id_port) = literal_endpoint(configured, RENDEZVOUS_PORT)?;
+    let (target_ip, target_port) = literal_endpoint(target, if relay {RELAY_PORT} else {RENDEZVOUS_PORT})?;
+    let allowed = if relay {
+        let configured_relay = literal_endpoint(configured_relay, RELAY_PORT);
+        configured_relay.map_or(target_ip == id_ip && (target_port == id_port + 1 || target_port == RELAY_PORT),
+            |(ip, port)| target_ip == ip && target_port == port)
+    } else {
+        target_ip == id_ip && (target_port == id_port || target_port == id_port - 1)
+    };
+    if !allowed { return None; }
+    let path = if relay { "/ws/relay" } else { "/ws/id" };
+    let addr = std::net::SocketAddr::new(target_ip, https_port);
+    Some(format!("wss://{addr}{path}"))
+}
+
+pub fn requested_auto_ip_wss(target: &str, relay: bool) -> Option<String> {
+    let port = Config::get_option(crate::config::keys::OPTION_WEBSOCKET_PORT)
+        .parse::<u16>().ok().filter(|p| *p > 0).unwrap_or(443);
+    auto_ip_wss_url(crate::config::websocket_requested(),
+        &Config::get_rendezvous_server(),
+        &Config::get_option(crate::config::keys::OPTION_RELAY_SERVER), target, relay, port)
+}
+
+/// An automatic route is opportunistic, but its TLS+WS handshake is strict.
+/// Bound both TLS backend attempts together; never send credentials over a
+/// failed or untrusted WSS connection. Callers preserve original native routes.
+pub async fn try_auto_ip_wss(target: &str, relay: bool, ms_timeout: u64) -> Option<Stream> {
+    let url = requested_auto_ip_wss(target, relay)?;
+    let budget = ms_timeout.min(AUTO_WSS_TIMEOUT_MS);
+    match crate::timeout(budget, websocket::WsFramedStream::new(&url, None, budget)).await {
+        Ok(Ok(ws)) => {
+            log::info!("Verified automatic WebSocket route: {url}");
+            Some(Stream::WebSocket(ws))
+        }
+        _ => {
+            log::debug!("Automatic WebSocket unavailable; retaining native route: {url}");
+            None
+        }
+    }
+}
+
+/// Control traffic stays native while this route works, so UDP/TCP punching
+/// retains real peer addresses. Only the ordinary control owner may use this
+/// alternate WSS connection after a native connection failure.
+pub async fn connect_rendezvous_with_auto_ws(target: &str, ms_timeout: u64) -> ResultType<Stream> {
+    let native = connect_tcp(target, ms_timeout).await;
+    if native.is_err() {
+        if let Some(ws) = try_auto_ip_wss(target, false, ms_timeout).await { return Ok(ws); }
+    }
+    native
+}
+
+/// Once a relay is actually needed, honor the WebSocket preference on the
+/// same configured literal server. Failed opportunistic WSS never changes
+/// the native endpoint or explicit WSS TLS policy.
+pub async fn connect_relay_with_auto_ws(target: &str, native_target: String, ms_timeout: u64) -> ResultType<Stream> {
+    if let Some(ws) = try_auto_ip_wss(target, true, ms_timeout).await { return Ok(ws); }
+    connect_tcp(native_target, ms_timeout).await
+}
+
+#[cfg(test)]
+mod auto_wss_tests {
+    use super::*;
+    #[test]
+    fn auto_ip_wss_scope_and_policy() {
+        let route = |requested, target, relay| auto_ip_wss_url(requested, "192.0.2.10:31116", "", target, relay, 443);
+        assert_eq!(route(true, "192.0.2.10:31116", false).as_deref(), Some("wss://192.0.2.10:443/ws/id"));
+        assert_eq!(route(true, "192.0.2.10:31117", true).as_deref(), Some("wss://192.0.2.10:443/ws/relay"));
+        assert!(route(false, "192.0.2.10:31117", true).is_none());
+        assert!(route(true, "192.0.2.11:31117", true).is_none());
+        assert!(route(true, "192.0.2.10:31118", true).is_none());
+        assert!(route(true, "wss://192.0.2.10/ws/id", false).is_none());
+        assert!(auto_ip_wss_url(true, "example.test", "", "192.0.2.10:31117", true, 443).is_none());
+        assert_eq!(auto_ip_wss_url(true, "[2001:db8::1]:31116", "", "[2001:db8::1]:31117", true, 443).as_deref(), Some("wss://[2001:db8::1]:443/ws/relay"));
+        assert!(auto_ip_wss_url(true, "192.0.2.10:31116", "192.0.2.12:31117", "192.0.2.10:31117", true, 443).is_none());
+    }
 }
 
 // This function connects directly to the target without checking for websocket endpoints.

@@ -20,7 +20,7 @@ use hbb_common::{
     protobuf::Message as _,
     rendezvous_proto::*,
     sleep,
-    socket_client::{self, connect_tcp, is_ipv4, new_direct_udp_for, new_udp_for},
+    socket_client::{self, connect_tcp, is_ipv4, new_udp_for},
     tokio::{
         self, select,
         sync::{mpsc, Mutex, Notify},
@@ -167,14 +167,6 @@ impl PunchPool {
             .map(|_| PunchSlot(self))
     }
 
-    /// For a request that punches over both, v4 first: at the last place it is then the v6
-    /// punch that goes without, whatever order the two listens start in - v4 is the one the
-    /// peer can count on, v6 the one it may have no route for.
-    fn take_pair(&'static self, v4: bool, v6: bool) -> (Option<PunchSlot>, Option<PunchSlot>) {
-        let v4 = v4.then(|| self.take()).flatten();
-        let v6 = v6.then(|| self.take()).flatten();
-        (v4, v6)
-    }
 }
 
 /// One of a pool's places, given back on drop.
@@ -241,6 +233,12 @@ impl IceRoute {
 static SHOULD_EXIT: AtomicBool = AtomicBool::new(false);
 static MANUAL_RESTARTED: AtomicBool = AtomicBool::new(false);
 static MANUAL_RESTART_NOTIFY: Notify = Notify::const_new();
+// RTC signaling uses its own connection, but must observe the same explicit
+// restart generation even between its authentication and retry wait phases.
+static RTC_RESTART_SIGNAL:std::sync::OnceLock<tokio::sync::watch::Sender<u64>>=std::sync::OnceLock::new();
+pub(crate) fn rtc_restart_receiver()->tokio::sync::watch::Receiver<u64>{
+    RTC_RESTART_SIGNAL.get_or_init(||tokio::sync::watch::channel(0).0).subscribe()
+}
 static SENT_REGISTER_PK: AtomicBool = AtomicBool::new(false);
 pub(crate) static NEEDS_DEPLOY: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "android")]
@@ -311,6 +309,7 @@ fn late_answer_latency(latency: i64, published: i64) -> i64 {
 #[derive(Clone)]
 pub struct RendezvousMediator {
     addr: TargetAddr<'static>,
+    via_ws: bool,
     host: String,
     host_prefix: String,
     keep_alive: i32,
@@ -321,6 +320,7 @@ impl RendezvousMediator {
         SHOULD_EXIT.store(true, Ordering::SeqCst);
         MANUAL_RESTARTED.store(true, Ordering::SeqCst);
         MANUAL_RESTART_NOTIFY.notify_waiters();
+        if let Some(signal)=RTC_RESTART_SIGNAL.get(){signal.send_modify(|generation|*generation=generation.wrapping_add(1));}
         log::info!("server restart");
     }
 
@@ -338,6 +338,7 @@ impl RendezvousMediator {
         }
         check_zombie();
         let server = new_server();
+        tokio::spawn(crate::rtc_signaling::listener(server.clone()));
         if config::option2bool("stop-service", &Config::get_option("stop-service")) {
             crate::test_rendezvous_server();
         }
@@ -430,6 +431,7 @@ impl RendezvousMediator {
         let (mut socket, mut addr) = new_udp_for(&host, CONNECT_TIMEOUT).await?;
         let mut rz = Self {
             addr: addr.clone(),
+            via_ws: false,
             host: host.clone(),
             host_prefix: Self::get_host_prefix(&host),
             keep_alive: crate::DEFAULT_KEEP_ALIVE,
@@ -448,6 +450,7 @@ impl RendezvousMediator {
         let mut last_dns_check = Instant::now();
         let mut old_latency = 0;
         let mut ema_latency = 0;
+        let mut last_auto_ws_attempt: Option<Instant> = None;
         loop {
             let mut update_latency = || {
                 last_register_resp = Some(Instant::now());
@@ -519,6 +522,13 @@ impl RendezvousMediator {
                         if timeout {
                             fails += 1;
                             if fails >= MAX_FAILS2 {
+                                if last_auto_ws_attempt.map_or(true, |t| t.elapsed() >= std::time::Duration::from_secs(60)) {
+                                    last_auto_ws_attempt = Some(Instant::now());
+                                    if let Some(conn) = socket_client::try_auto_ip_wss(&host, false, CONNECT_TIMEOUT).await {
+                                        log::info!("UDP registration unavailable; using verified WSS registration");
+                                        return Self::start_tcp_connection(server, host, conn).await;
+                                    }
+                                }
                                 Config::update_latency(&host, -1);
                                 old_latency = 0;
                                 if last_dns_check.elapsed().as_millis() as i64 > DNS_INTERVAL {
@@ -650,11 +660,16 @@ impl RendezvousMediator {
     pub async fn start_tcp(server: ServerPtr, host: String) -> ResultType<()> {
         let host = check_port(&host, RENDEZVOUS_PORT);
         log::info!("start tcp: {}", hbb_common::websocket::check_ws(&host));
-        let mut conn = connect_tcp(host.clone(), CONNECT_TIMEOUT).await?;
+        let conn = socket_client::connect_rendezvous_with_auto_ws(&host, CONNECT_TIMEOUT).await?;
+        Self::start_tcp_connection(server, host, conn).await
+    }
+
+    async fn start_tcp_connection(server: ServerPtr, host: String, mut conn: hbb_common::Stream) -> ResultType<()> {
         let key = crate::get_key(true).await;
         crate::secure_tcp(&mut conn, &key).await?;
         let mut rz = Self {
             addr: conn.local_addr().into_target_addr()?,
+            via_ws: conn.has_verified_websocket_tls(),
             host: host.clone(),
             host_prefix: Self::get_host_prefix(&host),
             keep_alive: crate::DEFAULT_KEEP_ALIVE,
@@ -715,7 +730,14 @@ impl RendezvousMediator {
         {
             Self::start_tcp(server, host).await
         } else {
-            Self::start_udp(server, host).await
+            let result = Self::start_udp(server.clone(), host.clone()).await;
+            if result.is_err() && !SHOULD_EXIT.load(Ordering::SeqCst) {
+                let target = check_port(&host, RENDEZVOUS_PORT);
+                if let Some(conn) = socket_client::try_auto_ip_wss(&target, false, CONNECT_TIMEOUT).await {
+                    return Self::start_tcp_connection(server, target, conn).await;
+                }
+            }
+            result
         }
     }
 
@@ -771,7 +793,7 @@ impl RendezvousMediator {
             secure,
         );
 
-        let mut socket = connect_tcp(&*self.host, CONNECT_TIMEOUT).await?;
+        let mut socket = socket_client::connect_rendezvous_with_auto_ws(&self.host, CONNECT_TIMEOUT).await?;
         // A relay response carrying an answer carries this machine's ICE candidates with it, so
         // that half goes out only on an encrypted channel. A server that does not complete the
         // exchange loses the answer, not the relay: the response goes without it, on a fresh
@@ -783,7 +805,7 @@ impl RendezvousMediator {
             if let Err(err) = crate::secure_tcp_required(&mut socket, &key).await {
                 log::warn!("relaying without the WebRTC answer, it cannot be encrypted: {err}");
                 webrtc_sdp_answer = String::new();
-                socket = connect_tcp(&*self.host, CONNECT_TIMEOUT).await?;
+                socket = socket_client::connect_rendezvous_with_auto_ws(&self.host, CONNECT_TIMEOUT).await?;
             }
         }
 
@@ -823,25 +845,16 @@ impl RendezvousMediator {
         if last.0 == addr && last.1.elapsed().as_millis() < 100 {
             return Ok(());
         }
-        let peer_addr_v6 = hbb_common::AddrMangle::decode(&fla.socket_addr_v6);
+        // A legacy FetchLocalAddr has no ticket authorizing any IPv6
+        // destination. Do not punch an arbitrary self-reported address.
         let relay_server = self.get_relay_server(fla.relay_server.clone());
         remember_reported_relay(&relay_server, Instant::now());
-        let relay = use_ws() || Config::is_proxy();
-        let mut socket_addr_v6 = Default::default();
+        let relay = self.via_ws || Config::is_proxy();
+        let socket_addr_v6: bytes::Bytes = Default::default();
         let meta = connection_meta(
             fla.control_permissions.clone().into_option(),
             fla.controlled_context.clone().into_option(),
         );
-        if peer_addr_v6.port() > 0 && !relay {
-            socket_addr_v6 = start_ipv6(
-                peer_addr_v6,
-                addr,
-                server.clone(),
-                meta.clone(),
-                UDP_PUNCHES.take(),
-            )
-            .await;
-        }
         if is_ipv4(&self.addr) && !relay && !config::is_disable_tcp_listen() {
             if let Err(err) = self
                 .handle_intranet_(
@@ -895,10 +908,11 @@ impl RendezvousMediator {
             bail!("no place among the punches in flight");
         };
         let mut socket = connect_tcp(&*self.host, CONNECT_TIMEOUT).await?;
-        let local_addr = socket.local_addr();
-        // we saw invalid local_addr while using proxy, local_addr.ip() == "::1"
-        let local_addr: SocketAddr =
-            format!("{}:{}", local_addr.ip(), local_addr.port()).parse()?;
+        // LAN peers do not need NAT port reuse. Bind the real listener before
+        // reporting its address so the controller cannot race an absent listener.
+        // A separate ephemeral port avoids TIME_WAIT/port reuse failures on Windows.
+        let listener = bind_lan_listener(socket.local_addr()).await?;
+        let local_addr = listener.local_addr()?;
         let mut msg_out = Message::new();
         msg_out.set_local_addr(LocalAddr {
             id: Config::get_id(),
@@ -911,7 +925,16 @@ impl RendezvousMediator {
         });
         let bytes = msg_out.write_to_bytes()?;
         socket.send_raw(bytes).await?;
-        crate::accept_connection(server.clone(), socket, peer_addr, true, meta, slot).await;
+        drop(socket);
+        // The LAN route is published. Keep the original ownership of fallback:
+        // the controller can request relay when a direct route fails. Never
+        // start a second relay here merely because a raced/closed listener expires
+        // after another transport has already been selected.
+        if let Err(err) = crate::server::accept_prebound_connection(
+            server, listener, true, meta, slot,
+        ).await {
+            log::warn!("Failed to accept LAN connection from {}: {}", peer_addr, err);
+        }
         Ok(())
     }
 
@@ -1105,18 +1128,57 @@ impl RendezvousMediator {
         Ok(answer)
     }
 
-    async fn handle_punch_hole(&self, ph: PunchHole, server: ServerPtr) -> ResultType<()> {
-        let mut peer_addr = AddrMangle::decode(&ph.socket_addr);
+    async fn handle_punch_hole(&self, mut ph: PunchHole, server: ServerPtr) -> ResultType<()> {
+        // The server forwards a separately proven IPv6 endpoint only on
+        // family6 with its controlled-side one-use ticket. Do not interpret
+        // that endpoint as legacy IPv4/TCP or enter the unverified v6 path.
+        let verified_ipv6 = ph.udp_probe_family == crate::udp_probe::IPV6_FAMILY;
+        let direct_only = verified_ipv6 || ph.direct_only;
+        if direct_only && (ph.force_relay || self.via_ws || Config::is_proxy()) {
+            return Ok(());
+        }
+        // This server release has no authenticated WebRTC signaling
+        // capability. Ignore unverified SDP without suppressing native TCP.
+        if !crate::legacy_webrtc_signaling_available() {
+            ph.webrtc_sdp_offer.clear();
+        }
+        let ipv6_peer = if verified_ipv6 {
+            let addr = AddrMangle::decode(&ph.socket_addr_v6);
+            if ph.force_relay || self.via_ws || Config::is_proxy()
+                || !crate::udp_probe::valid_ipv6_endpoint(addr)
+                || !crate::udp_probe::valid_ticket(&ph.udp_probe_token)
+                || !crate::udp_probe::may_have_ipv6_server(&self.host)
+            {
+                return Ok(());
+            }
+            ph.udp_port = addr.port() as i32;
+            ph.socket_addr_v6 = Default::default();
+            Some(addr)
+        } else {
+            if ph.udp_probe_family != 0 { return Ok(()); }
+            None
+        };
+        // A legacy UDP port has no return-routability proof. Preserve the original
+        // TCP endpoint and route this request through the non-UDP alternatives.
+        if !(1..=u16::MAX as i32).contains(&ph.udp_port)
+            || !crate::udp_probe::valid_ticket(&ph.udp_probe_token)
+        {
+            ph.udp_port = 0;
+            ph.udp_probe_token = Default::default();
+        }
+        if direct_only && ph.udp_port == 0 && ph.webrtc_sdp_offer.is_empty() {
+            return Ok(());
+        }
+        let peer_addr = AddrMangle::decode(&ph.socket_addr);
         let last = *LAST_MSG.lock().await;
         *LAST_MSG.lock().await = (peer_addr, Instant::now());
         // skip duplicate punch hole messages
         if last.0 == peer_addr && last.1.elapsed().as_millis() < 100 {
             return Ok(());
         }
-        let peer_addr_v6 = hbb_common::AddrMangle::decode(&ph.socket_addr_v6);
-        let local_proxy = use_ws() || Config::is_proxy();
+        let local_proxy = self.via_ws || Config::is_proxy();
         let relay = local_proxy || ph.force_relay;
-        let mut socket_addr_v6 = Default::default();
+        let socket_addr_v6: bytes::Bytes = Default::default();
         let meta = connection_meta(
             ph.control_permissions.clone().into_option(),
             ph.controlled_context.clone().into_option(),
@@ -1149,30 +1211,17 @@ impl RendezvousMediator {
         } else {
             String::new()
         };
-        // Whether the v4 legs relay is known here, and decides whether a v4 place is taken at
-        // all: the relay branch below runs the whole session, and a place held across it would
-        // let ordinary relay traffic use the pool up. The v6 punch is not relayed with them - a
-        // symmetric NAT on v4 says nothing about v6 - and its place is taken after the v4 one,
-        // or it could be the last and leave the punch the peer counts on with none.
-        let relay_v4 = ph.nat_type.enum_value() == Ok(NatType::SYMMETRIC)
-            || Config::get_nat_type() == NatType::SYMMETRIC as i32
-            || relay
-            || (config::is_disable_tcp_listen() && ph.udp_port <= 0);
-        let punch_udp = !relay_v4 && ph.udp_port > 0;
+        // Each verified UDP family is an independent request, sharing the
+        // bounded punch pool. Never reserve a place for ordinary relay traffic.
+        let tcp_symmetric = ph.nat_type.enum_value() == Ok(NatType::SYMMETRIC)
+            || Config::get_nat_type() == NatType::SYMMETRIC as i32;
+        let tcp_relay = tcp_symmetric || config::is_disable_tcp_listen();
+        // TCP NAT classification says nothing about the ticket-proven UDP
+        // endpoint. Explicit relay and proxy policy still take precedence.
+        let (relay_v4, punch_udp) = direct_v4_policy(relay, tcp_relay, ph.udp_port > 0);
         let punch_tcp = !relay_v4 && ph.udp_port <= 0 && ph.webrtc_sdp_offer.is_empty();
-        let punch_v6 = peer_addr_v6.port() > 0 && !relay;
-        let (slot_udp, slot_v6) = UDP_PUNCHES.take_pair(punch_udp, punch_v6);
-        let slot_tcp = punch_tcp.then(|| TCP_PUNCHES.take()).flatten();
-        if punch_v6 {
-            socket_addr_v6 = start_ipv6(
-                peer_addr_v6,
-                peer_addr,
-                server.clone(),
-                meta.clone(),
-                slot_v6,
-            )
-            .await;
-        }
+        let slot_udp = punch_udp.then(|| UDP_PUNCHES.take()).flatten();
+        let mut slot_tcp = punch_tcp.then(|| TCP_PUNCHES.take()).flatten();
         let relay_server = self.get_relay_server(ph.relay_server);
         remember_reported_relay(&relay_server, Instant::now());
         // for ensure, websocket go relay directly
@@ -1182,6 +1231,7 @@ impl RendezvousMediator {
         // connection this branch has already called relay-only. Do not gate the answerer on
         // nat_type to make the two agree.
         if relay_v4 {
+            if direct_only { return Ok(()); }
             let uuid = Uuid::new_v4().to_string();
             return self
                 .create_relay(
@@ -1210,10 +1260,47 @@ impl RendezvousMediator {
             ..Default::default()
         };
         if ph.udp_port > 0 {
-            peer_addr.set_port(ph.udp_port as u16);
-            self.punch_udp_hole(peer_addr, server, msg_punch, meta, slot_udp)
-                .await?;
-            return Ok(());
+            let mut udp_peer_addr = ipv6_peer.unwrap_or(peer_addr);
+            udp_peer_addr.set_port(ph.udp_port as u16);
+            let mut udp_punch = msg_punch.clone();
+            udp_punch.udp_probe_token = ph.udp_probe_token;
+            if self
+                .punch_udp_hole(
+                    udp_peer_addr,
+                    server.clone(),
+                    udp_punch,
+                    meta.clone(),
+                    slot_udp,
+                    verified_ipv6,
+                )
+                .await?
+            {
+                return Ok(());
+            }
+            // The IPv6 leg is independent. Legacy legs own their own TCP
+            // and relay requests; don't create a duplicate on failed v6 proof.
+            if direct_only { return Ok(()); }
+            // Do not ever use the unconfirmed UDP endpoint after a failed proof.
+            // The original A TCP endpoint is still in peer_addr and socket_addr.
+            if tcp_relay && ph.webrtc_sdp_offer.is_empty() {
+                let uuid = Uuid::new_v4().to_string();
+                return self
+                    .create_relay(
+                        msg_punch.socket_addr.into(),
+                        msg_punch.relay_server,
+                        uuid,
+                        server,
+                        true,
+                        true,
+                        msg_punch.socket_addr_v6,
+                        msg_punch.webrtc_sdp_answer,
+                        meta,
+                    )
+                    .await;
+            }
+            if ph.webrtc_sdp_offer.is_empty() {
+                slot_tcp = TCP_PUNCHES.take();
+            }
         }
         if !ph.webrtc_sdp_offer.is_empty() {
             // Return the answer over its own short-lived TCP connection rather than the mediator
@@ -1269,16 +1356,8 @@ impl RendezvousMediator {
         msg_punch: PunchHoleSent,
         meta: ConnectionMeta,
         slot: Option<PunchSlot>,
-    ) -> ResultType<()> {
-        let mut msg_out = Message::new();
-        msg_out.set_punch_hole_sent(msg_punch);
-        let (socket, addr) = new_direct_udp_for(&self.host).await?;
-        let data = msg_out.write_to_bytes()?;
-        socket.send_to(&data, addr).await?;
-        // The reply is out, and with it the answer and the v6 address: declined is the listen
-        // alone, and the socket goes at once - a declined request is not worth one kept for its
-        // resends, and the controller re-asks on its own. Its v4 attempt at a mapping that no
-        // longer answers fails on its own while its other transports go on.
+        verified_ipv6: bool,
+    ) -> ResultType<bool> {
         let Some(slot) = slot else {
             hbb_common::throttled_log!(
                 PUNCH_LOG_INTERVAL,
@@ -1286,26 +1365,49 @@ impl RendezvousMediator {
                 "declined a UDP punch: {} UDP punches already in flight",
                 UDP_PUNCHES.max
             );
-            return Ok(());
+            return Ok(false);
         };
-        let socket_cloned = socket.clone();
-        tokio::spawn(async move {
-            for _ in 0..2 {
-                let tm = (hbb_common::time_based_rand() % 20 + 10) as f32 / 1000.;
-                hbb_common::sleep(tm).await;
-                socket.send_to(&data, addr).await.ok();
+        if !crate::udp_probe::valid_ticket(&msg_punch.udp_probe_token) {
+            return Ok(false);
+        }
+        let mut control = match connect_tcp(&*self.host, CONNECT_TIMEOUT).await {
+            Ok(socket) => socket,
+            Err(err) => {
+                log::debug!("UDP proof control connection failed: {err}");
+                return Ok(false);
             }
-        });
-        udp_nat_listen(
-            socket_cloned.clone(),
-            peer_addr,
-            peer_addr,
-            server,
-            meta,
-            slot,
-        )
-        .await?;
-        Ok(())
+        };
+        // As with the standalone WebRTC answer, do not send the answer in clear.
+        if !msg_punch.webrtc_sdp_answer.is_empty() {
+            if let Err(err) =
+                crate::secure_tcp_required(&mut control, &crate::get_key(true).await).await
+            {
+                log::debug!("UDP proof control security unavailable: {err}");
+                return Ok(false);
+            }
+        }
+        let proof_result = if verified_ipv6 {
+            crate::udp_probe::verify_ticket_ipv6(&mut control, msg_punch.udp_probe_token.clone(), &self.host).await
+        } else {
+            crate::udp_probe::verify_ticket(&mut control, msg_punch.udp_probe_token.clone()).await
+        };
+        let proof = match proof_result {
+                Ok(proof) => proof,
+                Err(err) => {
+                    log::debug!("UDP proof failed; falling back without UDP: {err}");
+                    return Ok(false);
+                }
+            };
+        let mut msg_out = Message::new();
+        msg_out.set_punch_hole_sent(msg_punch);
+        // Report on the exact TCP stream that checked the ticket. The server
+        // obtains B's port from the verified mapping, not a legacy UDP report.
+        hbb_common::timeout(CONNECT_TIMEOUT, control.send(&msg_out)).await??;
+        drop(control);
+        // From here the ticket may be consumed. Do not emit another punch reply
+        // if KCP subsequently fails; let the initiator's other routes continue.
+        udp_nat_listen(proof.socket, peer_addr, peer_addr, server, meta, slot).await?;
+        Ok(true)
     }
 
     async fn register_pk(&mut self, socket: Sink<'_>) -> ResultType<()> {
@@ -1501,45 +1603,6 @@ impl Sink<'_> {
             Sink::Stream(stream) => stream.send(msg).await,
         }
     }
-}
-
-async fn start_ipv6(
-    peer_addr_v6: SocketAddr,
-    peer_addr_v4: SocketAddr,
-    server: ServerPtr,
-    meta: ConnectionMeta,
-    slot: Option<PunchSlot>,
-) -> bytes::Bytes {
-    // Declining leaves the v4 path to carry the connection, as it already does wherever this
-    // machine has no public IPv6 address.
-    let Some(slot) = slot else {
-        hbb_common::throttled_log!(
-            PUNCH_LOG_INTERVAL,
-            warn,
-            "declined an IPv6 punch: {} UDP punches already in flight",
-            UDP_PUNCHES.max
-        );
-        return Default::default();
-    };
-    crate::test_ipv6().await;
-    if let Some((socket, local_addr_v6)) = crate::get_ipv6_socket().await {
-        let server = server.clone();
-        tokio::spawn(async move {
-            allow_err!(
-                udp_nat_listen(
-                    socket.clone(),
-                    peer_addr_v6,
-                    peer_addr_v4,
-                    server,
-                    meta,
-                    slot
-                )
-                .await
-            );
-        });
-        return local_addr_v6;
-    }
-    Default::default()
 }
 
 async fn udp_nat_listen(
@@ -1798,15 +1861,58 @@ impl Drop for CheckIfResendPk {
     }
 }
 
+// Advertise only an already-listening LAN endpoint.
+async fn bind_lan_listener(control_addr: SocketAddr) -> ResultType<tokio::net::TcpListener> {
+    hbb_common::tcp::new_listener(SocketAddr::new(control_addr.ip(), 0), false).await
+}
+
+#[cfg(test)]
+mod lan_listener_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn lan_listener_accepts_before_control_socket_closes() {
+        let ip = std::env::var("ZZDESK_TEST_LAN_IP").unwrap_or_else(|_| "127.0.0.1".into());
+        let signal = tokio::net::TcpListener::bind(format!("{ip}:0")).await.unwrap();
+        for _ in 0..32 {
+            let mut control = tokio::net::TcpStream::connect(signal.local_addr().unwrap()).await.unwrap();
+            let (mut signal_control, _) = signal.accept().await.unwrap();
+            let listener = bind_lan_listener(control.local_addr().unwrap()).await.unwrap();
+            assert_ne!(listener.local_addr().unwrap().port(), control.local_addr().unwrap().port());
+            let advertised = AddrMangle::encode(listener.local_addr().unwrap());
+            control.write_all(&advertised).await.unwrap();
+            let mut received = vec![0; advertised.len()];
+            signal_control.read_exact(&mut received).await.unwrap();
+            let address = AddrMangle::decode(&received);
+            // Controller can connect immediately, even while control TCP remains open.
+            let mut direct = tokio::time::timeout(Duration::from_secs(1), tokio::net::TcpStream::connect(address)).await.unwrap().unwrap();
+            let (mut accepted, _) = listener.accept().await.unwrap();
+            direct.write_all(b"lan").await.unwrap();
+            let mut data = [0; 3];
+            accepted.read_exact(&mut data).await.unwrap();
+            assert_eq!(&data, b"lan");
+        }
+    }
+}
+
+// Only a validated ticket/port reaches this helper; never promote a legacy
+// unverified UDP address or override an explicit relay policy.
+fn direct_v4_policy(force_relay: bool, tcp_relay: bool, udp_candidate: bool) -> (bool, bool) {
+    (
+        force_relay || (tcp_relay && !udp_candidate),
+        !force_relay && udp_candidate,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         connection_meta, mpsc, tokio, wait_for_retry, AnswererSlot, Duration, IceRoute,
-        Instant, IntoTargetAddr, Ordering, PunchHoleSent, RendezvousMediator, RendezvousMessage,
+        Instant, IntoTargetAddr, Ordering, PunchHoleSent, RendezvousMediator,
         CONNECT_TIMEOUT, MANUAL_RESTARTED, MANUAL_RESTART_NOTIFY, MAX_WEBRTC_ANSWERERS,
         SHOULD_EXIT, TCP_PUNCHES, UDP_PUNCHES,
     };
-    use hbb_common::protobuf::Message as _;
 
     #[tokio::test]
     async fn manual_restart_interrupts_retry_wait() {
@@ -1828,6 +1934,16 @@ mod tests {
         );
     }
 
+    #[test]
+    fn verified_udp_candidate_is_independent_of_tcp_nat() {
+        use super::direct_v4_policy;
+        assert_eq!(direct_v4_policy(false, true, true), (false, true));
+        assert_eq!(direct_v4_policy(false, true, false), (true, false));
+        assert_eq!(direct_v4_policy(false, false, false), (false, false));
+        assert_eq!(direct_v4_policy(true, false, true), (true, false));
+        assert_eq!(direct_v4_policy(true, true, true), (true, false));
+    }
+
     // The places are the bound and they come back on drop: a punch past the limit is declined
     // while the ones in flight are left alone, and the next one in is admitted only once a
     // place has actually been given back.
@@ -1843,43 +1959,38 @@ mod tests {
         }
     }
 
-    // Declined is the listen, never the reply: with no place the PunchHoleSent still goes out,
-    // carrying the answer and the v6 address the controller's other transports run on, and the
-    // call returns at once - a listen would have waited for the peer's probe and failed without.
+    // A declined UDP punch must never emit the legacy unauthenticated UDP
+    // report. Returning false preserves the caller's normal non-UDP route.
     #[tokio::test]
-    async fn a_declined_udp_punch_still_replies() {
+    async fn a_declined_udp_punch_does_not_report_an_unverified_mapping() {
         let hbbs = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let host = hbbs.local_addr().unwrap();
         let mediator = RendezvousMediator {
+            via_ws: false,
             addr: host.into_target_addr().unwrap(),
             host: host.to_string(),
             host_prefix: String::new(),
             keep_alive: 0,
         };
-        let msg_punch = PunchHoleSent {
-            webrtc_sdp_answer: "answer".to_owned(),
-            socket_addr_v6: bytes::Bytes::from_static(b"v6"),
+        let msg = PunchHoleSent {
+            udp_probe_token: bytes::Bytes::from(vec![1; 32]),
             ..Default::default()
         };
-        mediator
+        assert!(!mediator
             .punch_udp_hole(
                 host,
                 crate::server::new_for_test(),
-                msg_punch,
+                msg,
                 connection_meta(None, None),
                 None,
+                false,
             )
             .await
-            .expect("declined is not an error, and not a listen");
-        let mut buf = [0u8; 4096];
-        let (n, _) = hbb_common::timeout(3000, hbbs.recv_from(&mut buf))
+            .unwrap());
+        let mut buf = [0u8; 512];
+        assert!(hbb_common::timeout(100, hbbs.recv_from(&mut buf))
             .await
-            .expect("the reply must reach hbbs")
-            .unwrap();
-        let sent = RendezvousMessage::parse_from_bytes(&buf[..n]).unwrap();
-        let sent = sent.punch_hole_sent();
-        assert_eq!(sent.webrtc_sdp_answer, "answer");
-        assert_eq!(&sent.socket_addr_v6[..], b"v6");
+            .is_err());
     }
 
     fn queue(route: &mut IceRoute, candidate: &str) -> bool {
@@ -1917,6 +2028,7 @@ mod tests {
     fn relay_request_must_name_a_relay_this_peer_offered() {
         let host: std::net::SocketAddr = "127.0.0.1:31116".parse().unwrap();
         let mediator = RendezvousMediator {
+            via_ws: false,
             addr: host.into_target_addr().unwrap(),
             host: host.to_string(),
             host_prefix: String::new(),

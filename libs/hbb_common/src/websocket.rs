@@ -8,10 +8,9 @@ use crate::{
     socket_client::split_host_port,
     sodiumoxide::crypto::secretbox::Key,
     tcp::{DynTcpStream, Encrypt, KxTranscript},
-    tls::{get_cached_tls_accept_invalid_cert, get_cached_tls_type, upsert_tls_cache, TlsType},
+    tls::{get_cached_tls_type, upsert_tls_cache, TlsType},
     ResultType,
 };
-use async_recursion::async_recursion;
 use bytes::{Bytes, BytesMut};
 use futures::{future::Either, SinkExt, StreamExt};
 use std::{
@@ -123,40 +122,39 @@ impl WsFramedStream {
         proxy_conf: Option<&Socks5Server>,
         ms_timeout: u64,
     ) -> ResultType<(WsStream, SocketAddr)> {
-        let tls_type = get_cached_tls_type(url);
-        let is_tls_type_cached = tls_type.is_some();
-        let tls_type = tls_type.unwrap_or(TlsType::Rustls);
-        let danger_accept_invalid_cert = get_cached_tls_accept_invalid_cert(&url);
-        Self::try_connect(
-            url,
-            local_addr,
-            proxy_conf,
-            ms_timeout,
-            tls_type,
-            is_tls_type_cached,
-            danger_accept_invalid_cert,
-            danger_accept_invalid_cert,
-        )
-        .await
+        // A cached permissive certificate decision must never authorize signaling.
+        if !url.starts_with("wss://") {
+            anyhow::bail!("Secure WebSocket requires a WSS endpoint");
+        }
+        let tls_type = get_cached_tls_type(url)
+            .filter(|kind| matches!(kind, TlsType::Rustls | TlsType::NativeTls))
+            .unwrap_or(TlsType::Rustls);
+        let first = Self::try_connect(url, local_addr, proxy_conf, ms_timeout, tls_type.clone()).await;
+        match first {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                let other = if matches!(tls_type, TlsType::Rustls) {
+                    TlsType::NativeTls
+                } else { TlsType::Rustls };
+                log::warn!("Validated WebSocket TLS connection failed, trying alternate TLS backend: {error}");
+                Self::try_connect(url, local_addr, proxy_conf, ms_timeout, other).await
+            }
+        }
     }
 
-    #[async_recursion]
     async fn try_connect(
         url: &str,
         local_addr: Option<SocketAddr>,
         proxy_conf: Option<&Socks5Server>,
         ms_timeout: u64,
         tls_type: TlsType,
-        is_tls_type_cached: bool,
-        danger_accept_invalid_cert: Option<bool>,
-        original_danger_accept_invalid_certs: Option<bool>,
     ) -> ResultType<(WsStream, SocketAddr)> {
         let ws_config = None;
         let request = url
             .into_client_request()
             .map_err(|e| Error::new(ErrorKind::Other, e))?;
         let connector =
-            Self::get_connector(&tls_type, danger_accept_invalid_cert.unwrap_or(false))?;
+            Self::get_connector(&tls_type, false)?;
         let result = if let Some(proxy_conf) = proxy_conf {
             let host = request.uri().host().ok_or_else(|| {
                 Error::new(ErrorKind::InvalidInput, "Invalid WebSocket URL: no host")
@@ -210,7 +208,14 @@ impl WsFramedStream {
         };
         match result {
             Ok(stream) => {
-                upsert_tls_cache(url, tls_type, danger_accept_invalid_cert.unwrap_or(false));
+                let validated_tls = match &stream {
+                    Either::Left(ws) => !matches!(ws.get_ref(), MaybeTlsStream::Plain(_)),
+                    Either::Right((ws, _)) => !matches!(ws.get_ref(), MaybeTlsStream::Plain(_)),
+                };
+                if !validated_tls {
+                    anyhow::bail!("WebSocket negotiated an unauthenticated connection");
+                }
+                upsert_tls_cache(url, tls_type, false);
                 match stream {
                     Either::Left(stream) => {
                         // MaybeTlsStream::get_ref() handles Plain, NativeTls and Rustls,
@@ -221,81 +226,9 @@ impl WsFramedStream {
                     Either::Right((stream, addr)) => Ok((Either::Right(stream), addr)),
                 }
             }
-            Err(e) => match (tls_type, is_tls_type_cached, danger_accept_invalid_cert) {
-                (TlsType::Rustls, _, None) => {
-                    log::warn!(
-                            "WebSocket connection with rustls-tls failed, try accept invalid certs: {}, {:?}",
-                            url,
-                            e
-                        );
-                    Self::try_connect(
-                        url,
-                        local_addr,
-                        proxy_conf,
-                        ms_timeout,
-                        tls_type,
-                        is_tls_type_cached,
-                        Some(true),
-                        original_danger_accept_invalid_certs,
-                    )
-                    .await
-                }
-                (TlsType::Rustls, false, Some(_)) => {
-                    log::warn!(
-                        "WebSocket connection with rustls-tls failed, try native-tls: {}, {:?}",
-                        url,
-                        e
-                    );
-                    Self::try_connect(
-                        url,
-                        local_addr,
-                        proxy_conf,
-                        ms_timeout,
-                        TlsType::NativeTls,
-                        is_tls_type_cached,
-                        original_danger_accept_invalid_certs,
-                        original_danger_accept_invalid_certs,
-                    )
-                    .await
-                }
-                (TlsType::NativeTls, _, None) => {
-                    log::warn!(
-                            "WebSocket connection with native-tls failed, try accept invalid certs: {}, {:?}",
-                            url,
-                            e
-                        );
-                    Self::try_connect(
-                        url,
-                        local_addr,
-                        proxy_conf,
-                        ms_timeout,
-                        tls_type,
-                        is_tls_type_cached,
-                        Some(true),
-                        original_danger_accept_invalid_certs,
-                    )
-                    .await
-                }
-                _ => {
-                    log::error!(
-                        "WebSocket connection failed with tls_type {:?}: {}, {:?}",
-                        tls_type,
-                        url,
-                        e
-                    );
-                    if let tungstenite::Error::Http(response) = &e {
-                        if response.status().is_redirection() {
-                            let message = format!(
-                                "WebSocket connection failed ({}). The server may not support WebSocket.",
-                                e
-                            );
-                            return Err(anyhow::Error::new(e).context(message));
-                        }
-                    }
-                    let message = format!("WebSocket error: {e}");
-                    Err(anyhow::Error::new(e).context(message))
-                }
-            },
+            Err(e) => {
+                Err(anyhow::Error::new(e).context("WebSocket validated TLS connection failed"))
+            }
         }
     }
 
@@ -336,6 +269,14 @@ impl WsFramedStream {
         match &mut self.stream {
             Either::Left(stream) => stream.set_config(set_config),
             Either::Right(stream) => stream.set_config(set_config),
+        }
+    }
+
+    /// Only successful, certificate-validated WSS connections are trusted.
+    pub fn has_verified_tls(&self) -> bool {
+        match &self.stream {
+            Either::Left(stream) => !matches!(stream.get_ref(), MaybeTlsStream::Plain(_)),
+            Either::Right(stream) => !matches!(stream.get_ref(), MaybeTlsStream::Plain(_)),
         }
     }
 
@@ -512,26 +453,16 @@ pub fn check_ws(endpoint: &str) -> String {
         (true, endpoint_port + 2)
     };
 
-    let (address, is_domain) = if crate::is_ip_str(endpoint) {
-        (format!("{}:{}", endpoint_host, dst_port), false)
-    } else {
-        let domain_path = if relay { "/ws/relay" } else { "/ws/id" };
-        let port = websocket_port(&endpoint_host, &relay_server)
-            .map(|port| format!(":{}", port))
-            .unwrap_or_default();
-        (format!("{}{}{}", endpoint_host, port, domain_path), true)
-    };
-    let protocol = if is_domain {
-        let api_server = Config::get_option("api-server");
-        if api_server.starts_with("https") {
-            "wss"
-        } else {
-            "ws"
-        }
-    } else {
-        "ws"
-    };
-    format!("{}://{}", protocol, address)
+    if crate::is_ip_str(endpoint) {
+        // Direct literal IP configurations have no TLS route to auto-generate.
+        return endpoint.to_string();
+    }
+    let domain_path = if relay { "/ws/relay" } else { "/ws/id" };
+    let port = websocket_port(&endpoint_host, &relay_server)
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
+    let _ = dst_port;
+    format!("wss://{endpoint_host}{port}{domain_path}")
 }
 
 /// Port of the reverse proxy serving `/ws/id` and `/ws/relay` on this client's own servers, for
@@ -624,174 +555,40 @@ mod tests {
     }
 
     #[test]
+    fn test_effective_ws_route_policy() {
+        use crate::config::websocket_route_eligible as eligible;
+        assert!(!eligible(true, "127.0.0.1:31116", "https://api.example.com"));
+        assert!(!eligible(true, "[::1]:31116", "https://api.example.com"));
+        assert!(!eligible(true, "ws://example.com/ws/id", "https://api.example.com"));
+        assert!(!eligible(true, "example.com:31116", "http://api.example.com"));
+        assert!(!eligible(false, "example.com:31116", "https://api.example.com"));
+        assert!(eligible(true, "example.com:31116", "https://api.example.com"));
+        assert!(eligible(false, "wss://example.com/ws/id", ""));
+    }
+
+    #[test]
     fn test_check_ws() {
         let options = Config::get_options();
-        // enable websocket
         Config::set_option(keys::OPTION_ALLOW_WEBSOCKET.to_string(), "Y".to_string());
-
-        // not set custom-rendezvous-server
-        Config::set_option("custom-rendezvous-server".to_string(), "".to_string());
+        Config::set_option("custom-rendezvous-server".to_string(), "127.0.0.1:31116".to_string());
         Config::set_option("relay-server".to_string(), "".to_string());
-        Config::set_option("api-server".to_string(), "".to_string());
-        assert_eq!(check_ws("127.0.0.1:31115"), "ws://127.0.0.1:31118");
-        assert_eq!(check_ws("127.0.0.1:31116"), "ws://127.0.0.1:31118");
-        assert_eq!(check_ws("127.0.0.1:31117"), "ws://127.0.0.1:31119");
-        assert_eq!(check_ws("zzdesk.com:31115"), "ws://zzdesk.com/ws/id");
-        assert_eq!(check_ws("zzdesk.com:31116"), "ws://zzdesk.com/ws/id");
-        assert_eq!(check_ws("zzdesk.com:31117"), "ws://zzdesk.com/ws/relay");
-        // set relay-server without port
-        Config::set_option("relay-server".to_string(), "127.0.0.1".to_string());
-        Config::set_option(
-            "api-server".to_string(),
-            "https://api.zzdesk.com".to_string(),
-        );
-        assert_eq!(
-            check_ws("[0:0:0:0:0:0:0:1]:31115"),
-            "ws://[0:0:0:0:0:0:0:1]:31118"
-        );
-        assert_eq!(
-            check_ws("[0:0:0:0:0:0:0:1]:31116"),
-            "ws://[0:0:0:0:0:0:0:1]:31118"
-        );
-        assert_eq!(
-            check_ws("[0:0:0:0:0:0:0:1]:31117"),
-            "ws://[0:0:0:0:0:0:0:1]:31119"
-        );
-        assert_eq!(check_ws("zzdesk.com:31115"), "wss://zzdesk.com/ws/id");
-        assert_eq!(check_ws("zzdesk.com:31116"), "wss://zzdesk.com/ws/id");
-        assert_eq!(
-            check_ws("zzdesk.com:31117"),
-            "wss://zzdesk.com/ws/relay"
-        );
-        // set relay-server with default port
-        Config::set_option("relay-server".to_string(), "127.0.0.1:31117".to_string());
-        assert_eq!(check_ws("127.0.0.1:31115"), "ws://127.0.0.1:31118");
-        assert_eq!(check_ws("127.0.0.1:31116"), "ws://127.0.0.1:31118");
-        assert_eq!(check_ws("127.0.0.1:31117"), "ws://127.0.0.1:31119");
-        // set relay-server with custom port
-        Config::set_option("relay-server".to_string(), "127.0.0.1:34567".to_string());
-        assert_eq!(check_ws("zzdesk.com:31115"), "wss://zzdesk.com/ws/id");
-        assert_eq!(check_ws("zzdesk.com:31116"), "wss://zzdesk.com/ws/id");
-        assert_eq!(
-            check_ws("zzdesk.com:34567"),
-            "wss://zzdesk.com/ws/relay"
-        );
-
-        // set custom-rendezvous-server without port
-        Config::set_option(
-            "custom-rendezvous-server".to_string(),
-            "127.0.0.1".to_string(),
-        );
-        Config::set_option("relay-server".to_string(), "".to_string());
-        Config::set_option("api-server".to_string(), "".to_string());
-        assert_eq!(check_ws("127.0.0.1:31115"), "ws://127.0.0.1:31118");
-        assert_eq!(check_ws("127.0.0.1:31116"), "ws://127.0.0.1:31118");
-        assert_eq!(check_ws("127.0.0.1:31117"), "ws://127.0.0.1:31119");
-        // set relay-server without port
-        Config::set_option("relay-server".to_string(), "127.0.0.1".to_string());
-        assert_eq!(check_ws("127.0.0.1:31115"), "ws://127.0.0.1:31118");
-        assert_eq!(check_ws("127.0.0.1:31116"), "ws://127.0.0.1:31118");
-        assert_eq!(check_ws("127.0.0.1:31117"), "ws://127.0.0.1:31119");
-        // set relay-server with default port
-        Config::set_option("relay-server".to_string(), "127.0.0.1:31117".to_string());
-        assert_eq!(check_ws("127.0.0.1:31115"), "ws://127.0.0.1:31118");
-        assert_eq!(check_ws("127.0.0.1:31116"), "ws://127.0.0.1:31118");
-        assert_eq!(check_ws("127.0.0.1:31117"), "ws://127.0.0.1:31119");
-        // set relay-server with custom port
-        Config::set_option("relay-server".to_string(), "127.0.0.1:34567".to_string());
-        assert_eq!(check_ws("127.0.0.1:31115"), "ws://127.0.0.1:31118");
-        assert_eq!(check_ws("127.0.0.1:31116"), "ws://127.0.0.1:31118");
-        assert_eq!(check_ws("127.0.0.1:34567"), "ws://127.0.0.1:34569");
-
-        // set custom-rendezvous-server without default port
-        Config::set_option(
-            "custom-rendezvous-server".to_string(),
-            "127.0.0.1".to_string(),
-        );
-        Config::set_option("relay-server".to_string(), "".to_string());
-        Config::set_option("api-server".to_string(), "".to_string());
-        assert_eq!(check_ws("127.0.0.1:31115"), "ws://127.0.0.1:31118");
-        assert_eq!(check_ws("127.0.0.1:31116"), "ws://127.0.0.1:31118");
-        assert_eq!(check_ws("127.0.0.1:31117"), "ws://127.0.0.1:31119");
-        // set relay-server without port
-        Config::set_option("relay-server".to_string(), "127.0.0.1".to_string());
-        assert_eq!(check_ws("127.0.0.1:31115"), "ws://127.0.0.1:31118");
-        assert_eq!(check_ws("127.0.0.1:31116"), "ws://127.0.0.1:31118");
-        assert_eq!(check_ws("127.0.0.1:31117"), "ws://127.0.0.1:31119");
-        // set relay-server with default port
-        Config::set_option("relay-server".to_string(), "127.0.0.1:31117".to_string());
-        assert_eq!(check_ws("127.0.0.1:31115"), "ws://127.0.0.1:31118");
-        assert_eq!(check_ws("127.0.0.1:31116"), "ws://127.0.0.1:31118");
-        assert_eq!(check_ws("127.0.0.1:31117"), "ws://127.0.0.1:31119");
-        // set relay-server with custom port
-        Config::set_option("relay-server".to_string(), "127.0.0.1:34567".to_string());
-        assert_eq!(check_ws("127.0.0.1:31115"), "ws://127.0.0.1:31118");
-        assert_eq!(check_ws("127.0.0.1:31116"), "ws://127.0.0.1:31118");
-        assert_eq!(check_ws("127.0.0.1:34567"), "ws://127.0.0.1:34569");
-
-        // set custom-rendezvous-server with custom port
-        Config::set_option(
-            "custom-rendezvous-server".to_string(),
-            "127.0.0.1:23456".to_string(),
-        );
-        Config::set_option("relay-server".to_string(), "".to_string());
-        Config::set_option("api-server".to_string(), "".to_string());
-        assert_eq!(check_ws("127.0.0.1:23455"), "ws://127.0.0.1:23458");
-        assert_eq!(check_ws("127.0.0.1:23456"), "ws://127.0.0.1:23458");
-        assert_eq!(check_ws("127.0.0.1:23457"), "ws://127.0.0.1:23459");
-        // set relay-server without port
-        Config::set_option("relay-server".to_string(), "127.0.0.1".to_string());
-        assert_eq!(check_ws("127.0.0.1:23455"), "ws://127.0.0.1:23458");
-        assert_eq!(check_ws("127.0.0.1:23456"), "ws://127.0.0.1:23458");
-        assert_eq!(check_ws("127.0.0.1:31117"), "ws://127.0.0.1:31119");
-        // set relay-server with default port
-        Config::set_option("relay-server".to_string(), "127.0.0.1:31117".to_string());
-        assert_eq!(check_ws("127.0.0.1:23455"), "ws://127.0.0.1:23458");
-        assert_eq!(check_ws("127.0.0.1:23456"), "ws://127.0.0.1:23458");
-        assert_eq!(check_ws("127.0.0.1:31117"), "ws://127.0.0.1:31119");
-        // set relay-server with custom port
-        Config::set_option("relay-server".to_string(), "127.0.0.1:34567".to_string());
-        assert_eq!(check_ws("127.0.0.1:23455"), "ws://127.0.0.1:23458");
-        assert_eq!(check_ws("127.0.0.1:23456"), "ws://127.0.0.1:23458");
-        assert_eq!(check_ws("127.0.0.1:34567"), "ws://127.0.0.1:34569");
-
-        // set websocket-port, a reverse proxy off the default port on our own servers
-        Config::set_option(
-            "custom-rendezvous-server".to_string(),
-            "zzdesk.com".to_string(),
-        );
-        Config::set_option("relay-server".to_string(), "relay.zzdesk.com".to_string());
-        Config::set_option(
-            "api-server".to_string(),
-            "https://zzdesk.com:8443".to_string(),
-        );
-        Config::set_option(keys::OPTION_WEBSOCKET_PORT.to_string(), "8443".to_string());
-        assert_eq!(
-            check_ws("zzdesk.com:31116"),
-            "wss://zzdesk.com:8443/ws/id"
-        );
-        assert_eq!(
-            check_ws("zzdesk.com:31117"),
-            "wss://zzdesk.com:8443/ws/relay"
-        );
-        assert_eq!(
-            check_ws("relay.zzdesk.com:31117"),
-            "wss://relay.zzdesk.com:8443/ws/relay"
-        );
-        // a peer's server or a relay on another host keeps the default port
+        Config::set_option("api-server".to_string(), "https://api.example.com".to_string());
+        assert!(!use_ws());
+        assert_eq!(check_ws("127.0.0.1:31115"), "127.0.0.1:31115");
+        assert_eq!(check_ws("[::1]:31116"), "[::1]:31116");
+        assert_eq!(check_ws("127.0.0.1:31117"), "127.0.0.1:31117");
+        Config::set_option("custom-rendezvous-server".to_string(), "example.com:31116".to_string());
+        assert!(use_ws());
+        assert_eq!(check_ws("example.com:31115"), "wss://example.com/ws/id");
         assert_eq!(check_ws("example.com:31116"), "wss://example.com/ws/id");
         assert_eq!(check_ws("example.com:31117"), "wss://example.com/ws/relay");
-        assert_eq!(check_ws("127.0.0.1:31116"), "ws://127.0.0.1:31118");
-        // with no rendezvous server set, the public fallback is not one of ours
-        Config::set_option("custom-rendezvous-server".to_string(), "".to_string());
-        let fallback = Config::get_rendezvous_server();
-        let (fallback_host, fallback_port) = split_host_port(&fallback).unwrap();
-        let expected = if crate::is_ip_str(&fallback) {
-            format!("ws://{}:{}", fallback_host, fallback_port + 2)
-        } else {
-            format!("wss://{}/ws/id", fallback_host)
-        };
-        assert_eq!(check_ws(&fallback), expected);
+        Config::set_option(OPTION_WEBSOCKET_PORT.to_string(), "8443".to_string());
+        assert_eq!(check_ws("example.com:31116"), "wss://example.com:8443/ws/id");
+        // Peer-supplied other hosts never inherit the local proxy port.
+        assert_eq!(check_ws("other.example.com:31117"), "wss://other.example.com/ws/relay");
+        // Explicit plaintext is preserved for the connector to reject.
+        assert_eq!(check_ws("ws://example.com/ws/id"), "ws://example.com/ws/id");
+        assert_eq!(check_ws("wss://example.com/ws/id"), "wss://example.com/ws/id");
         Config::set_options(options);
     }
     // A server-to-client frame is unmasked, so it can be put on the wire by hand: the header alone,

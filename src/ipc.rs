@@ -1049,6 +1049,8 @@ async fn handle(data: Data, stream: &mut Connection) {
                     } else {
                         None
                     };
+                } else if name == "enable-webrtc-listener" {
+                    value = Some(Config::get_option(&name));
                 } else if name == "voice-call-input" {
                     value = crate::audio_service::get_voice_call_input_device();
                 } else if name == "unlock-pin" {
@@ -1111,6 +1113,11 @@ async fn handle(data: Data, stream: &mut Connection) {
                         );
                         return;
                     }
+                } else if name == "enable-webrtc-listener" {
+                    // Mirror only the explicitly requested UI setting. No other
+                    // option map or authentication settings are modified.
+                    if value != "Y" && value != "N" {return;}
+                    Config::set_option(name.clone(),value);
                 } else if name == "voice-call-input" {
                     crate::audio_service::set_voice_call_input_device(Some(value), true);
                 } else if name == "unlock-pin" {

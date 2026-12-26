@@ -217,6 +217,288 @@ pub(crate) mod tests {
         )
     }
 
+    // Exercise the same direct transport path as the controller/controlled
+    // endpoints after rendezvous has provided verified UDP endpoint mappings.
+    #[tokio::test]
+    async fn verified_udp_route_punch_then_kcp_roundtrip() {
+        let (a, b) = connected_pair().await;
+        let connect = async {
+            crate::punch_udp(a.clone(), false).await.unwrap();
+            KcpStream::connect(a, Duration::from_secs(5)).await.unwrap()
+        };
+        let accept = async {
+            let packet = crate::punch_udp(b.clone(), true).await.unwrap();
+            KcpStream::accept(b, Duration::from_secs(5), packet)
+                .await
+                .unwrap()
+        };
+        let ((_a_guard, mut a), (_b_guard, mut b)) =
+            tokio::time::timeout(Duration::from_secs(15), async {
+                tokio::join!(connect, accept)
+            })
+            .await
+            .expect("bounded UDP punch and KCP handshake");
+        a.send_bytes(Bytes::from_static(b"zzdesk-udp-punch-test"))
+            .await
+            .unwrap();
+        assert_eq!(
+            &b.next_timeout(5000).await.unwrap().unwrap()[..],
+            b"zzdesk-udp-punch-test"
+        );
+        b.send_bytes(Bytes::from_static(b"zzdesk-udp-kcp-return"))
+            .await
+            .unwrap();
+        assert_eq!(
+            &a.next_timeout(5000).await.unwrap().unwrap()[..],
+            b"zzdesk-udp-kcp-return"
+        );
+    }
+
+    // Optional cross-repository integration: start the server's isolated HBBS
+    // test child on loopback, then supply its port to this ignored test.
+    #[tokio::test]
+    #[ignore = "requires the local isolated ZZDesk Server test fixture"]
+    async fn verified_rendezvous_to_kcp_roundtrip() {
+        use hbb_common::{protobuf::Message as _, rendezvous_proto::*, tcp::FramedStream};
+        use std::net::{Ipv4Addr, SocketAddr};
+        let port = std::env::var("ZZDESK_LOCAL_TEST_HBBS_PORT")
+            .unwrap()
+            .parse::<u16>()
+            .unwrap();
+        let server: SocketAddr = (Ipv4Addr::LOCALHOST, port).into();
+        async fn ctl(ip: &str, server: SocketAddr) -> Stream {
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            socket.bind(format!("{ip}:0").parse().unwrap()).unwrap();
+            let tcp = socket.connect(server).await.unwrap();
+            let local = tcp.local_addr().unwrap();
+            Stream::Tcp(FramedStream::from(tcp, local))
+        }
+        async fn recv_reg(s: &UdpSocket) -> RendezvousMessage {
+            let mut buf = [0u8; 4096];
+            let n = tokio::time::timeout(Duration::from_secs(2), s.recv(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            RendezvousMessage::parse_from_bytes(&buf[..n]).unwrap()
+        }
+        let b_reg = UdpSocket::bind("127.0.0.2:0").await.unwrap();
+        b_reg.connect(server).await.unwrap();
+        let peer = "ticket-test-client-real".to_owned();
+        let mut registration = RendezvousMessage::new();
+        registration.set_register_peer(RegisterPeer {
+            id: peer.clone(),
+            ..Default::default()
+        });
+        b_reg
+            .send(&registration.write_to_bytes().unwrap())
+            .await
+            .unwrap();
+        let _ = recv_reg(&b_reg).await;
+        let (pk, _) = hbb_common::sodiumoxide::crypto::sign::gen_keypair();
+        let mut key = RendezvousMessage::new();
+        key.set_register_pk(RegisterPk {
+            id: peer.clone(),
+            pk: pk.0.to_vec().into(),
+            uuid: b"zzdesk-local-kcp-test".to_vec().into(),
+            ..Default::default()
+        });
+        b_reg.send(&key.write_to_bytes().unwrap()).await.unwrap();
+        let _ = recv_reg(&b_reg).await;
+        b_reg
+            .send(&registration.write_to_bytes().unwrap())
+            .await
+            .unwrap();
+        let _ = recv_reg(&b_reg).await;
+
+        let mut a_control = ctl("127.0.0.1", server).await;
+        let a = crate::udp_probe::issue_and_verify(&mut a_control, &peer)
+            .await
+            .unwrap();
+        let mut request = RendezvousMessage::new();
+        request.set_punch_hole_request(PunchHoleRequest {
+            id: peer.clone(),
+            licence_key: "isolated-ticket-test-only".into(),
+            nat_type: NatType::SYMMETRIC.into(),
+            udp_port: a.port.into(),
+            udp_probe_token: a.token.clone(),
+            ..Default::default()
+        });
+        a_control.send(&request).await.unwrap();
+        let punch = recv_reg(&b_reg).await.take_punch_hole();
+        assert_eq!(punch.udp_port, i32::from(a.port));
+        let mut a_addr = hbb_common::AddrMangle::decode(&punch.socket_addr);
+        a_addr.set_port(punch.udp_port as u16);
+        let mut b_control = ctl("127.0.0.2", server).await;
+        let b = crate::udp_probe::verify_ticket(&mut b_control, punch.udp_probe_token)
+            .await
+            .unwrap();
+        let mut report = RendezvousMessage::new();
+        report.set_punch_hole_sent(PunchHoleSent {
+            id: peer,
+            socket_addr: punch.socket_addr,
+            udp_probe_token: b.token,
+            ..Default::default()
+        });
+        b_control.send(&report).await.unwrap();
+        let mapping = crate::get_next_nonkeyexchange_msg(&mut a_control, Some(3000))
+            .await
+            .unwrap()
+            .take_punch_hole_response();
+        assert!(mapping.is_udp);
+        let b_addr = hbb_common::AddrMangle::decode(&mapping.socket_addr);
+        assert_eq!(b_addr.port(), b.port);
+        a.socket.connect(b_addr).await.unwrap();
+        b.socket.connect(a_addr).await.unwrap();
+        let connect = async {
+            crate::punch_udp(a.socket.clone(), false).await.unwrap();
+            KcpStream::connect(a.socket, Duration::from_secs(5))
+                .await
+                .unwrap()
+        };
+        let accept = async {
+            let packet = crate::punch_udp(b.socket.clone(), true).await.unwrap();
+            KcpStream::accept(b.socket, Duration::from_secs(5), packet)
+                .await
+                .unwrap()
+        };
+        let ((_a_guard, mut a), (_b_guard, mut b)) =
+            tokio::time::timeout(Duration::from_secs(15), async {
+                tokio::join!(connect, accept)
+            })
+            .await
+            .expect("bounded verified rendezvous and KCP handshake");
+        a.send_bytes(Bytes::from_static(b"verified-rendezvous-kcp"))
+            .await
+            .unwrap();
+        assert_eq!(
+            &b.next_timeout(5000).await.unwrap().unwrap()[..],
+            b"verified-rendezvous-kcp"
+        );
+        b.send_bytes(Bytes::from_static(b"verified-kcp-return"))
+            .await
+            .unwrap();
+        assert_eq!(
+            &a.next_timeout(5000).await.unwrap().unwrap()[..],
+            b"verified-kcp-return"
+        );
+    }
+
+    // Legacy TCP rendezvous and direct data sockets. The server only forwards
+    // the endpoints; both test peers exchange framed data without HBbr.
+    #[tokio::test]
+    #[ignore = "requires the local isolated ZZDesk Server test fixture"]
+    async fn legacy_rendezvous_to_tcp_direct_roundtrip() {
+        use hbb_common::{
+            protobuf::Message as _,
+            rendezvous_proto::*,
+            socket_client::connect_tcp_local,
+            tcp::{new_listener, FramedStream},
+        };
+        use std::net::{Ipv4Addr, SocketAddr};
+        let port = std::env::var("ZZDESK_LOCAL_TEST_HBBS_PORT")
+            .unwrap()
+            .parse::<u16>()
+            .unwrap();
+        let server: SocketAddr = (Ipv4Addr::LOCALHOST, port).into();
+        let a_local: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let b_local: SocketAddr = "127.0.0.2:0".parse().unwrap();
+        let reg = UdpSocket::bind(b_local).await.unwrap();
+        reg.connect(server).await.unwrap();
+        async fn next(s: &UdpSocket) -> RendezvousMessage {
+            let mut buf = [0; 4096];
+            let n = tokio::time::timeout(Duration::from_secs(3), s.recv(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            RendezvousMessage::parse_from_bytes(&buf[..n]).unwrap()
+        }
+        let peer = "ticket-test-client-tcp".to_owned();
+        let mut m = RendezvousMessage::new();
+        m.set_register_peer(RegisterPeer {
+            id: peer.clone(),
+            ..Default::default()
+        });
+        reg.send(&m.write_to_bytes().unwrap()).await.unwrap();
+        let _ = next(&reg).await;
+        let (pk, _) = hbb_common::sodiumoxide::crypto::sign::gen_keypair();
+        let mut key = RendezvousMessage::new();
+        key.set_register_pk(RegisterPk {
+            id: peer.clone(),
+            pk: pk.0.to_vec().into(),
+            uuid: b"zzdesk-local-tcp-test".to_vec().into(),
+            ..Default::default()
+        });
+        reg.send(&key.write_to_bytes().unwrap()).await.unwrap();
+        let _ = next(&reg).await;
+        reg.send(&m.write_to_bytes().unwrap()).await.unwrap();
+        let _ = next(&reg).await;
+        let mut a = connect_tcp_local(server, Some(a_local), 3000)
+            .await
+            .unwrap();
+        let a_bound = a.local_addr();
+        let mut req = RendezvousMessage::new();
+        req.set_punch_hole_request(PunchHoleRequest {
+            id: peer.clone(),
+            nat_type: NatType::ASYMMETRIC.into(),
+            licence_key: "isolated-ticket-test-only".into(),
+            ..Default::default()
+        });
+        a.send(&req).await.unwrap();
+        let punch = next(&reg).await.take_punch_hole();
+        assert_eq!(punch.udp_port, 0);
+        assert!(!punch.force_relay);
+        assert_eq!(hbb_common::AddrMangle::decode(&punch.socket_addr), a_bound);
+        let mut b = connect_tcp_local(server, Some(b_local), 3000)
+            .await
+            .unwrap();
+        let b_bound = b.local_addr();
+        // Mirror the controlled-side production TCP hole-punch: establish the
+        // outbound mapping before reporting, then bind the listener after
+        // dropping the short-lived control socket.
+        let _ = connect_tcp_local(a_bound, Some(b_bound), 30).await;
+        let mut report = RendezvousMessage::new();
+        report.set_punch_hole_sent(PunchHoleSent {
+            id: peer,
+            socket_addr: punch.socket_addr,
+            nat_type: NatType::ASYMMETRIC.into(),
+            ..Default::default()
+        });
+        b.send(&report).await.unwrap();
+        drop(b);
+        let response = crate::get_next_nonkeyexchange_msg(&mut a, Some(3000))
+            .await
+            .unwrap()
+            .take_punch_hole_response();
+        assert!(!response.is_udp);
+        let direct_addr = hbb_common::AddrMangle::decode(&response.socket_addr);
+        assert_eq!(direct_addr, b_bound);
+        drop(a);
+        let listener = new_listener(b_bound, true).await.unwrap();
+        let (a, accepted) = tokio::join!(
+            connect_tcp_local(direct_addr, Some(a_bound), 3000),
+            tokio::time::timeout(Duration::from_secs(4), listener.accept())
+        );
+        let mut a = a.unwrap();
+        let (tcp, incoming) = accepted.unwrap().unwrap();
+        assert_eq!(incoming, a_bound);
+        assert_eq!(tcp.local_addr().unwrap(), direct_addr);
+        let mut b = Stream::Tcp(FramedStream::from(tcp, b_bound));
+        a.send_bytes(Bytes::from_static(b"direct-tcp-ping"))
+            .await
+            .unwrap();
+        assert_eq!(
+            &b.next_timeout(3000).await.unwrap().unwrap()[..],
+            b"direct-tcp-ping"
+        );
+        b.send_bytes(Bytes::from_static(b"direct-tcp-pong"))
+            .await
+            .unwrap();
+        assert_eq!(
+            &a.next_timeout(3000).await.unwrap().unwrap()[..],
+            b"direct-tcp-pong"
+        );
+    }
+
     // The full client path over real loopback sockets: handshake through the kcp_io
     // pumps, framed data both ways, then a graceful close. The endpoint guard stays
     // alive across the stream drop so the FIN can go out, and the peer's framed

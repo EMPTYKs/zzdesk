@@ -405,6 +405,7 @@ pub struct Connection<'a> {
         hbb_common::tokio::sync::oneshot::Receiver<ResultType<Option<u32>>>,
     )>,
     control_permissions: Option<ControlPermissions>,
+    rtc_peer_id: Option<String>,
     last_test_delay: Option<Instant>,
     network_delay: u32,
     lock_after_session_end: bool,
@@ -568,7 +569,9 @@ impl Connection<'_> {
     ) -> (Option<Duration>, Option<UnauthorizedID>) {
         let super::ConnectionMeta {
             control_permissions,
+
             controlled_context: _,
+            rtc_peer_id,
             is_kcp,
         } = meta;
         // Android is not supported yet, so we always set control_permissions to None.
@@ -634,6 +637,7 @@ impl Connection<'_> {
             #[cfg(windows)]
             privacy_preparation: None,
             control_permissions,
+            rtc_peer_id,
             last_test_delay: None,
             network_delay: 0,
             lock_after_session_end: false,
@@ -2690,6 +2694,14 @@ impl Connection<'_> {
     }
 
     async fn check_login_scope(&mut self, lr: &LoginRequest) -> bool {
+        if let Some(peer_id)=self.rtc_peer_id.as_ref() {
+            // The signed signaling identity, not a caller-chosen login id, is
+            // authoritative for whitelists and initial desktop-only scope.
+            if lr.my_id != *peer_id || lr.union.is_some() {
+                self.send_login_error_before_close("Connection not allowed").await;
+                return false;
+            }
+        }
         let requested = Self::login_scope_digest(lr);
         match self.login_scope {
             Some(initial) if initial != requested => {
@@ -3005,6 +3017,10 @@ impl Connection<'_> {
                 }
             }
         } else if let Some(message::Union::SwitchSidesResponse(_s)) = msg.union {
+            if self.rtc_peer_id.is_some() {
+                self.send_login_error_before_close("Connection not allowed").await;
+                return false;
+            }
             #[cfg(feature = "flutter")]
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if let Some(lr) = _s.lr.clone().take() {

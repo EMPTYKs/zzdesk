@@ -21,7 +21,9 @@ use tokio::{
 use tokio_socks::IntoTargetAddr;
 use tokio_util::codec::Framed;
 
-pub trait TcpStreamTrait: AsyncRead + AsyncWrite + Unpin {}
+pub trait TcpStreamTrait: AsyncRead + AsyncWrite + Unpin {
+    fn direct_peer_addr(&self) -> Option<SocketAddr>;
+}
 pub struct DynTcpStream(pub Box<dyn TcpStreamTrait + Send + Sync>);
 
 /// The newest key exchange version this build speaks. Version 0 is the original scheme, and
@@ -169,6 +171,12 @@ impl FramedStream {
 
     pub fn local_addr(&self) -> SocketAddr {
         self.1
+    }
+
+    /// Only the actual direct TCP socket has an authoritative rendezvous address.
+    /// Proxy streams and KCP adapters cannot authorize an independent UDP probe.
+    pub fn direct_peer_addr(&self) -> Option<SocketAddr> {
+        self.0.get_ref().0.as_ref().direct_peer_addr()
     }
 
     pub fn set_send_timeout(&mut self, ms: u64) {
@@ -345,7 +353,13 @@ impl AsyncWrite for DynTcpStream {
     }
 }
 
-impl<R: AsyncRead + AsyncWrite + Unpin> TcpStreamTrait for R {}
+impl<R: AsyncRead + AsyncWrite + Unpin + 'static> TcpStreamTrait for R {
+    fn direct_peer_addr(&self) -> Option<SocketAddr> {
+        (self as &dyn std::any::Any)
+            .downcast_ref::<tokio::net::TcpStream>()
+            .and_then(|s| s.peer_addr().ok())
+    }
+}
 
 impl Encrypt {
     pub fn new(key: Key) -> Self {

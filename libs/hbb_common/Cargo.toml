@@ -83,6 +83,7 @@ machine-uid = { git = "https://github.com/rustdesk-org/machine-uid" }
 protobuf-codegen = { version = "3.7" }
 
 [dev-dependencies]
+rcgen = "0.13.2" # ephemeral CA/leaf for strict TLS tests only
 clap = "4.5.51"
 webrtc = "0.13.0" # keep in lockstep with [dependencies] webrtc (rustc 1.75 pin, see above)
 

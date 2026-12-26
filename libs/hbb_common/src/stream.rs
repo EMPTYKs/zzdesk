@@ -151,6 +151,11 @@ impl Stream {
         }
     }
 
+    /// True only when the WebSocket connector verified TLS certificates.
+    pub fn has_verified_websocket_tls(&self) -> bool {
+        matches!(self, Stream::WebSocket(s) if s.has_verified_tls())
+    }
+
     /// Whether this is a WebRTC transport. Used to enforce the WebRTC-only DTLS fingerprint
     /// binding (fail closed) in the secure handshake.
     #[inline]

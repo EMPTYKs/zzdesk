@@ -7,7 +7,9 @@ use hbb_common::{
     websocket::WsFramedStream,
     Stream,
 };
-use rustls_pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose};
+use std::sync::OnceLock;
 use std::{sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -20,10 +22,43 @@ use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 const TIMEOUT: u64 = 5_000;
 const PAYLOAD: &[u8] = b"ZZDesk websocket proxy test";
 
+struct TestIdentity {
+    ca_pem: String,
+    leaf_cert: CertificateDer<'static>,
+    leaf_key: Vec<u8>,
+}
+
+fn test_identity() -> &'static TestIdentity {
+    static ID: OnceLock<TestIdentity> = OnceLock::new();
+    ID.get_or_init(|| {
+        // A trust anchor is not a TLS leaf. Generate distinct ephemeral CA and leaf.
+        let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let ca_key = KeyPair::generate().unwrap();
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let mut leaf_params = CertificateParams::new(vec![
+            "websocket-target.invalid".to_owned(), "localhost".to_owned(),
+            "127.0.0.1".to_owned(), "::1".to_owned(),
+        ]).unwrap();
+        leaf_params.is_ca = IsCa::ExplicitNoCa;
+        leaf_params.use_authority_key_identifier_extension = true;
+        leaf_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        leaf_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        let leaf_key = KeyPair::generate().unwrap();
+        let leaf = leaf_params.signed_by(&leaf_key, &ca, &ca_key).unwrap();
+        TestIdentity {
+            ca_pem: ca.pem(),
+            leaf_cert: leaf.der().clone(),
+            leaf_key: leaf_key.serialize_der(),
+        }
+    })
+}
+
 fn tls_acceptor() -> TlsAcceptor {
-    // This self-signed identity is only used by the local mock servers.
-    let cert = CertificateDer::from_pem_slice(include_bytes!("data/websocket-cert.pem")).unwrap();
-    let key = PrivateKeyDer::from_pem_slice(include_bytes!("data/websocket-key.pem")).unwrap();
+    let identity = test_identity();
+    let cert = identity.leaf_cert.clone();
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(identity.leaf_key.clone()));
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
@@ -176,6 +211,7 @@ async fn proxy_round_trip(
             .map(Stream::WebSocket)
             .unwrap()
     };
+    assert!(stream.has_verified_websocket_tls());
     exchange(stream).await;
     timeout(Duration::from_millis(TIMEOUT), server)
         .await
@@ -192,17 +228,22 @@ async fn rejected_or_stalled_proxy(stalled: bool, configured: bool) {
     };
     option(keys::OPTION_PROXY_URL, &proxy.proxy);
     let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut stream = DynTcpStream(Box::new(stream));
-        read_headers(&mut stream).await;
-        if !stalled {
-            stream
-                .write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
-                .await
-                .unwrap();
+        // Strict connector tries Rustls then Native TLS (or vice versa).
+        // Each attempt must encounter the same proxy behavior and never direct dial.
+        for _ in 0..2 {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = DynTcpStream(Box::new(stream));
+            let headers=read_headers(&mut stream).await;
+            assert!(headers.starts_with("CONNECT "));
+            if !stalled {
+                stream
+                    .write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
+                    .await
+                    .unwrap();
+            }
+            let mut byte = [0];
+            assert_eq!(timeout(Duration::from_millis(TIMEOUT),stream.read(&mut byte)).await.unwrap().unwrap(),0);
         }
-        let mut byte = [0];
-        assert_eq!(stream.read(&mut byte).await.unwrap(), 0);
     });
     let result = timeout(Duration::from_millis(TIMEOUT), async {
         let url = format!("wss://{}/ws/id", direct.local_addr().unwrap());
@@ -252,6 +293,7 @@ async fn direct_round_trip(wss: bool) {
         client_addr
     });
     let stream = socket_client::connect_tcp(url, TIMEOUT).await.unwrap();
+    assert!(stream.has_verified_websocket_tls());
     let local_addr = stream.local_addr();
     exchange(stream).await;
     let client_addr = timeout(Duration::from_millis(TIMEOUT), server)
@@ -294,13 +336,201 @@ async fn tcp_proxy_round_trip() {
         .unwrap();
 }
 
+// The process owns this test's certificate environment; no system trust changes.
+async fn assert_untrusted_wss_rejected() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let url = format!("wss://{addr}/ws/id");
+    // Regression: even an existing insecure cache entry cannot authorize WSS.
+    upsert_tls_cache(&url, TlsType::Rustls, true);
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (stream, _) = listener.accept().await.unwrap();
+            let accepted = tls_acceptor().accept(stream).await;
+            if let Ok(tls) = accepted {
+                let result = tokio_tungstenite::accept_async(tls).await;
+                assert!(result.is_err(), "untrusted WSS must not finish a handshake");
+            }
+        }
+    });
+    let result = WsFramedStream::new(&url, None, TIMEOUT).await;
+    assert!(result.is_err());
+    server.abort();
+}
+
+async fn assert_plain_ws_rejected() {
+    // A listening endpoint cannot make plain WebSocket authenticated.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws/id", listener.local_addr().unwrap());
+    upsert_tls_cache(&url, TlsType::Plain, true);
+    assert!(WsFramedStream::new(url, None, TIMEOUT).await.is_err());
+}
+
+/// Native fallback must still exchange a framed binary payload.
+async fn native_auto_echo(listener: TcpListener) {
+    let (tcp, addr) = listener.accept().await.unwrap();
+    let mut stream = hbb_common::tcp::FramedStream::from(DynTcpStream(Box::new(tcp)), addr);
+    let payload = stream.next().await.unwrap().unwrap();
+    assert_eq!(payload.as_ref(), PAYLOAD);
+    stream.send_bytes(payload.freeze()).await.unwrap();
+}
+
+async fn auto_ip_relay_round_trips() {
+    OVERWRITE_SETTINGS.write().unwrap().remove(keys::OPTION_PROXY_URL);
+    option(keys::OPTION_ALLOW_WEBSOCKET, "Y");
+    option("custom-rendezvous-server", "127.0.0.1:31116");
+    option("api-server", "");
+
+    // Trusted literal-IP WSS succeeds and selected transport is authenticated.
+    let tls_listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tls_addr=tls_listener.local_addr().unwrap();
+    let unused_native=TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let native_addr=unused_native.local_addr().unwrap().to_string();
+    option(keys::OPTION_RELAY_SERVER,&native_addr);
+    option(keys::OPTION_WEBSOCKET_PORT,&tls_addr.port().to_string());
+    let tls_server=tokio::spawn(async move{
+        let (tcp,_)=tls_listener.accept().await.unwrap();
+        let tls=tls_acceptor().accept(tcp).await.unwrap();
+        echo(DynTcpStream(Box::new(tls)),"/ws/relay",&tls_addr.to_string()).await;
+    });
+    let stream=socket_client::connect_relay_with_auto_ws(&native_addr,native_addr.clone(),TIMEOUT).await.unwrap();
+    assert!(stream.has_verified_websocket_tls());
+    exchange(stream).await;
+    timeout(Duration::from_millis(TIMEOUT),tls_server).await.unwrap().unwrap();
+    assert!(timeout(Duration::from_millis(100),unused_native.accept()).await.is_err());
+
+    // Unavailable WSS falls back to native relay without a fake TLS indicator.
+    let dead_tls=TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_port=dead_tls.local_addr().unwrap().port();
+    drop(dead_tls);
+    let native=TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let native_addr=native.local_addr().unwrap().to_string();
+    option(keys::OPTION_RELAY_SERVER,&native_addr);
+    option(keys::OPTION_WEBSOCKET_PORT,&dead_port.to_string());
+    let server=tokio::spawn(native_auto_echo(native));
+    let stream=socket_client::connect_relay_with_auto_ws(&native_addr,native_addr.clone(),TIMEOUT).await.unwrap();
+    assert!(matches!(&stream, Stream::Tcp(_)));
+    assert!(!stream.has_verified_websocket_tls());
+    exchange(stream).await;
+    timeout(Duration::from_millis(TIMEOUT),server).await.unwrap().unwrap();
+
+    // Untrusted TLS cannot send payload or bypass validation; raw route survives.
+    let trust=std::env::var_os("SSL_CERT_FILE").unwrap();
+    std::env::remove_var("SSL_CERT_FILE");
+    let untrusted=TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port=untrusted.local_addr().unwrap().port();
+    let untrusted_server=tokio::spawn(async move{
+        for _ in 0..2{
+            let (conn,_)=untrusted.accept().await.unwrap();
+            if let Ok(tls)=tls_acceptor().accept(conn).await {
+                let result=tokio_tungstenite::accept_async(tls).await;
+                assert!(result.is_err(),"untrusted WSS completed");
+            }
+        }
+    });
+    let native=TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let native_addr=native.local_addr().unwrap().to_string();
+    option(keys::OPTION_RELAY_SERVER,&native_addr);
+    option(keys::OPTION_WEBSOCKET_PORT,&port.to_string());
+    upsert_tls_cache(&format!("wss://127.0.0.1:{port}/ws/relay"),TlsType::Rustls,true);
+    let server=tokio::spawn(native_auto_echo(native));
+    let stream=socket_client::connect_relay_with_auto_ws(&native_addr,native_addr.clone(),TIMEOUT).await.unwrap();
+    assert!(matches!(&stream, Stream::Tcp(_)));
+    exchange(stream).await;
+    timeout(Duration::from_millis(TIMEOUT),server).await.unwrap().unwrap();
+    untrusted_server.abort();
+    std::env::set_var("SSL_CERT_FILE",trust);
+
+    // A disabled user preference does not open a TLS socket at all.
+    option(keys::OPTION_ALLOW_WEBSOCKET,"N");
+    let tls_listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let native=TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let native_addr=native.local_addr().unwrap().to_string();
+    option(keys::OPTION_RELAY_SERVER,&native_addr);
+    option(keys::OPTION_WEBSOCKET_PORT,&tls_listener.local_addr().unwrap().port().to_string());
+    let server=tokio::spawn(native_auto_echo(native));
+    let stream=socket_client::connect_relay_with_auto_ws(&native_addr,native_addr.clone(),TIMEOUT).await.unwrap();
+    assert!(matches!(&stream, Stream::Tcp(_)));exchange(stream).await;
+    timeout(Duration::from_millis(TIMEOUT),server).await.unwrap().unwrap();
+    assert!(timeout(Duration::from_millis(100),tls_listener.accept()).await.is_err());
+
+    // Explicit WSS request is not silently downgraded to native TCP.
+    let invalid=TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url=format!("wss://{}/ws/relay",invalid.local_addr().unwrap());
+    drop(invalid);
+    assert!(socket_client::connect_tcp(url,1000).await.is_err());
+}
+
+/// Opt-in real ingress check: TLS + WebSocket only, no peer ID or remote session.
+async fn probe_real_101_wss() {
+    if std::env::var("ZZDESK_TEST_REAL_WSS").ok().as_deref()!=Some("1") {return;}
+    let previous=std::env::var_os("SSL_CERT_FILE");
+    std::env::remove_var("SSL_CERT_FILE");
+    for path in ["/ws/id","/ws/relay"] {
+        let url=format!("wss://101.132.158.66:443{path}");
+        let stream=socket_client::connect_tcp(url,TIMEOUT).await.unwrap();
+        assert!(stream.has_verified_websocket_tls());
+    }
+    if let Some(path)=previous{std::env::set_var("SSL_CERT_FILE",path);}
+}
+
+#[tokio::test]
+#[ignore = "run individually with --ignored --exact; owns test-process TLS trust/config"]
+async fn auto_ip_relay_isolated() {
+    *APP_NAME.write().unwrap() = format!("ZZDesk Auto IP WSS Test {}", std::process::id());
+    let trust_path=std::env::temp_dir().join(format!("zzdesk-auto-wss-test-ca-{}.pem",std::process::id()));
+    std::fs::write(&trust_path,&test_identity().ca_pem).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self){
+            std::env::remove_var("SSL_CERT_FILE");
+            let _=std::fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup=Cleanup(trust_path.clone());
+    std::env::remove_var("SSL_CERT_DIR");
+    std::env::set_var("SSL_CERT_FILE",&trust_path);
+    auto_ip_relay_round_trips().await;
+}
+
+#[tokio::test]
+#[ignore = "opt-in public TLS handshake only; run individually with ZZDESK_TEST_REAL_WSS=1"]
+async fn real_101_wss_isolated() {
+    if std::env::var("ZZDESK_TEST_REAL_WSS").ok().as_deref()!=Some("1") {
+        panic!("set ZZDESK_TEST_REAL_WSS=1 to perform the requested real endpoint handshake");
+    }
+    *APP_NAME.write().unwrap() = format!("ZZDesk Real WSS Test {}", std::process::id());
+    OVERWRITE_SETTINGS.write().unwrap().remove(keys::OPTION_PROXY_URL);
+    std::env::remove_var("SSL_CERT_FILE");
+    std::env::remove_var("SSL_CERT_DIR");
+    probe_real_101_wss().await;
+}
+
 #[tokio::test]
 async fn websocket_proxy_connections() {
     // Keep configuration changes inside this integration test process.
     *APP_NAME.write().unwrap() = format!("ZZDesk WebSocket Test {}", std::process::id());
+    // Preserve old proxy-policy testing, while WSS itself must ignore this opt-in.
     option(keys::OPTION_ALLOW_INSECURE_TLS_FALLBACK, "Y");
+    // Test trust is process-local; fixture is a repo test-only certificate.
+    std::env::remove_var("SSL_CERT_FILE");
+    std::env::remove_var("SSL_CERT_DIR");
+    assert_plain_ws_rejected().await;
+    assert_untrusted_wss_rejected().await;
+    // Only the ephemeral public CA certificate is written, never any test private key.
+    let trust_path=std::env::temp_dir().join(format!("zzdesk-wss-test-ca-{}.pem",std::process::id()));
+    std::fs::write(&trust_path, &test_identity().ca_pem).unwrap();
+    struct RemoveTrust(std::path::PathBuf);
+    impl Drop for RemoveTrust {
+        fn drop(&mut self) {
+            std::env::remove_var("SSL_CERT_FILE");
+            let _=std::fs::remove_file(&self.0);
+        }
+    }
+    let _remove_trust=RemoveTrust(trust_path.clone());
+    std::env::set_var("SSL_CERT_FILE",&trust_path);
     for scheme in ["http", "https"] {
-        for url in ["ws://[::1]:31119", "wss://[::1]:31119"] {
+        for url in ["wss://websocket-target.invalid/ws/id"] {
             proxy_round_trip(scheme, url, TlsType::Rustls, false, false).await;
         }
     }
@@ -369,7 +599,13 @@ async fn websocket_proxy_connections() {
             false,
         ),
     ] {
-        proxy_round_trip(scheme, url, tls_type, auth, configured).await;
+        if !url.starts_with("wss://") {
+            assert!(WsFramedStream::new(url, None, TIMEOUT).await.is_err());
+            continue;
+        }
+        // Rustls uses SSL_CERT_FILE for this local fixture; native trust store is untouched.
+        let _ = tls_type;
+        proxy_round_trip(scheme, url, TlsType::Rustls, auth, configured).await;
     }
     for scheme in ["http", "https", "socks5"] {
         for (url, tls_type) in [
@@ -386,7 +622,12 @@ async fn websocket_proxy_connections() {
                 TlsType::NativeTls,
             ),
         ] {
-            proxy_round_trip(scheme, url, tls_type, scheme != "socks5", false).await;
+            if !url.starts_with("wss://") {
+                assert!(WsFramedStream::new(url, None, TIMEOUT).await.is_err());
+                continue;
+            }
+            let _ = tls_type;
+            proxy_round_trip(scheme, url, TlsType::Rustls, scheme != "socks5", false).await;
         }
     }
     for configured in [false, true] {
@@ -395,9 +636,9 @@ async fn websocket_proxy_connections() {
     }
     tcp_proxy_round_trip().await;
 
-    for wss in [false, true] {
-        direct_round_trip(wss).await;
-    }
+    direct_round_trip(true).await;
+    auto_ip_relay_round_trips().await;
+    probe_real_101_wss().await;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -405,6 +646,6 @@ async fn websocket_proxy_connections() {
     for scheme in ["wss", "ws"] {
         let url = format!("{scheme}://{addr}/ws/id");
         let error = WsFramedStream::new(url, None, TIMEOUT).await.err().unwrap();
-        assert!(error.to_string().starts_with("WebSocket error:"));
+        assert!(error.to_string().contains("WebSocket"), "{error}");
     }
 }

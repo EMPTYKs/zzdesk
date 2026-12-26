@@ -91,6 +91,8 @@ pub struct ConnectionMeta {
     pub control_permissions: Option<ControlPermissions>,
     pub controlled_context: Option<ControlledContext>,
     pub is_kcp: bool,
+    /// Only present after authenticated dedicated RTC signaling.
+    pub rtc_peer_id: Option<String>,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -193,6 +195,18 @@ async fn accept_connection_(
     // there is TIME_WAIT before socket really released, so sometimes we
     // see "Only one usage of each socket address is normally permitted" on windows sometimes,
     let listener = new_listener(local_addr, true).await?;
+    accept_prebound_connection(server, listener, secure, meta, slot).await
+}
+
+/// Accept on an already-bound LAN listener. Keep direct transport authentication and
+/// the same bounded punch slot/timeout as a WAN port-reuse listener.
+pub(crate) async fn accept_prebound_connection(
+    server: ServerPtr,
+    listener: tokio::net::TcpListener,
+    secure: bool,
+    meta: ConnectionMeta,
+    slot: crate::rendezvous_mediator::PunchSlot,
+) -> ResultType<()> {
     log::info!("Server listening on: {}", &listener.local_addr()?);
     if let Ok((stream, addr)) = timeout(CONNECT_TIMEOUT, listener.accept()).await? {
         // The peer is in: the place goes back before the session runs, as every punch's does.
@@ -264,6 +278,10 @@ pub async fn create_tcp_connection(
 /// Separate so it can be raced against the connection's eviction.
 async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<()> {
     let (sk, pk) = Config::get_key_pair();
+    identity_handshake_with_identity(stream, secure, Config::get_id(), sk, pk).await
+}
+
+pub(crate) async fn identity_handshake_with_identity(stream: &mut Stream, secure: bool, id:String, sk:Vec<u8>, pk:Vec<u8>) -> ResultType<()> {
     if secure && pk.len() == sign::PUBLICKEYBYTES && sk.len() == sign::SECRETKEYBYTES {
         let mut sk_ = [0u8; sign::SECRETKEYBYTES];
         sk_[..].copy_from_slice(&sk);
@@ -290,7 +308,7 @@ async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<()>
         msg_out.set_signed_id(SignedId {
             id: sign::sign(
                 &IdPk {
-                    id: Config::get_id(),
+                    id: id.clone(),
                     pk: Bytes::from(our_pk_b.0.to_vec()),
                     dtls_fingerprint,
                     kx_version: advertised,
@@ -333,6 +351,7 @@ async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<()>
                                 },
                             )?;
                         } else if pk.asymmetric_value.is_empty() {
+                            if stream.is_webrtc() {bail!("RTC peer did not authenticate key exchange");}
                             Config::set_key_confirmed(false);
                             log::info!("Force to update pk");
                         } else {
@@ -349,6 +368,9 @@ async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<()>
                 bail!("Failed to receive public key");
             }
         }
+    }
+    if stream.is_webrtc() && !stream.is_secured() {
+        bail!("RTC peer identity handshake did not complete");
     }
 
     Ok(())
@@ -408,8 +430,8 @@ async fn create_relay_connection_(
     // The proxy's address family does not constrain the relay target.
     let relay_server = crate::check_port(relay_server, RELAY_PORT);
     let use_ws_proxy = Config::is_proxy() && is_ws_endpoint(&check_ws(&relay_server));
-    let mut stream = socket_client::connect_tcp(
-        socket_client::ipv4_to_ipv6(relay_server, ipv4 || use_ws_proxy),
+    let mut stream = socket_client::connect_relay_with_auto_ws(
+        &relay_server, socket_client::ipv4_to_ipv6(relay_server.clone(), ipv4 || use_ws_proxy),
         CONNECT_TIMEOUT,
     )
     .await?;
