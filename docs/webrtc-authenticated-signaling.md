@@ -58,21 +58,34 @@ identity fails closed. The client never silently trusts an alternate key.
 
 ## Negotiated timeout (up to 60 seconds)
 
-The existing `relay-fallback-delay` option is expressed in seconds (blank or
-zero restores its 2.5s default). Mixed automatic mode and native direct winners
-keep their normal scheduling: a ready native direct candidate wins immediately,
-and unsupported/unverified RTC does not hold a native relay. Only an explicitly
-sole eligible RTC selection reserves bounded signaling before using its prepared
-native fallback. The configured grace starts once the signed invitation and
-native fallback are both ready; definitive failure allows immediate fallback.
+The existing `relay-fallback-delay` option is expressed in seconds; the
+desktop, Android and iOS settings use the same stored key and input validation.
+Clearing the field restores its 2.5s default. The UI accepts positive values
+from 0.1 to 99.9 seconds with at most one decimal; the native RTC attempt
+remains bounded as described below. Mixed automatic mode and native direct
+winners keep their normal scheduling: a ready native direct candidate wins
+immediately, and unsupported/unverified RTC does not hold a native relay.
+Only an explicitly sole eligible RTC selection reserves bounded signaling
+before using its native fallback. For values below 25 seconds, the configured
+grace starts once the signed invitation and prepared native fallback are both
+ready. For values at or above 25 seconds, the normal authenticated native
+future is not polled until RTC definitively fails or the bounded attempt
+expires. This avoids returning a stale relay or controlled connection after
+its existing approximately 30-second idle deadline and never starts a second
+RTC attempt or concurrent fallback relay. No server idle limit is changed.
+Definitive RTC failure always allows immediate fallback.
 
 The original default negotiation deadline remains 10s. A sole RTC selection
 with an explicit longer delay may request 10,000–60,000ms, clamped to the 60s
 absolute maximum from attempt start. For example, 20s and 60s are real bounded
 requests, not minimum sleeps. A shorter configured grace can still end the
 attempt early. The controlled endpoint adopts only the server-signed agreed
-value, and the existing server session TTL remains 60s from OPEN. Mixed-mode
-defaults and true forced relay are unaffected.
+value, and the existing server session TTL remains 60s from OPEN. The outer
+RTC deadline is distinct from the ICE implementation's approximately 30-second
+checking-failure deadline; it also covers signaling and secure data-channel
+establishment. After a long RTC attempt ends, establishing the fresh native
+connection can take additional time. Mixed-mode defaults and true forced
+relay are unaffected.
 
 Backward-compatible duration capability, no new protobuf fields:
 
@@ -103,8 +116,12 @@ listed in `src/rtc_signaling.rs` only against that fixture; required environment
 variables are described by that module. The final tests cover signed data
 exchange in both directions, delayed actual data channel beyond the old 10s
 bound, legacy duration fallback, wrong/replayed identity, forced policy,
-resource cleanup and relay deadline bounds. No production traffic is sent by
-these isolated tests.
+resource cleanup and relay deadline bounds. The long sole RTC regression
+also uses a real local TCP connection: after 31 seconds of simulated RTC
+failure, a fresh connection delivers application bytes without triggering the
+30-second idle deadline. Android and iOS settings widget tests exercise
+20/60-second input, cancellation, reset, persisted display and fixed options.
+No production traffic is sent by these isolated tests.
 
 Operational logs contain only aggregate local/remote ICE candidate counters
 by address family and candidate type, sent/added counts, and signaling phase;

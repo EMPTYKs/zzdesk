@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:zzdesk/common.dart';
+import 'package:zzdesk/common/relay_fallback_delay.dart';
 import 'package:zzdesk/common/widgets/audio_input.dart';
 import 'package:zzdesk/common/widgets/setting_widgets.dart';
 import 'package:zzdesk/consts.dart';
@@ -948,11 +949,10 @@ class _GeneralState extends State<_General> {
                     inputFormatters: [
                       // Seconds, at most one decimal. Clearing the field is
                       // allowed and restores the built-in default.
-                      FilteringTextInputFormatter.allow(
-                          RegExp(r'^([0-9]|[1-9][0-9])(\.[0-9]?)?$')),
+                      relayFallbackDelayFormatter,
                     ],
                     decoration: const InputDecoration(
-                      hintText: '2.5',
+                      hintText: relayFallbackDelayDefault,
                       contentPadding:
                           EdgeInsets.symmetric(vertical: 12, horizontal: 12),
                     ),
@@ -963,8 +963,7 @@ class _GeneralState extends State<_General> {
                       child: ElevatedButton(
                         onPressed: enabled &&
                                 !isOptFixed &&
-                                !typed.value.trim().endsWith('.') &&
-                                double.tryParse(typed.value.trim()) != 0
+                                isValidRelayFallbackDelay(typed.value.trim())
                             ? () async {
                                 final v = controller.text.trim();
                                 await bind.mainSetLocalOption(

@@ -16,6 +16,7 @@ import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../widgets/dialog.dart';
+import '../widgets/relay_fallback_delay_tile.dart';
 import 'home_page.dart';
 import 'mobile_keyboard_shortcuts_page.dart';
 import 'scan_page.dart';
@@ -853,6 +854,21 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                         _enableWebrtc = newValue;
                       });
                     },
+            ),
+          if (!incomingOnly &&
+              (_enableUdpPunch || _enableIpv6Punch || _enableWebrtc))
+            relayFallbackDelayTile(
+              title: translate('Relay fallback delay in seconds'),
+              applyLabel: translate('Apply'),
+              cancelLabel: translate('Cancel'),
+              stored: bind.mainGetLocalOption(key: kOptionRelayFallbackDelay),
+              fixed: isOptionFixed(kOptionRelayFallbackDelay),
+              save: (value) async {
+                if (isOptionFixed(kOptionRelayFallbackDelay)) return;
+                await bind.mainSetLocalOption(
+                    key: kOptionRelayFallbackDelay, value: value);
+                if (mounted) setState(() {});
+              },
             ),
           SettingsTile(
               title: Text(translate('Language')),

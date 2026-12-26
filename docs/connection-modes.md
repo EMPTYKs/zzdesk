@@ -19,12 +19,16 @@ having switched on WebSocket.
 
 Native TCP, UDP/KCP, IPv6 and RTC selection affect route eligibility; default
 native availability and secure fallback remain. With sole WebRTC selected,
-verified signed signaling receives its bounded attempt before the prepared
-native backstop. The existing fallback-delay field defaults to 2.5 seconds;
-explicit sole RTC longer values can negotiate up to 60 seconds with compatible
-peers and server, bounded by actual signed agreement. Legacy peers keep the
-original 10-second negotiation limit, and definitive failure returns early.
-Mixed automatic/default routes do not incur the extended wait. See the detailed
+verified signed signaling receives its bounded attempt before the native
+backstop. Desktop, Android and iOS expose the same persistent fallback-delay
+setting; clearing it restores 2.5 seconds. Explicit sole RTC longer values
+can negotiate up to 60 seconds with compatible peers and server, bounded by
+actual signed agreement. Legacy peers keep the original 10-second negotiation
+limit, and definitive failure returns early. For sole RTC values at or above
+25 seconds, native fallback is established only after RTC fails or expires,
+to avoid returning an idle connection closed at around 30 seconds. Shorter
+values retain the parallel prepared backstop. Mixed automatic/default routes
+do not incur the extended wait. See the detailed
 [RTC signaling protocol](webrtc-authenticated-signaling.md).
 
 ## TLS and security

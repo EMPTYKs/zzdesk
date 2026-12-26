@@ -467,8 +467,25 @@ pub(crate) async fn race_authenticated_rtc<T>(
     grace_ms: u64,
     is_direct: impl Fn(&T)->bool,
 )->ResultType<T>{
-    tokio::pin!(native);
     let absolute=if sole_rtc {crate::rtc_signaling::requested_attempt_ms(true,grace_ms)}else{12_000};
+    // Both the controlled session and relay expire idle connections at about
+    // 30s. A prepared relay is not a keepalive-enabled application session:
+    // holding it for a long sole-RTC attempt can return a dead connection.
+    // Leave a margin for the native handshake and timer scheduling. Construct
+    // the normal ID/authenticated native future, but do not poll it until the
+    // sole RTC attempt definitively fails or reaches its own bounded deadline.
+    // No duplicate RTC/relay attempt and no global timeout change.
+    if sole_rtc && grace_ms >= 25_000 {
+        log::info!("RTC long sole preference: deferring native fallback until the RTC attempt ends");
+        match tokio::time::timeout(Duration::from_millis(absolute), rtc).await {
+            Ok(Ok(w)) => return Ok(w),
+            _ => {
+                log::info!("RTC long attempt ended; establishing fresh native fallback");
+                return native.await;
+            }
+        }
+    }
+    tokio::pin!(native);
     let rtc=tokio::time::timeout(Duration::from_millis(absolute),rtc);
     tokio::pin!(rtc);
     let grace=Duration::from_millis(grace_ms.min(if sole_rtc {crate::rtc_signaling::MAX_ATTEMPT_MS}else{10_000}));
@@ -571,7 +588,61 @@ mod authenticated_rtc_race_tests {
         let got=race_authenticated_rtc(async{sleep(Duration::from_secs(2)).await;Ok("relay")},
             std::future::pending(),rx,true,99_000,|_|false).await.unwrap();
         assert_eq!(got,"relay");
-        assert_eq!(start.elapsed(),Duration::from_secs(60));
+        assert_eq!(start.elapsed(),Duration::from_secs(62));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn long_sole_rtc_direct_wins_without_starting_native_fallback() {
+        use std::sync::atomic::{AtomicUsize,Ordering};
+        let native_calls=AtomicUsize::new(0);
+        let (_tx,rx)=watch::channel(true);
+        let got=race_authenticated_rtc(async{
+            native_calls.fetch_add(1,Ordering::SeqCst);Ok("relay")
+        },async{sleep(Duration::from_secs(31)).await;Ok("rtc")},
+            rx,true,60_000,|_|false).await.unwrap();
+        assert_eq!(got,"rtc");
+        assert_eq!(native_calls.load(Ordering::SeqCst),0);
+    }
+    #[tokio::test(start_paused = true)]
+    async fn long_sole_rtc_failure_starts_native_once_immediately() {
+        use std::sync::atomic::{AtomicUsize,Ordering};
+        let native_calls=AtomicUsize::new(0);
+        let (_tx,rx)=watch::channel(true);
+        let start=tokio::time::Instant::now();
+        let got=race_authenticated_rtc(async{
+            native_calls.fetch_add(1,Ordering::SeqCst);
+            assert_eq!(start.elapsed(),Duration::from_secs(31));
+            Ok("fresh-relay")
+        },async{sleep(Duration::from_secs(31)).await;Err(anyhow!("ICE failed"))},
+            rx,true,60_000,|_|false).await.unwrap();
+        assert_eq!(got,"fresh-relay");
+        assert_eq!(native_calls.load(Ordering::SeqCst),1);
+    }
+    #[tokio::test]
+    async fn long_sole_rtc_real_delayed_tcp_fallback_delivers_first_data() {
+        use tokio::io::{AsyncReadExt,AsyncWriteExt};
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr=listener.local_addr().unwrap();
+        let server=tokio::spawn(async move{
+            // A relay-like 30s application idle deadline starts at accept,
+            // not while the native future is being held unpolled.
+            let (mut stream,_)=listener.accept().await.unwrap();
+            let mut hello=[0u8;4];
+            tokio::time::timeout(Duration::from_secs(30),stream.read_exact(&mut hello)).await.unwrap().unwrap();
+            assert_eq!(&hello,b"PING");
+            stream.write_all(b"DATA").await.unwrap();
+        });
+        let (_tx,rx)=watch::channel(true);
+        let start=tokio::time::Instant::now();
+        let mut stream=race_authenticated_rtc(async{
+            assert!(start.elapsed()>=Duration::from_secs(31));
+            Ok(tokio::net::TcpStream::connect(addr).await?)
+        },async{sleep(Duration::from_secs(31)).await;Err(anyhow!("ICE failed"))},
+            rx,true,60_000,|_|false).await.unwrap();
+        stream.write_all(b"PING").await.unwrap();
+        let mut data=[0u8;4];
+        tokio::time::timeout(Duration::from_secs(2),stream.read_exact(&mut data)).await.unwrap().unwrap();
+        assert_eq!(&data,b"DATA");
+        server.await.unwrap();
     }
     #[tokio::test(start_paused = true)]
     async fn sole_rtc_20_second_preference_honored_beyond_old_10_second_cap(){
