@@ -32,18 +32,6 @@ jobs:
           name: bridge-artifact
           path: ./
 
-      - name: Setup Xcode version
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: "26.0.1"
-        env:
-          ACTIONS_ALLOW_UNSECURE_COMMANDS: "true"
-
-      - name: Install LLVM and Clang
-        uses: KyleMayes/install-llvm-action@v1
-        with:
-          version: "15.0"
-
       - name: Install flutter
         uses: subosito/flutter-action@v2
         with:
@@ -75,31 +63,30 @@ jobs:
         env:
           VCPKG_ROOT: /Users/runner/work/zzdesk/zzdesk/vcpkg
         run: |
-          $VCPKG_ROOT/vcpkg install --triplet arm64-ios --x-install-root="$VCPKG_ROOT/installed"
+          brew install nasm && $VCPKG_ROOT/vcpkg install --triplet arm64-ios --x-install-root="$VCPKG_ROOT/installed"
 
       - name: Install dependencies
         run: |
           brew install nasm yasm automake autoconf libtool
-          python3 -m pip install setuptools
+          python3 -m pip install --break-system-packages setuptools
 
-      - name: Replace version
-        run: ./scripts/replace_version.py ${{ github.ref_name }}
+      - name: Patch flutter dropdown menu
+        run: cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff $(dirname $(dirname $(which flutter))) && cd $(dirname $(dirname $(which flutter))) && if [[ "3.24.5" == ${{env.FLUTTER_VERSION}} ]]; then git apply flutter_3.24.4_dropdown_menu_enableFilter.diff; fi
 
       - name: Build rustdesk lib with cargo
         run: |
-          ./build.py --flutter --vcpkg-root $VCPKG_ROOT --skip-portable-pack
+          cargo build --locked --features flutter,hwcodec --release --target aarch64-apple-ios --lib
         env:
-          MACOSX_DEPLOYMENT_TARGET: "10.14"
-          VCPKG_ROOT: /Users/runner/work/zzdesk/zzdesk/vcpkg
+            VCPKG_ROOT: /Users/runner/work/zzdesk/zzdesk/vcpkg
 
       - name: Build flutter
         run: |
-          flutter build ios --release --no-codesign --dart-define=APP_NAME=ZZDesk
+          cd flutter && flutter pub get --enforce-lockfile && flutter build ios --release --no-codesign --dart-define=APP_NAME=ZZDesk
 
       - name: Package unsigned ipa
         run: |
           mkdir -p Payload
-          cp -r build/ios/iphoneos/Runner.app Payload/
+          cp -r flutter/build/ios/iphoneos/Runner.app Payload/
           zip -r ZZDesk.ipa Payload
 
       - name: Upload unsigned ipa
