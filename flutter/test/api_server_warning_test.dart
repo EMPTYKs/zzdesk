@@ -50,6 +50,49 @@ void main() {
     expect(find.text('HTTP warning'), findsNothing);
   });
 
+  for (final dark in [false, true]) {
+    testWidgets('native warning readable on narrow surface dark=$dark',
+        (tester) async {
+      final api = TextEditingController(text: 'http://test.invalid');
+      final id = TextEditingController();
+      addTearDown(api.dispose);
+      addTearDown(id.dispose);
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      const message =
+          'A remote HTTP endpoint exposes otherwise private connection metadata';
+      await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(brightness: dark ? Brightness.dark : Brightness.light),
+        builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2)),
+            child: child!),
+        home: Scaffold(
+            body: Padding(
+                padding: const EdgeInsets.all(12),
+                child: ApiServerWarning(
+                  controller: api,
+                  idController: id,
+                  message: message,
+                  emptyMessage: message,
+                  resolveApiServer: ({required api, required custom}) => api,
+                ))),
+      ));
+      expect(tester.takeException(), isNull);
+      final color = tester.widget<Text>(find.text(message)).style!.color!;
+      final background = dark ? const Color(0xFF232429) : Colors.white;
+      final a = color.computeLuminance(), b = background.computeLuminance();
+      expect(((a > b ? a : b) + .05) / ((a > b ? b : a) + .05),
+          greaterThanOrEqualTo(4.5));
+      expect(tester.getRect(find.text(message)).right, lessThanOrEqualTo(320));
+      api.text = 'https://test.invalid';
+      await tester.pumpAndSettle();
+      expect(find.text(message), findsNothing);
+    });
+  }
+
   testWidgets('resolver failures are reported without breaking the server form',
       (tester) async {
     final api = TextEditingController();

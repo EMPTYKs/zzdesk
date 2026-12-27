@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
 import 'home_page.dart';
 import '../mobile_chrome.dart';
 import 'package:zzdesk/common/widgets/brand_icon.dart';
@@ -57,7 +58,7 @@ class _ScanPageState extends State<ScanPage> {
           appBar: AppBar(
             backgroundColor: mobileBrandSurface(context),
             foregroundColor: Theme.of(context).colorScheme.onSurface,
-            elevation: 0,
+            elevation: AppElevation.surface,
             shape: Border(bottom: BorderSide(color: mobileBrandLine(context))),
             toolbarHeight: mobileToolbarHeight(context),
             title: mobileToolbarTitle(context, translate('Scan QR')),
@@ -135,6 +136,10 @@ class _ScanPageState extends State<ScanPage> {
 
   Widget _buildImagePickerButton() {
     return IconButton(
+      visualDensity: VisualDensity.standard,
+      constraints: const BoxConstraints(
+          minWidth: AppSpacing.touchAndroid,
+          minHeight: AppSpacing.touchAndroid),
       color: Theme.of(context).colorScheme.onSurface,
       icon: const ZZDeskIcon(ZZDeskGlyph.gallery, size: 22),
       iconSize: 22.0,
@@ -144,6 +149,10 @@ class _ScanPageState extends State<ScanPage> {
 
   Widget _buildFlashToggleButton() {
     return IconButton(
+      visualDensity: VisualDensity.standard,
+      constraints: const BoxConstraints(
+          minWidth: AppSpacing.touchAndroid,
+          minHeight: AppSpacing.touchAndroid),
       color: Theme.of(context).colorScheme.onSurface,
       icon: const ZZDeskIcon(ZZDeskGlyph.flash, size: 22),
       iconSize: 22.0,
@@ -155,6 +164,10 @@ class _ScanPageState extends State<ScanPage> {
 
   Widget _buildCameraSwitchButton() {
     return IconButton(
+      visualDensity: VisualDensity.standard,
+      constraints: const BoxConstraints(
+          minWidth: AppSpacing.touchAndroid,
+          minHeight: AppSpacing.touchAndroid),
       color: Theme.of(context).colorScheme.onSurface,
       icon: const ZZDeskIcon(ZZDeskGlyph.switchCamera, size: 22),
       iconSize: 22.0,

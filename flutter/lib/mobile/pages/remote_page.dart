@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
 import 'package:flutter/services.dart';
 import 'package:zzdesk/common/shared_state.dart';
 import 'package:zzdesk/common/widgets/toolbar.dart';
@@ -93,7 +94,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool _showBar = !isWebDesktop;
   bool _showGestureHelp = false;
   String _value = '';
-  Orientation? _currentOrientation;
+  final _orientationChange = RemoteOrientationChange();
   final _uniqueKey = UniqueKey();
   Timer? _iosKeyboardWorkaroundTimer;
 
@@ -133,8 +134,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
-      gFFI.dialogManager
-          .showLoading(translate('Connecting...'), onCancel: closeConnection);
+      gFFI.dialogManager.showLoading(translate('Connecting...'),
+          onCancel: closeConnection, tag: mobileConnectionProgressTag(sessionId));
     });
     WakelockManager.enable(_uniqueKey);
     _physicalFocusNode.requestFocus();
@@ -184,6 +185,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   Future<void> dispose() async {
+    _orientationChange.dispose();
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     WidgetsBinding.instance.removeObserver(this);
     // Close the session up-front. `gFFI.close()` below only calls `sessionClose`
@@ -549,14 +551,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         : SafeArea(
                             child:
                                 OrientationBuilder(builder: (ctx, orientation) {
-                              if (_currentOrientation != orientation) {
-                                Timer(const Duration(milliseconds: 200), () {
-                                  gFFI.dialogManager
-                                      .resetMobileActionsOverlay(ffi: gFFI);
-                                  _currentOrientation = orientation;
-                                  gFFI.canvasModel.updateViewStyle();
-                                });
-                              }
+                              _orientationChange.update(orientation, () {
+                                gFFI.dialogManager.resetMobileActionsOverlay(ffi: gFFI);
+                                gFFI.canvasModel.updateViewStyle();
+                              });
                               return Container(
                                 color: MyTheme.canvasColor,
                                 child: withKeyHelpTools(
@@ -862,7 +860,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         context: context,
         position: RelativeRect.fromLTRB(x, y, x, y),
         items: more,
-        elevation: 8,
+        elevation: AppElevation.overlay,
+        color: MyTheme.surface(context),
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.control),
+          side: BorderSide(color: MyTheme.separator(context)),
+        ),
       );
       if (index != null) {
         if (index < mobileActionMenus.length) {

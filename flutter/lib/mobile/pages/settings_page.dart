@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
+import 'package:zzdesk/common/widgets/default_server_override.dart';
 import 'package:zzdesk/common/widgets/setting_widgets.dart';
 import 'package:zzdesk/common/widgets/brand_icon.dart';
 import 'package:zzdesk/desktop/pages/desktop_setting_page.dart';
@@ -728,205 +730,217 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     final disabledSettings = bind.isDisableSettings();
     final hideSecuritySettings =
         bind.mainGetBuildinOption(key: kOptionHideSecuritySetting) == 'Y';
+    final nativeTitle = mobileIosLargeTitleEnabled(context);
     final settings = SettingsList(
-      contentPadding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-      lightTheme: const SettingsThemeData(settingsListBackground: Colors.white),
-      darkTheme: SettingsThemeData(
-          settingsListBackground: Theme.of(context).scaffoldBackgroundColor),
+      contentPadding: const EdgeInsets.fromLTRB(
+          AppSpacing.lg, AppSpacing.md, AppSpacing.lg, AppSpacing.xl),
+      lightTheme: const SettingsThemeData(
+          settingsListBackground: AppColors.lightWorkspace),
+      darkTheme:
+          SettingsThemeData(settingsListBackground: AppColors.darkWorkspace),
       sections: [
         customClientSection,
-        BrandMobileSettingsSection(title: Text(translate("Settings")), tiles: [
-          if (!disabledSettings && !_hideNetwork && !_hideServer)
-            SettingsTile(
-                title: Text(translate('ID/Relay Server')),
-                leading: const ZZDeskIcon(ZZDeskGlyph.network, size: 19),
+        BrandMobileSettingsSection(
+            title: nativeTitle ? null : Text(translate("Settings")),
+            tiles: [
+              if (!disabledSettings && !_hideNetwork && !_hideServer)
+                SettingsTile(
+                    title: Text(translate('ID/Relay Server')),
+                    leading: const ZZDeskIcon(ZZDeskGlyph.network, size: 19),
+                    onPressed: (context) {
+                      showServerSettings(gFFI.dialogManager, (callback) async {
+                        _isUsingPublicServer =
+                            await bind.mainIsUsingPublicServer();
+                        setState(callback);
+                      });
+                    }),
+              if (!_hideNetwork && !_hideProxy)
+                SettingsTile(
+                    title: Text(translate('Socks5/Http(s) Proxy')),
+                    leading: const ZZDeskIcon(ZZDeskGlyph.network, size: 19),
+                    onPressed: (context) {
+                      changeSocks5Proxy();
+                    }),
+              if (!disabledSettings && !_hideNetwork && !_hideWebSocket)
+                SettingsTile.switchTile(
+                  title: Text(translate('Use WebSocket')),
+                  initialValue: _allowWebSocket,
+                  onToggle: isOptionFixed(kOptionAllowWebSocket)
+                      ? null
+                      : (v) async {
+                          await mainSetBoolOption(kOptionAllowWebSocket, v);
+                          final newValue =
+                              await mainGetBoolOption(kOptionAllowWebSocket);
+                          setState(() {
+                            _allowWebSocket = newValue;
+                          });
+                        },
+                ),
+              if (!_isUsingPublicServer)
+                SettingsTile.switchTile(
+                  title: Text(translate('Allow insecure TLS fallback')),
+                  initialValue: _allowInsecureTlsFallback,
+                  onToggle: isOptionFixed(kOptionAllowInsecureTLSFallback)
+                      ? null
+                      : (v) async {
+                          await mainSetBoolOption(
+                              kOptionAllowInsecureTLSFallback, v);
+                          final newValue = mainGetBoolOptionSync(
+                              kOptionAllowInsecureTLSFallback);
+                          setState(() {
+                            _allowInsecureTlsFallback = newValue;
+                          });
+                        },
+                ),
+              if (isAndroid && !outgoingOnly && !_isUsingPublicServer)
+                SettingsTile.switchTile(
+                  title: Text(translate('Disable UDP')),
+                  initialValue: _disableUdp,
+                  onToggle: isOptionFixed(kOptionDisableUdp)
+                      ? null
+                      : (v) async {
+                          await bind.mainSetOption(
+                              key: kOptionDisableUdp, value: v ? 'Y' : 'N');
+                          final newValue =
+                              bind.mainGetOptionSync(key: kOptionDisableUdp) ==
+                                  'Y';
+                          setState(() {
+                            _disableUdp = newValue;
+                          });
+                        },
+                ),
+              if (!incomingOnly)
+                SettingsTile.switchTile(
+                  title: Text(translate('Enable TCP hole punching')),
+                  initialValue: _enableTcpPunch,
+                  onToggle: isOptionFixed(kOptionEnableTcpPunch)
+                      ? null
+                      : (v) async {
+                          await mainSetLocalBoolOption(
+                              kOptionEnableTcpPunch, v);
+                          final newValue =
+                              mainGetLocalBoolOptionSync(kOptionEnableTcpPunch);
+                          setState(() {
+                            _enableTcpPunch = newValue;
+                          });
+                        },
+                ),
+              if (!incomingOnly)
+                SettingsTile.switchTile(
+                  title: Text(translate('Enable UDP hole punching')),
+                  initialValue: _enableUdpPunch,
+                  onToggle: isOptionFixed(kOptionEnableUdpPunch)
+                      ? null
+                      : (v) async {
+                          await mainSetLocalBoolOption(
+                              kOptionEnableUdpPunch, v);
+                          final newValue =
+                              mainGetLocalBoolOptionSync(kOptionEnableUdpPunch);
+                          setState(() {
+                            _enableUdpPunch = newValue;
+                          });
+                        },
+                ),
+              if (!incomingOnly)
+                SettingsTile.switchTile(
+                  title: Text(translate('Enable IPv6 P2P connection')),
+                  initialValue: _enableIpv6Punch,
+                  onToggle: isOptionFixed(kOptionEnableIpv6Punch)
+                      ? null
+                      : (v) async {
+                          await mainSetLocalBoolOption(
+                              kOptionEnableIpv6Punch, v);
+                          final newValue = mainGetLocalBoolOptionSync(
+                              kOptionEnableIpv6Punch);
+                          setState(() {
+                            _enableIpv6Punch = newValue;
+                          });
+                        },
+                ),
+              if (!incomingOnly)
+                SettingsTile.switchTile(
+                  title: Text(translate('Enable WebRTC P2P connection')),
+                  initialValue: _enableWebrtc,
+                  onToggle: isOptionFixed(kOptionEnableWebrtc)
+                      ? null
+                      : (v) async {
+                          await mainSetLocalBoolOption(kOptionEnableWebrtc, v);
+                          final newValue =
+                              mainGetLocalBoolOptionSync(kOptionEnableWebrtc);
+                          setState(() {
+                            _enableWebrtc = newValue;
+                          });
+                        },
+                ),
+              if (!incomingOnly &&
+                  (_enableUdpPunch || _enableIpv6Punch || _enableWebrtc))
+                relayFallbackDelayTile(
+                  title: translate('Relay fallback delay in seconds'),
+                  applyLabel: translate('Apply'),
+                  cancelLabel: translate('Cancel'),
+                  stored:
+                      bind.mainGetLocalOption(key: kOptionRelayFallbackDelay),
+                  fixed: isOptionFixed(kOptionRelayFallbackDelay),
+                  save: (value) async {
+                    if (isOptionFixed(kOptionRelayFallbackDelay)) return;
+                    await bind.mainSetLocalOption(
+                        key: kOptionRelayFallbackDelay, value: value);
+                    if (mounted) setState(() {});
+                  },
+                ),
+              SettingsTile(
+                  title: Text(translate('Language')),
+                  leading: const ZZDeskIcon(ZZDeskGlyph.language, size: 19),
+                  onPressed: (context) {
+                    showLanguageSettings(gFFI.dialogManager);
+                  }),
+              SettingsTile(
+                title: Text(translate(
+                    Theme.of(context).brightness == Brightness.light
+                        ? 'Light Theme'
+                        : 'Dark Theme')),
+                leading: ZZDeskIcon(
+                    Theme.of(context).brightness == Brightness.light
+                        ? ZZDeskGlyph.moon
+                        : ZZDeskGlyph.sun,
+                    size: 19),
                 onPressed: (context) {
-                  showServerSettings(gFFI.dialogManager, (callback) async {
-                    _isUsingPublicServer = await bind.mainIsUsingPublicServer();
-                    setState(callback);
-                  });
-                }),
-          if (!_hideNetwork && !_hideProxy)
-            SettingsTile(
-                title: Text(translate('Socks5/Http(s) Proxy')),
-                leading: const ZZDeskIcon(ZZDeskGlyph.network, size: 19),
-                onPressed: (context) {
-                  changeSocks5Proxy();
-                }),
-          if (!disabledSettings && !_hideNetwork && !_hideWebSocket)
-            SettingsTile.switchTile(
-              title: Text(translate('Use WebSocket')),
-              initialValue: _allowWebSocket,
-              onToggle: isOptionFixed(kOptionAllowWebSocket)
-                  ? null
-                  : (v) async {
-                      await mainSetBoolOption(kOptionAllowWebSocket, v);
-                      final newValue =
-                          await mainGetBoolOption(kOptionAllowWebSocket);
-                      setState(() {
-                        _allowWebSocket = newValue;
-                      });
-                    },
-            ),
-          if (!_isUsingPublicServer)
-            SettingsTile.switchTile(
-              title: Text(translate('Allow insecure TLS fallback')),
-              initialValue: _allowInsecureTlsFallback,
-              onToggle: isOptionFixed(kOptionAllowInsecureTLSFallback)
-                  ? null
-                  : (v) async {
-                      await mainSetBoolOption(
-                          kOptionAllowInsecureTLSFallback, v);
-                      final newValue = mainGetBoolOptionSync(
-                          kOptionAllowInsecureTLSFallback);
-                      setState(() {
-                        _allowInsecureTlsFallback = newValue;
-                      });
-                    },
-            ),
-          if (isAndroid && !outgoingOnly && !_isUsingPublicServer)
-            SettingsTile.switchTile(
-              title: Text(translate('Disable UDP')),
-              initialValue: _disableUdp,
-              onToggle: isOptionFixed(kOptionDisableUdp)
-                  ? null
-                  : (v) async {
-                      await bind.mainSetOption(
-                          key: kOptionDisableUdp, value: v ? 'Y' : 'N');
-                      final newValue =
-                          bind.mainGetOptionSync(key: kOptionDisableUdp) == 'Y';
-                      setState(() {
-                        _disableUdp = newValue;
-                      });
-                    },
-            ),
-          if (!incomingOnly)
-            SettingsTile.switchTile(
-              title: Text(translate('Enable TCP hole punching')),
-              initialValue: _enableTcpPunch,
-              onToggle: isOptionFixed(kOptionEnableTcpPunch)
-                  ? null
-                  : (v) async {
-                      await mainSetLocalBoolOption(kOptionEnableTcpPunch, v);
-                      final newValue =
-                          mainGetLocalBoolOptionSync(kOptionEnableTcpPunch);
-                      setState(() {
-                        _enableTcpPunch = newValue;
-                      });
-                    },
-            ),
-          if (!incomingOnly)
-            SettingsTile.switchTile(
-              title: Text(translate('Enable UDP hole punching')),
-              initialValue: _enableUdpPunch,
-              onToggle: isOptionFixed(kOptionEnableUdpPunch)
-                  ? null
-                  : (v) async {
-                      await mainSetLocalBoolOption(kOptionEnableUdpPunch, v);
-                      final newValue =
-                          mainGetLocalBoolOptionSync(kOptionEnableUdpPunch);
-                      setState(() {
-                        _enableUdpPunch = newValue;
-                      });
-                    },
-            ),
-          if (!incomingOnly)
-            SettingsTile.switchTile(
-              title: Text(translate('Enable IPv6 P2P connection')),
-              initialValue: _enableIpv6Punch,
-              onToggle: isOptionFixed(kOptionEnableIpv6Punch)
-                  ? null
-                  : (v) async {
-                      await mainSetLocalBoolOption(kOptionEnableIpv6Punch, v);
-                      final newValue =
-                          mainGetLocalBoolOptionSync(kOptionEnableIpv6Punch);
-                      setState(() {
-                        _enableIpv6Punch = newValue;
-                      });
-                    },
-            ),
-          if (!incomingOnly)
-            SettingsTile.switchTile(
-              title: Text(translate('Enable WebRTC P2P connection')),
-              initialValue: _enableWebrtc,
-              onToggle: isOptionFixed(kOptionEnableWebrtc)
-                  ? null
-                  : (v) async {
-                      await mainSetLocalBoolOption(kOptionEnableWebrtc, v);
-                      final newValue =
-                          mainGetLocalBoolOptionSync(kOptionEnableWebrtc);
-                      setState(() {
-                        _enableWebrtc = newValue;
-                      });
-                    },
-            ),
-          if (!incomingOnly &&
-              (_enableUdpPunch || _enableIpv6Punch || _enableWebrtc))
-            relayFallbackDelayTile(
-              title: translate('Relay fallback delay in seconds'),
-              applyLabel: translate('Apply'),
-              cancelLabel: translate('Cancel'),
-              stored: bind.mainGetLocalOption(key: kOptionRelayFallbackDelay),
-              fixed: isOptionFixed(kOptionRelayFallbackDelay),
-              save: (value) async {
-                if (isOptionFixed(kOptionRelayFallbackDelay)) return;
-                await bind.mainSetLocalOption(
-                    key: kOptionRelayFallbackDelay, value: value);
-                if (mounted) setState(() {});
-              },
-            ),
-          SettingsTile(
-              title: Text(translate('Language')),
-              leading: const ZZDeskIcon(ZZDeskGlyph.language, size: 19),
-              onPressed: (context) {
-                showLanguageSettings(gFFI.dialogManager);
-              }),
-          SettingsTile(
-            title: Text(translate(
-                Theme.of(context).brightness == Brightness.light
-                    ? 'Light Theme'
-                    : 'Dark Theme')),
-            leading: ZZDeskIcon(
-                Theme.of(context).brightness == Brightness.light
-                    ? ZZDeskGlyph.moon
-                    : ZZDeskGlyph.sun,
-                size: 19),
-            onPressed: (context) {
-              showThemeSettings(gFFI.dialogManager);
-            },
-          ),
-          if (!disabledSettings)
-            SettingsTile.navigation(
-              leading: const ZZDeskIcon(ZZDeskGlyph.keyboard, size: 19),
-              title: Text(translate('Keyboard shortcuts')),
-              description: Text(ShortcutModel.isEnabled()
-                  ? translate('On')
-                  : translate('Off')),
-              trailing: const ZZDeskIcon(ZZDeskGlyph.chevronRight, size: 18),
-              onPressed: (context) {
-                Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => const MobileKeyboardShortcutsPage(),
-                    )).then((_) {
-                  if (mounted) setState(() {});
-                });
-              },
-            ),
-          if (!incomingOnly)
-            SettingsTile.switchTile(
-              title:
-                  Text(translate('keep-awake-during-outgoing-sessions-label')),
-              initialValue: _preventSleepWhileConnected,
-              onToggle: (v) async {
-                await mainSetLocalBoolOption(
-                    kOptionKeepAwakeDuringOutgoingSessions, v);
-                setState(() {
-                  _preventSleepWhileConnected = v;
-                });
-              },
-            ),
-        ]),
+                  showThemeSettings(gFFI.dialogManager);
+                },
+              ),
+              if (!disabledSettings)
+                SettingsTile.navigation(
+                  leading: const ZZDeskIcon(ZZDeskGlyph.keyboard, size: 19),
+                  title: Text(translate('Keyboard shortcuts')),
+                  description: Text(ShortcutModel.isEnabled()
+                      ? translate('On')
+                      : translate('Off')),
+                  trailing:
+                      const ZZDeskIcon(ZZDeskGlyph.chevronRight, size: 18),
+                  onPressed: (context) {
+                    Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const MobileKeyboardShortcutsPage(),
+                        )).then((_) {
+                      if (mounted) setState(() {});
+                    });
+                  },
+                ),
+              if (!incomingOnly)
+                SettingsTile.switchTile(
+                  title: Text(
+                      translate('keep-awake-during-outgoing-sessions-label')),
+                  initialValue: _preventSleepWhileConnected,
+                  onToggle: (v) async {
+                    await mainSetLocalBoolOption(
+                        kOptionKeepAwakeDuringOutgoingSessions, v);
+                    setState(() {
+                      _preventSleepWhileConnected = v;
+                    });
+                  },
+                ),
+            ]),
         if (isAndroid)
           BrandMobileSettingsSection(
               title: Text(translate('Hardware Codec')),
@@ -1023,13 +1037,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         BrandMobileSettingsSection(
           title: Text(translate("About")),
           tiles: [
-            SettingsTile(
-                title: Text('${translate('Version')}: $version'),
-                value: Padding(
-                  padding: EdgeInsets.symmetric(vertical: 8),
-                  child: Text(''),
-                ),
-                leading: const ZZDeskIcon(ZZDeskGlyph.info, size: 19)),
+            defaultServerVersionTile(
+                version: version, enabled: !isWeb && !disabledSettings),
             SettingsTile(
                 title: Text(translate("Build Date")),
                 value: Padding(
@@ -1058,6 +1067,12 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         ),
       ],
     );
+    if (nativeTitle) {
+      return MobileIosSettingsList(
+          title: widget.title,
+          sections: settings.sections,
+          actions: widget.appBarActions);
+    }
     return settings;
   }
 
@@ -1156,12 +1171,35 @@ void showThemeSettings(OverlayDialogManager dialogManager) async {
   }, backDismiss: true, clickMaskDismiss: true);
 }
 
+/// Same production version row used by native Android/iOS settings; the
+/// hidden interaction is inside the original text, not a visible tile action.
+SettingsTile defaultServerVersionTile({
+  required String version,
+  required bool enabled,
+}) =>
+    SettingsTile(
+      title: DefaultServerVersionTapTarget(
+        key: const ValueKey('default-server-version-trigger'),
+        enabled: enabled,
+        child: Text('${translate('Version')}: $version'),
+      ),
+      value: const Padding(
+        padding: EdgeInsets.symmetric(vertical: 8),
+        child: Text(''),
+      ),
+      leading: const ZZDeskIcon(ZZDeskGlyph.info, size: 19),
+    );
+
 void showAbout(OverlayDialogManager dialogManager) {
   dialogManager.show((setState, close, context) {
     return CustomAlertDialog(
       title: Text(translate('About ZZDesk')),
       content: Wrap(direction: Axis.vertical, spacing: 12, children: [
-        Text('Version: $version'),
+        DefaultServerVersionTapTarget(
+          key: const ValueKey('default-server-version-trigger'),
+          enabled: !isWeb && !bind.isDisableSettings(),
+          child: Text('Version: $version'),
+        ),
       ]),
       actions: [],
     );
@@ -1172,6 +1210,11 @@ class ScanButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return IconButton(
+      tooltip: translate('Scan QR'),
+      visualDensity: VisualDensity.standard,
+      constraints: const BoxConstraints(
+          minWidth: AppSpacing.touchAndroid,
+          minHeight: AppSpacing.touchAndroid),
       icon: const ZZDeskIcon(ZZDeskGlyph.scan, size: 22),
       onPressed: () {
         Navigator.push(
@@ -1216,7 +1259,7 @@ AppBar brandMobileSettingsAppBar(BuildContext context, String title,
     painter.dispose();
   }
   return AppBar(
-    backgroundColor: theme.scaffoldBackgroundColor,
+    backgroundColor: mobileBrandSurface(context),
     foregroundColor: theme.colorScheme.onSurface,
     elevation: 0,
     titleTextStyle: titleStyle,
@@ -1226,9 +1269,7 @@ AppBar brandMobileSettingsAppBar(BuildContext context, String title,
       child: Divider(
         height: 1,
         thickness: 1,
-        color: theme.brightness == Brightness.dark
-            ? const Color(0xFF383A44)
-            : const Color(0xFFE8E8EC),
+        color: mobileBrandLine(context),
       ),
     ),
     leading: leading,
@@ -1236,7 +1277,7 @@ AppBar brandMobileSettingsAppBar(BuildContext context, String title,
         softWrap: scaled ? true : null,
         maxLines: scaled ? 100 : null,
         overflow: scaled ? TextOverflow.visible : null),
-    centerTitle: true,
+    centerTitle: theme.platform == TargetPlatform.iOS,
     actions: actions,
   );
 }
@@ -1272,12 +1313,12 @@ class __DisplayPageState extends State<_DisplayPage> {
             icon: const ZZDeskIcon(ZZDeskGlyph.chevronLeft, size: 20)),
       ),
       body: SettingsList(
-          contentPadding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-          lightTheme:
-              const SettingsThemeData(settingsListBackground: Colors.white),
+          contentPadding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg, AppSpacing.md, AppSpacing.lg, AppSpacing.xl),
+          lightTheme: const SettingsThemeData(
+              settingsListBackground: AppColors.lightWorkspace),
           darkTheme: SettingsThemeData(
-              settingsListBackground:
-                  Theme.of(context).scaffoldBackgroundColor),
+              settingsListBackground: AppColors.darkWorkspace),
           sections: [
             BrandMobileSettingsSection(
               tiles: [
@@ -1486,6 +1527,28 @@ SettingsTile _getPopupDialogRadioEntry({
   );
 }
 
+/// Native top-level iOS settings keep the real sections in one scrolling
+/// surface, so the navigation title collapses without nested scroll physics.
+class MobileIosSettingsList extends StatelessWidget {
+  const MobileIosSettingsList(
+      {super.key,
+      required this.title,
+      required this.sections,
+      this.actions = const []});
+  final String title;
+  final List<AbstractSettingsSection> sections;
+  final List<Widget> actions;
+  @override
+  Widget build(BuildContext context) => CustomScrollView(slivers: [
+        MobileIosLargeTitle(title: title, actions: actions),
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(AppSpacing.iosGroupInset,
+              AppSpacing.lg, AppSpacing.iosGroupInset, AppSpacing.xl),
+          sliver: SliverList(delegate: SliverChildListDelegate(sections)),
+        )
+      ]);
+}
+
 /// Presentation-only surface for the existing SettingsTile model. It keeps
 /// native switch behavior, existing callbacks, visibility and policy gates;
 /// only spacing, typography and grouping differ from the package renderer.
@@ -1499,29 +1562,33 @@ class BrandMobileSettingsSection extends AbstractSettingsSection {
   Widget build(BuildContext context) {
     if (tiles.isEmpty) return const SizedBox.shrink();
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
+    final ios = theme.platform == TargetPlatform.iOS ||
+        theme.platform == TargetPlatform.android;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 20),
+      padding: EdgeInsets.only(
+          bottom: ios ? AppSpacing.iosSectionGap : AppSpacing.xl),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         if (title != null)
           Padding(
-            padding: const EdgeInsets.fromLTRB(2, 0, 2, 8),
+            padding: const EdgeInsets.fromLTRB(
+                AppSpacing.sm, 0, AppSpacing.sm, AppSpacing.sm),
             child: DefaultTextStyle(
               style: theme.textTheme.titleSmall!.copyWith(
-                color: colors.onSurfaceVariant,
-                fontWeight: FontWeight.w400,
+                color: AppColors.secondaryText(context),
+                fontWeight: AppTypography.medium,
+                fontSize: ios ? 13 : null,
               ),
               child: title!,
             ),
           ),
         Material(
-          color: colors.surface,
+          color: AppColors.surface(context),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
-            side: BorderSide(
-                color: (theme.brightness == Brightness.dark
-                    ? const Color(0xFF383A44)
-                    : const Color(0xFFE8E8EC))),
+            borderRadius: BorderRadius.circular(
+                ios ? AppRadius.iosInsetGroup : AppRadius.panel),
+            side: ios
+                ? BorderSide.none
+                : BorderSide(color: AppColors.separator(context)),
           ),
           clipBehavior: Clip.antiAlias,
           child: Column(children: [
@@ -1529,10 +1596,14 @@ class BrandMobileSettingsSection extends AbstractSettingsSection {
               if (i > 0)
                 Divider(
                     height: 1,
-                    thickness: 1,
-                    color: (theme.brightness == Brightness.dark
-                        ? const Color(0xFF383A44)
-                        : const Color(0xFFE8E8EC))),
+                    thickness: ios ? .5 : 1,
+                    indent: ios &&
+                            tiles[i] is SettingsTile &&
+                            (tiles[i] as SettingsTile).leading != null
+                        ? 45
+                        : AppSpacing.lg,
+                    endIndent: ios ? 0 : AppSpacing.lg,
+                    color: AppColors.separator(context)),
               if (tiles[i] is SettingsTile)
                 _BrandMobileSettingsRow(
                     key: tiles[i].key, tile: tiles[i] as SettingsTile)
@@ -1571,7 +1642,8 @@ class _BrandMobileSettingsRow extends StatelessWidget {
     }
     final active = tile.enabled && (!isSwitch || toggle != null);
     final textColor = active ? colors.onSurface : theme.disabledColor;
-    final mutedColor = active ? colors.onSurfaceVariant : theme.disabledColor;
+    final mutedColor =
+        active ? AppColors.secondaryText(context) : theme.disabledColor;
 
     final value = tile.value;
     final description = tile.description;
@@ -1584,12 +1656,17 @@ class _BrandMobileSettingsRow extends StatelessWidget {
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 52),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.lg, vertical: AppSpacing.sm),
             child:
                 Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
               if (tile.leading != null) ...[
                 IconTheme.merge(
-                  data: IconThemeData(color: mutedColor, size: 19),
+                  data: IconThemeData(
+                      color: active
+                          ? AppColors.navigationInk(context)
+                          : mutedColor,
+                      size: AppIcons.regular),
                   child: tile.leading!,
                 ),
                 const SizedBox(width: 10),
@@ -1602,8 +1679,9 @@ class _BrandMobileSettingsRow extends StatelessWidget {
                     DefaultTextStyle(
                       style: theme.textTheme.bodyMedium!.copyWith(
                         color: textColor,
-                        fontSize: 15,
-                        height: 1.30,
+                        fontSize: AppTypography.iosBody,
+                        height: AppTypography.lineHeight,
+                        fontWeight: AppTypography.regular,
                       ),
                       child: tile.title,
                     ),
@@ -1700,11 +1778,11 @@ class BrandTrustedDevicesList extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final line = theme.brightness == Brightness.dark
-        ? const Color(0xFF383A44)
-        : const Color(0xFFE8E8EC);
+    final line = AppColors.separator(context);
     final largeText = MediaQuery.textScalerOf(context).scale(15) > 15 * 1.25;
-    final buttonTarget = theme.platform == TargetPlatform.android ? 48.0 : 44.0;
+    final buttonTarget = theme.platform == TargetPlatform.android
+        ? AppSpacing.touchAndroid
+        : AppSpacing.touchIOS;
     return Obx(() {
       final all =
           devices.isNotEmpty && selectedDevices.length == devices.length;
@@ -1712,9 +1790,9 @@ class BrandTrustedDevicesList extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         children: [
           Material(
-            color: colors.surface,
+            color: AppColors.surface(context),
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(AppRadius.panel),
               side: BorderSide(color: line),
             ),
             clipBehavior: Clip.antiAlias,

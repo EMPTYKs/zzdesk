@@ -31,6 +31,7 @@ import '../../../consts.dart';
 import '../../../models/platform_model.dart';
 import '../../../models/shortcut_model.dart';
 import '../brand_icon.dart';
+import '../app_design.dart';
 import 'display.dart';
 import 'recording_dialog.dart';
 import 'shortcut_actions.dart';
@@ -218,7 +219,7 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
     final theme = Theme.of(context);
 
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(AppSpacing.lg),
       children: [
         if (widget.headerBanner != null) ...[
           widget.headerBanner!,
@@ -242,7 +243,8 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
           padding: const EdgeInsets.symmetric(horizontal: 8),
           child: Text(
             translate('shortcut-page-description'),
-            style: TextStyle(color: theme.hintColor),
+            style: theme.textTheme.bodyMedium
+                ?.copyWith(color: AppColors.secondaryText(context)),
           ),
         ),
         const SizedBox(height: 16),
@@ -296,36 +298,27 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
   /// the same indent (a subgroup is a sibling of the direct items, just
   /// with its own nested entries below).
   Widget _buildGroup(BuildContext context, KeyboardShortcutActionGroup group) {
-    final theme = Theme.of(context);
     return Padding(
-        padding: const EdgeInsets.only(bottom: 16),
-        child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: theme.colorScheme.surface,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(
-                  color: (theme.brightness == Brightness.dark
-                      ? const Color(0xFF383A44)
-                      : const Color(0xFFE8E8EC))),
-            ),
+        padding: const EdgeInsets.only(bottom: AppSpacing.lg),
+        child: AppCard(
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const SizedBox(height: 12),
-                _buildHeading(context, group.titleKey, isSub: false),
-                const SizedBox(height: 4),
-                for (final child in group.children)
-                  switch (child) {
-                    KeyboardShortcutActionEntry() => Padding(
-                        padding: const EdgeInsets.only(left: _kIndentStep),
-                        child: _buildEntryRow(context, child),
-                      ),
-                    KeyboardShortcutActionSubgroup() =>
-                      _buildSubgroup(context, child),
-                  },
-                const SizedBox(height: 8),
-              ],
-            )));
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const SizedBox(height: 12),
+            _buildHeading(context, group.titleKey, isSub: false),
+            const SizedBox(height: 4),
+            for (final child in group.children)
+              switch (child) {
+                KeyboardShortcutActionEntry() => Padding(
+                    padding: const EdgeInsets.only(left: _kIndentStep),
+                    child: _buildEntryRow(context, child),
+                  ),
+                KeyboardShortcutActionSubgroup() =>
+                  _buildSubgroup(context, child),
+              },
+            const SizedBox(height: 8),
+          ],
+        )));
   }
 
   Widget _buildSubgroup(
@@ -360,7 +353,7 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
         style: TextStyle(
           fontWeight: isSub ? FontWeight.w500 : FontWeight.w600,
           color: isSub
-              ? Theme.of(context).colorScheme.onSurfaceVariant
+              ? AppColors.secondaryText(context)
               : Theme.of(context).colorScheme.onSurface,
         ),
       ),
@@ -419,6 +412,11 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
       BuildContext context, KeyboardShortcutActionEntry entry) {
     final shortcut = ShortcutDisplay.formatFor(entry.id, requireEnabled: false);
     final hasBinding = shortcut != null;
+    final touchExtent = defaultTargetPlatform == TargetPlatform.iOS
+        ? AppSpacing.touchIOS
+        : AppSpacing.touchAndroid;
+    final touchConstraints =
+        BoxConstraints.tightFor(width: touchExtent, height: touchExtent);
     return ListTile(
       dense: false,
       contentPadding: const EdgeInsets.symmetric(horizontal: 8),
@@ -431,18 +429,22 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
         mainAxisSize: MainAxisSize.min,
         children: [
           IconButton(
+            constraints: touchConstraints,
+            visualDensity: VisualDensity.standard,
             tooltip: widget.editButtonHint ?? translate('Edit'),
             onPressed: () => _onEdit(entry),
             icon: const ZZDeskIcon(ZZDeskGlyph.edit, size: 19),
           ),
           if (hasBinding)
             IconButton(
+              constraints: touchConstraints,
+              visualDensity: VisualDensity.standard,
               tooltip: translate('Clear'),
               onPressed: () => _onClear(entry),
               icon: const ZZDeskIcon(ZZDeskGlyph.close, size: 19),
             )
           else
-            const SizedBox(width: 48),
+            SizedBox(width: touchExtent),
         ],
       ),
     );
@@ -459,15 +461,17 @@ class _ShortcutValue extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: theme.colorScheme.onSurface.withOpacity(.055),
-        borderRadius: BorderRadius.circular(6),
+        color: AppColors.workspace(context),
+        borderRadius: BorderRadius.circular(AppRadius.control),
       ),
       child: Text(shortcut ?? '—',
           style: TextStyle(
             fontFamily: defaultTargetPlatform == TargetPlatform.windows
                 ? 'Consolas'
                 : 'monospace',
-            color: hasBinding ? theme.colorScheme.onSurface : theme.hintColor,
+            color: hasBinding
+                ? theme.colorScheme.onSurface
+                : AppColors.secondaryText(context),
           )),
     );
   }

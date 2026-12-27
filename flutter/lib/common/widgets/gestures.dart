@@ -39,25 +39,176 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
 
   var _currentState = GestureState.none;
   Timer? _debounceTimer;
+  // Flutter ends/restarts scale events whenever the pointer count changes.
+  // A three-finger wheel gesture owns this contact sequence until all fingers
+  // lift; the remaining two/one fingers are not a new pan or wheel gesture.
+  bool _threeFingerSequence = false;
+  // Track actual touch contacts independently of ScaleGestureRecognizer's
+  // larger pan/scale slop. Keep its gesture arena and non-touch callbacks.
+  final _touches = <int, (Offset, Offset)>{};
+  final _acceptedTouches = <int>{};
+  Offset? _threeLocal;
+  Offset? _threeGlobal;
+  Offset _threePending = Offset.zero;
+  bool? _threeVertical;
+  bool _rawThree = false;
+  bool _rawThreeAbandoned = false;
+
+  (Offset, Offset) _centroid() {
+    var local = Offset.zero, global = Offset.zero;
+    for (final p in _touches.values) {
+      local += p.$1;
+      global += p.$2;
+    }
+    return (
+      local / _touches.length.toDouble(),
+      global / _touches.length.toDouble()
+    );
+  }
+
+  void _clearRawThree() {
+    _touches.clear();
+    _acceptedTouches.clear();
+    _threeLocal = null;
+    _threeGlobal = null;
+    _threePending = Offset.zero;
+    _threeVertical = null;
+    _rawThree = false;
+    _rawThreeAbandoned = false;
+  }
+
+  void _reserveRawThree() {
+    _debounceTimer?.cancel();
+    _currentState = GestureState.none;
+    _threeFingerSequence = true;
+    _rawThree = true;
+    _rawThreeAbandoned = false;
+    final center = _centroid();
+    _threeLocal = center.$1;
+    _threeGlobal = center.$2;
+    _threePending = Offset.zero;
+    _threeVertical = null;
+    // Exactly three actual contacts own this sequence. Claim the existing
+    // arena before a 2-finger tap timer sees two of three contacts released.
+    // No wheel event is sent before a vertical direction has been confirmed.
+    resolve(GestureDisposition.accepted);
+  }
+
+  void _accumulateThree() {
+    if (!_rawThree || _rawThreeAbandoned || _touches.length != 3) return;
+    final center = _centroid();
+    final delta = center.$1 - _threeLocal!;
+    _threeLocal = center.$1;
+    _threeGlobal = center.$2;
+    _threePending += delta;
+    if (_threeVertical == null) {
+      final dx = _threePending.dx.abs(), dy = _threePending.dy.abs();
+      // Six logical pixels is deliberately lower than generic pan slop.
+      // Retain travel before the lock; disallow horizontal/near-diagonal
+      // swipes rather than converting their incidental jitter to a wheel.
+      if (dy >= 6 && dy >= dx * 1.25) {
+        _threeVertical = true;
+      } else if ((dx >= 6 && dx >= dy * 1.25) || dx + dy >= 16) {
+        _threeVertical = false;
+      }
+    }
+  }
+
+  void _flushThree() {
+    if (!_rawThree ||
+        _rawThreeAbandoned ||
+        _touches.length != 3 ||
+        _threeVertical != true ||
+        !_acceptedTouches.containsAll(_touches.keys)) return;
+    final dy = _threePending.dy;
+    _threePending = Offset.zero;
+    if (dy == 0) return;
+    if (_currentState != GestureState.threeFingerVerticalDrag) {
+      _currentState = GestureState.threeFingerVerticalDrag;
+      onThreeFingerVerticalDragStart?.call(DragStartDetails(
+          localPosition: _threeLocal!, globalPosition: _threeGlobal!));
+    }
+    onThreeFingerVerticalDragUpdate?.call(DragUpdateDetails(
+        localPosition: _threeLocal!,
+        globalPosition: _threeGlobal!,
+        delta: Offset(0, dy)));
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event.kind != PointerDeviceKind.touch) {
+      super.handleEvent(event);
+      return;
+    }
+    if (event is PointerDownEvent) {
+      _touches[event.pointer] = (event.localPosition, event.position);
+      // Let the original recognizer finish an active one/two-finger gesture
+      // before reserving the third; do not introduce extra mouse-up calls.
+      super.handleEvent(event);
+      if (_touches.length == 3 && !_threeFingerSequence) {
+        _reserveRawThree();
+      } else if (_rawThree && _touches.length > 3) {
+        _rawThreeAbandoned = true;
+      }
+      return;
+    }
+    if (event is PointerMoveEvent && _touches.containsKey(event.pointer)) {
+      _touches[event.pointer] = (event.localPosition, event.position);
+      _accumulateThree();
+      super.handleEvent(event);
+      _flushThree();
+      return;
+    }
+    if (event is PointerUpEvent || event is PointerCancelEvent) {
+      _touches.remove(event.pointer);
+      _acceptedTouches.remove(event.pointer);
+      if (_rawThree && _touches.length < 3) _rawThreeAbandoned = true;
+      super.handleEvent(event);
+      if (_touches.isEmpty) _clearRawThree();
+      return;
+    }
+    super.handleEvent(event);
+  }
+
+  @override
+  void acceptGesture(int pointer) {
+    _acceptedTouches.add(pointer);
+    super.acceptGesture(pointer);
+    _flushThree();
+  }
+
+  void _finishThreeFinger(ScaleEndDetails d) {
+    if (_currentState == GestureState.threeFingerVerticalDrag) {
+      onThreeFingerVerticalDragEnd?.call(_getDragEndDetails(d));
+    }
+    _currentState = GestureState.none;
+    if (d.pointerCount == 0) _threeFingerSequence = false;
+  }
 
   void _init() {
     debugPrint("CustomTouchGestureRecognizer init");
     // onStart = (d) {};
     onUpdate = (d) {
       _debounceTimer?.cancel();
+      // Actual touch triples use the raw centroid above, never a scale
+      // focal-point delta (which can jump when the pointer set is changed).
+      if (_touches.length == 3 || _rawThree) return;
+      if (d.pointerCount == 3) {
+        _threeFingerSequence = true;
+        if (_currentState != GestureState.threeFingerVerticalDrag) {
+          _currentState = GestureState.threeFingerVerticalDrag;
+          onThreeFingerVerticalDragStart?.call(DragStartDetails(
+              localPosition: d.localFocalPoint, globalPosition: d.focalPoint));
+        }
+        onThreeFingerVerticalDragUpdate?.call(_getDragUpdateDetails(d));
+        return;
+      }
+      if (_threeFingerSequence) return;
       if (d.pointerCount == 1 && _currentState != GestureState.oneFingerPan) {
         onOneFingerStartDebounce(d);
       } else if (d.pointerCount == 2 &&
           _currentState != GestureState.twoFingerScale) {
         onTwoFingerStartDebounce(d);
-      } else if (d.pointerCount == 3 &&
-          _currentState != GestureState.threeFingerVerticalDrag) {
-        _currentState = GestureState.threeFingerVerticalDrag;
-        if (onThreeFingerVerticalDragStart != null) {
-          onThreeFingerVerticalDragStart!(
-              DragStartDetails(globalPosition: d.localFocalPoint));
-        }
-        debugPrint("start threeFingerScale");
       }
       if (_currentState != GestureState.none) {
         switch (_currentState) {
@@ -72,9 +223,7 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
             }
             break;
           case GestureState.threeFingerVerticalDrag:
-            if (onThreeFingerVerticalDragUpdate != null) {
-              onThreeFingerVerticalDragUpdate!(_getDragUpdateDetails(d));
-            }
+            // Only the exactly-three-pointer branch above may dispatch it.
             break;
           default:
             break;
@@ -85,6 +234,10 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
     onEnd = (d) {
       debugPrint("ScaleGestureRecognizer onEnd");
       _debounceTimer?.cancel();
+      if (_threeFingerSequence) {
+        _finishThreeFinger(d);
+        return;
+      }
       // end
       switch (_currentState) {
         case GestureState.oneFingerPan:
@@ -172,8 +325,34 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
       DragEndDetails(velocity: d.velocity);
 
   @override
+  void didStopTrackingLastPointer(int pointer) {
+    super.didStopTrackingLastPointer(pointer);
+    if (_threeFingerSequence) {
+      _debounceTimer?.cancel();
+      _finishThreeFinger(ScaleEndDetails(pointerCount: 0));
+    }
+    _clearRawThree();
+  }
+
+  @override
+  void dispose() {
+    _debounceTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
   void rejectGesture(int pointer) {
+    final wasRawThree = _rawThree && _touches.containsKey(pointer);
+    _touches.remove(pointer);
+    _acceptedTouches.remove(pointer);
     super.rejectGesture(pointer);
+    if (wasRawThree) {
+      if (_rawThree) _rawThreeAbandoned = true;
+      if (_threeFingerSequence) {
+        _finishThreeFinger(ScaleEndDetails(pointerCount: _touches.length));
+      }
+      return;
+    }
     switch (_currentState) {
       case GestureState.oneFingerPan:
         if (onOneFingerPanCancel != null) {
@@ -320,7 +499,11 @@ class HoldTapMoveGestureRecognizer extends GestureRecognizer {
   }
 
   @override
-  void acceptGesture(int pointer) {}
+  void acceptGesture(int pointer) {
+    _TapTracker? tracker = _trackers[pointer];
+    if (tracker == null && _firstTap?.pointer == pointer) tracker = _firstTap;
+    if (tracker != null) tracker.holdArenaResolved = true;
+  }
 
   @override
   void rejectGesture(int pointer) {
@@ -331,14 +514,17 @@ class HoldTapMoveGestureRecognizer extends GestureRecognizer {
     }
     // If tracker is still null, we rejected ourselves already
     if (tracker != null) {
+      // The arena has already removed this member. Never resolve its entry
+      // again from the rejection callback.
+      tracker.holdArenaResolved = true;
       _reject(tracker);
     }
   }
 
   void _resolve() {
     _stopSecondTapDownTimer();
-    _firstTap?.entry.resolve(GestureDisposition.accepted);
-    _secondTap?.entry.resolve(GestureDisposition.accepted);
+    _firstTap?.resolveHoldOnce(GestureDisposition.accepted);
+    _secondTap?.resolveHoldOnce(GestureDisposition.accepted);
     _isStart = true;
     // TODO start details
     if (onHoldDragStart != null) {
@@ -349,16 +535,16 @@ class HoldTapMoveGestureRecognizer extends GestureRecognizer {
   }
 
   void _reject(_TapTracker tracker) {
-    try {
-      _checkCancel();
-      _isStart = false;
-      _trackers.remove(tracker.pointer);
-      tracker.entry.resolve(GestureDisposition.rejected);
-      _freezeTracker(tracker);
-      _reset();
-    } catch (e) {
-      debugPrint("Failed to _reject:$e");
-    }
+    // _reset may recursively visit the same tracker via its first/second
+    // tap fields or a snapshot of the active map. Cleanup each tracker once.
+    if (tracker.holdRejectionHandled) return;
+    tracker.holdRejectionHandled = true;
+    _checkCancel();
+    _isStart = false;
+    _trackers.remove(tracker.pointer);
+    _freezeTracker(tracker);
+    tracker.resolveHoldOnce(GestureDisposition.rejected);
+    _reset();
   }
 
   @override
@@ -679,6 +865,16 @@ class _TapTracker {
   final _CountdownZoned _doubleTapMinTimeCountdown;
 
   bool _isTrackingPointer = false;
+
+  // HoldTapMove's recursively cleaned tap trackers share arena entries.
+  // Its own resolve and external arena callback must resolve only once.
+  bool holdArenaResolved = false;
+  bool holdRejectionHandled = false;
+  void resolveHoldOnce(GestureDisposition disposition) {
+    if (holdArenaResolved) return;
+    holdArenaResolved = true;
+    entry.resolve(disposition);
+  }
 
   void startTrackingPointer(PointerRoute route, Matrix4? transform) {
     if (!_isTrackingPointer) {

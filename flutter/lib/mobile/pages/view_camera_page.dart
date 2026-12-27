@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
 import 'package:flutter/services.dart';
 import 'package:zzdesk/common/shared_state.dart';
 import 'package:zzdesk/common/widgets/toolbar.dart';
@@ -62,7 +63,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
   Timer? _timer;
   bool _showBar = !isWebDesktop;
   bool _showGestureHelp = false;
-  Orientation? _currentOrientation;
+  final _orientationChange = RemoteOrientationChange();
   double _viewInsetsBottom = 0;
   final _uniqueKey = UniqueKey();
   Timer? _timerDidChangeMetrics;
@@ -100,8 +101,8 @@ class _ViewCameraPageState extends State<ViewCameraPage>
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
-      gFFI.dialogManager
-          .showLoading(translate('Connecting...'), onCancel: closeConnection);
+      gFFI.dialogManager.showLoading(translate('Connecting...'),
+          onCancel: closeConnection, tag: mobileConnectionProgressTag(sessionId));
     });
     WakelockManager.enable(_uniqueKey);
     _physicalFocusNode.requestFocus();
@@ -122,6 +123,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
 
   @override
   Future<void> dispose() async {
+    _orientationChange.dispose();
     WidgetsBinding.instance.removeObserver(this);
     // https://github.com/flutter/flutter/issues/64935
     super.dispose();
@@ -247,14 +249,10 @@ class _ViewCameraPageState extends State<ViewCameraPage>
                     color: kColorCanvas,
                     child: SafeArea(
                       child: OrientationBuilder(builder: (ctx, orientation) {
-                        if (_currentOrientation != orientation) {
-                          Timer(const Duration(milliseconds: 200), () {
-                            gFFI.dialogManager
-                                .resetMobileActionsOverlay(ffi: gFFI);
-                            _currentOrientation = orientation;
-                            gFFI.canvasModel.updateViewStyle();
-                          });
-                        }
+                        _orientationChange.update(orientation, () {
+                          gFFI.dialogManager.resetMobileActionsOverlay(ffi: gFFI);
+                          gFFI.canvasModel.updateViewStyle();
+                        });
                         return Container(
                           color: MyTheme.canvasColor,
                           child: inputModel.isPhysicalMouse.value
@@ -486,7 +484,13 @@ class _ViewCameraPageState extends State<ViewCameraPage>
         context: context,
         position: RelativeRect.fromLTRB(x, y, x, y),
         items: more,
-        elevation: 8,
+        elevation: AppElevation.overlay,
+        color: MyTheme.surface(context),
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.control),
+          side: BorderSide(color: MyTheme.separator(context)),
+        ),
       );
       if (index != null) {
         if (index < mobileActionMenus.length) {

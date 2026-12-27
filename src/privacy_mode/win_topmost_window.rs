@@ -71,6 +71,67 @@ impl WindowHandlers {
     }
 }
 
+// Read-only PE header validation, never load or execute the broker/helper here.
+fn pe_machine(path: &std::path::Path) -> Option<u16> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut dos = [0u8; 64];
+    file.read_exact(&mut dos).ok()?;
+    if &dos[..2] != b"MZ" {
+        return None;
+    }
+    let offset = u32::from_le_bytes(dos[60..64].try_into().ok()?) as u64;
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut pe = [0u8; 6];
+    file.read_exact(&mut pe).ok()?;
+    if &pe[..4] != b"PE\0\0" {
+        return None;
+    }
+    Some(u16::from_le_bytes([pe[4], pe[5]]))
+}
+
+fn validate_ready_at(
+    directory: &std::path::Path,
+    original_broker: &std::path::Path,
+    machine: u16,
+) -> ResultType<()> {
+    let helper = directory.join("WindowInjection.dll");
+    if pe_machine(&helper) != Some(machine) {
+        bail!("Screen mask helper is missing or incompatible. Reinstall ZZDesk.");
+    }
+    let broker = directory.join(INJECTED_PROCESS_EXE);
+    let candidate = if broker.exists() {
+        &broker
+    } else {
+        original_broker
+    };
+    if pe_machine(candidate) != Some(machine) {
+        bail!("Screen mask broker is missing or incompatible. Reinstall ZZDesk.");
+    }
+    Ok(())
+}
+
+pub(super) fn ensure_ready() -> ResultType<()> {
+    let exe = std::env::current_exe()?;
+    let Some(directory) = exe.parent() else {
+        bail!("Cannot get parent of current executable");
+    };
+    let machine = if cfg!(target_arch = "x86_64") {
+        0x8664
+    } else if cfg!(target_arch = "x86") {
+        0x014c
+    } else if cfg!(target_arch = "aarch64") {
+        0xaa64
+    } else {
+        bail!("Screen mask is unsupported on this Windows architecture");
+    };
+    validate_ready_at(directory, std::path::Path::new(ORIGIN_PROCESS_EXE), machine)
+}
+
+pub(super) fn is_ready() -> bool {
+    ensure_ready().is_ok()
+}
+
 pub struct PrivacyModeImpl {
     impl_key: String,
     conn_id: i32,
@@ -97,17 +158,7 @@ impl PrivacyMode for PrivacyModeImpl {
             return Ok(true);
         }
 
-        let exe_file = std::env::current_exe()?;
-        if let Some(cur_dir) = exe_file.parent() {
-            if !cur_dir.join("WindowInjection.dll").exists() {
-                return Ok(false);
-            }
-        } else {
-            bail!(
-                "Invalid exe parent for {}",
-                exe_file.to_string_lossy().as_ref()
-            );
-        }
+        ensure_ready()?;
 
         let should_start_broker = self.handlers.is_default();
         if should_start_broker {
@@ -638,4 +689,41 @@ fn rect_covers(window_rect: &RECT, monitor_rect: &RECT) -> bool {
         && window_rect.top <= monitor_rect.top
         && window_rect.right >= monitor_rect.right
         && window_rect.bottom >= monitor_rect.bottom
+}
+
+#[cfg(test)]
+mod readiness_tests {
+    use super::*;
+    use std::{fs, path::Path};
+
+    fn make_pe(path: &Path, machine: u16) {
+        let mut data = vec![0u8; 70];
+        data[..2].copy_from_slice(b"MZ");
+        data[60..64].copy_from_slice(&64u32.to_le_bytes());
+        data[64..68].copy_from_slice(b"PE\0\0");
+        data[68..70].copy_from_slice(&machine.to_le_bytes());
+        fs::write(path, data).unwrap();
+    }
+
+    #[test]
+    fn screen_mask_requires_matching_helper_and_broker_without_executing_them() {
+        let root =
+            std::env::temp_dir().join(format!("zzdesk-mask-readiness-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let system = root.join("OriginalBroker.exe");
+        let helper = root.join("WindowInjection.dll");
+        let broker = root.join(INJECTED_PROCESS_EXE);
+        make_pe(&system, 0x8664);
+        let missing = validate_ready_at(&root, &system, 0x8664).is_err();
+        make_pe(&helper, 0xaa64);
+        let wrong_arch = validate_ready_at(&root, &system, 0x8664).is_err();
+        make_pe(&helper, 0x8664);
+        let stock_broker = validate_ready_at(&root, &system, 0x8664).is_ok();
+        make_pe(&broker, 0xaa64);
+        let wrong_broker = validate_ready_at(&root, &system, 0x8664).is_err();
+        make_pe(&broker, 0x8664);
+        let existing_broker = validate_ready_at(&root, &system, 0x8664).is_ok();
+        fs::remove_dir_all(root).unwrap();
+        assert!(missing && wrong_arch && stock_broker && wrong_broker && existing_broker);
+    }
 }

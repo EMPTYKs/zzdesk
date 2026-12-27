@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart' show CupertinoButton;
 import 'home_page.dart';
 import 'package:zzdesk/common/widgets/brand_icon.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
 import 'package:flutter_breadcrumb/flutter_breadcrumb.dart';
 import 'package:zzdesk/models/file_model.dart';
 import 'package:get/get.dart';
@@ -345,7 +347,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
       child: Theme(
           data: mobileBrandInteractionTheme(context),
           child: Scaffold(
-            // backgroundColor: MyTheme.grayBg,
+            backgroundColor: MyTheme.workspace(context),
             appBar: AppBar(
               backgroundColor: mobileBrandSurface(context),
               foregroundColor: Theme.of(context).colorScheme.onSurface,
@@ -360,11 +362,10 @@ class _FileManagerPageState extends State<FileManagerPage> {
               centerTitle: true,
               title: ToggleSwitch(
                 initialLabelIndex: showLocal ? 0 : 1,
-                activeBgColor: [Theme.of(context).colorScheme.surface],
-                activeFgColor: Theme.of(context).colorScheme.primary,
-                inactiveBgColor:
-                    Theme.of(context).colorScheme.surfaceContainerHighest,
-                inactiveFgColor: Theme.of(context).colorScheme.onSurfaceVariant,
+                activeBgColor: [MyTheme.surface(context)],
+                activeFgColor: mobileBrandActionColor(context),
+                inactiveBgColor: MyTheme.workspace(context),
+                inactiveFgColor: MyTheme.secondaryText(context),
                 totalSwitches: 2,
                 minWidth: MediaQuery.of(context).size.width < 350 ? 78 : 100,
                 fontSize: 13,
@@ -804,6 +805,15 @@ class _FileManagerViewState extends State<FileManagerView> {
                   widget.selectMode.value.eq(controller.selectedItems.isLocal);
             }();
             return Card(
+              color: MyTheme.surface(context),
+              surfaceTintColor: Colors.transparent,
+              elevation: 0,
+              margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(AppRadius.panel),
+                side: BorderSide(color: MyTheme.separator(context)),
+              ),
+              clipBehavior: Clip.antiAlias,
               child: ListTile(
                 leading: entries[index].isDrive
                     ? Padding(
@@ -819,11 +829,9 @@ class _FileManagerViewState extends State<FileManagerView> {
                         width: 36,
                         height: 36,
                         decoration: BoxDecoration(
-                          color: Theme.of(context)
-                              .colorScheme
-                              .primary
-                              .withOpacity(0.08),
-                          borderRadius: BorderRadius.circular(8),
+                          color: MyTheme.activeTint(context),
+                          borderRadius:
+                              BorderRadius.circular(AppRadius.control),
                         ),
                         alignment: Alignment.center,
                         child: ZZDeskIcon(
@@ -831,18 +839,19 @@ class _FileManagerViewState extends State<FileManagerView> {
                               ? ZZDeskGlyph.file
                               : ZZDeskGlyph.folder,
                           size: 21,
-                          color: Theme.of(context).colorScheme.primary,
+                          color: mobileBrandActionColor(context),
                         ),
                       ),
                 title: Text(entries[index].name),
                 selected: selected,
-                selectedTileColor:
-                    Theme.of(context).colorScheme.primary.withOpacity(0.08),
+                selectedTileColor: MyTheme.activeTint(context),
                 subtitle: entries[index].isDrive
                     ? null
                     : Text(
                         "${entries[index].lastModified().toString().replaceAll(".000", "")}   $sizeStr",
-                        style: TextStyle(fontSize: 12, color: MyTheme.darkGray),
+                        style: TextStyle(
+                            fontSize: 12,
+                            color: MyTheme.secondaryText(context)),
                       ),
                 trailing: entries[index].isDrive
                     ? null
@@ -1078,7 +1087,13 @@ class BottomSheetBody extends StatelessWidget {
   BottomSheet build(BuildContext context) {
     // ignore: no_leading_underscores_for_local_identifiers
     final _actions = actions ?? [];
+    final apple = Theme.of(context).platform == TargetPlatform.iOS;
+    final panelRadius = apple ? AppRadius.iosSheet : AppRadius.panel;
+    // This is an ongoing transfer/status panel, not a dismissible modal.
+    // Keep the original explicit cancellation policy; no fake grab handle.
     return BottomSheet(
+      backgroundColor: apple ? Colors.transparent : null,
+      elevation: apple ? AppElevation.surface : null,
       builder: (BuildContext context) {
         final mediaQuery = MediaQuery.of(context);
         final view = View.maybeOf(context);
@@ -1102,7 +1117,10 @@ class BottomSheetBody extends StatelessWidget {
                   Text(title,
                       maxLines: enlargedText ? 2 : 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 14)),
+                      style: TextStyle(
+                          fontSize: apple
+                              ? AppTypography.iosBody
+                              : AppTypography.body)),
                   Text(text,
                       maxLines: enlargedText ? 2 : 1,
                       overflow: TextOverflow.ellipsis,
@@ -1117,21 +1135,36 @@ class BottomSheetBody extends StatelessWidget {
         );
         final buttons = <Widget>[
           ..._actions,
-          IconButton(
-            icon: ZZDeskIcon(ZZDeskGlyph.close, size: 20),
-            onPressed: onCanceled,
-          ),
+          if (apple)
+            Semantics(
+              label: MaterialLocalizations.of(context).closeButtonTooltip,
+              child: CupertinoButton(
+                padding: EdgeInsets.zero,
+                minSize: AppSpacing.touchIOS,
+                onPressed: onCanceled,
+                child: ZZDeskIcon(ZZDeskGlyph.close,
+                    size: AppIcons.regular,
+                    color: onCanceled == null
+                        ? AppColors.secondaryText(context).withOpacity(0.5)
+                        : AppColors.accentText(context)),
+              ),
+            )
+          else
+            IconButton(
+              icon: ZZDeskIcon(ZZDeskGlyph.close, size: 20),
+              onPressed: onCanceled,
+            ),
         ];
         return Container(
             decoration: BoxDecoration(
                 color: Theme.of(context).colorScheme.surface,
                 borderRadius:
-                    const BorderRadius.vertical(top: Radius.circular(8))),
+                    BorderRadius.vertical(top: Radius.circular(panelRadius))),
             foregroundDecoration: BoxDecoration(
                 border:
                     Border(top: BorderSide(color: mobileBrandLine(context))),
                 borderRadius:
-                    const BorderRadius.vertical(top: Radius.circular(8))),
+                    BorderRadius.vertical(top: Radius.circular(panelRadius))),
             child: SafeArea(
               top: false,
               minimum: EdgeInsets.only(bottom: bottomInset),

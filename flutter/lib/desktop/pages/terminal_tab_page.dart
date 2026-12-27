@@ -728,7 +728,7 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
   @override
   Widget build(BuildContext context) {
     final child = Scaffold(
-        backgroundColor: Theme.of(context).cardColor,
+        backgroundColor: MyTheme.workspace(context),
         body: DesktopTab(
           controller: tabController,
           onWindowCloseButton: handleWindowCloseButton,

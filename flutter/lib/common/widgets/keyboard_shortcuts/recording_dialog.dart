@@ -16,6 +16,7 @@ import 'package:flutter/services.dart';
 
 import '../../../common.dart';
 import '../brand_icon.dart';
+import '../app_design.dart';
 import 'shortcut_utils.dart';
 
 /// Result of the recording dialog.
@@ -324,7 +325,7 @@ class _RecordingDialogState extends State<_RecordingDialog> {
     final hasConflict = conflictId != null;
     final canSave = hasKey && _hasRequiredPrefix;
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final errorColor = dark ? const Color(0xFFFF8D87) : const Color(0xFFB42318);
+    final errorColor = dark ? AppColors.darkError : AppColors.lightError;
     final warningColor =
         dark ? const Color(0xFFF2B84B) : const Color(0xFF9A6700);
     final successColor =
@@ -387,7 +388,9 @@ class _RecordingDialogState extends State<_RecordingDialog> {
         children: [
           ZZDeskIcon(ZZDeskGlyph.check, size: 16, color: successColor),
           const SizedBox(width: 6),
-          Text(translate('Valid'), style: TextStyle(color: successColor)),
+          Flexible(
+              child: Text(translate('Valid'),
+                  style: TextStyle(color: successColor))),
         ],
       );
     }
@@ -396,7 +399,9 @@ class _RecordingDialogState extends State<_RecordingDialog> {
 
     return AlertDialog(
       scrollable: true,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      backgroundColor: AppColors.surface(context),
+      shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.panel)),
       title: Text(
         '${translate('Set shortcut')}: ${widget.actionLabel}',
       ),
@@ -419,21 +424,22 @@ class _RecordingDialogState extends State<_RecordingDialog> {
               const SizedBox(height: 12),
               Container(
                 width: double.infinity,
-                padding:
-                    const EdgeInsets.symmetric(vertical: 18, horizontal: 12),
+                padding: const EdgeInsets.symmetric(
+                    vertical: AppSpacing.lg, horizontal: AppSpacing.md),
                 decoration: BoxDecoration(
-                  border: Border.all(color: Theme.of(context).dividerColor),
-                  borderRadius: BorderRadius.circular(8),
+                  color: AppColors.workspace(context),
+                  border: Border.all(color: AppColors.separator(context)),
+                  borderRadius: BorderRadius.circular(AppRadius.control),
                 ),
                 child: Text(
                   _formatCombo(),
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    fontSize: 18,
+                    fontSize: AppTypography.title,
                     fontWeight: FontWeight.w600,
                     color: hasKey
                         ? Theme.of(context).textTheme.titleLarge?.color
-                        : Theme.of(context).hintColor,
+                        : AppColors.secondaryText(context),
                   ),
                 ),
               ),

@@ -2176,7 +2176,7 @@ pub async fn get_key(sync: bool) -> String {
     #[cfg(windows)]
     if let Ok(lic) = crate::platform::windows::get_license_from_exe_name() {
         if !lic.key.is_empty() {
-            return config::effective_managed_101_pin(&lic.host, &lic.key);
+            return config::effective_managed_default_pin(&lic.host, &lic.key);
         }
     }
     #[cfg(target_os = "ios")]
@@ -2188,7 +2188,7 @@ pub async fn get_key(sync: bool) -> String {
         let mut options = crate::ipc::get_options_async().await;
         options.remove("key").unwrap_or_default()
     };
-    key = config::effective_managed_101_pin(&endpoint, &key);
+    key = config::effective_managed_default_pin(&endpoint, &key);
     if key.is_empty() {
         key = config::LEGACY_ZZDESK_101_RS_PUB_KEY.to_owned();
     }

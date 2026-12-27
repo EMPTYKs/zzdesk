@@ -114,6 +114,82 @@ const CHARS: &[char] = &[
 ];
 
 pub const RENDEZVOUS_SERVERS: &[&str] = &["101.132.158.66"];
+pub const DEFAULT_SERVER_OVERRIDE_OPTION: &str = "zzdesk-default-server-override";
+pub const DEFAULT_SERVER_BUILTIN_OPTION: &str = "zzdesk-default-server-builtin";
+
+/// Accept a host only, never a scheme, credentials, path, query, custom port
+/// or ambiguous numeric URL hostname. No DNS request is made by validation.
+pub fn normalize_default_server_host(input: &str) -> crate::ResultType<String> {
+    let input = input.trim();
+    if input.is_empty() { return Ok(String::new()); }
+    let invalid = || anyhow!("Enter a domain or IP address (no port or URL).");
+    if !input.is_ascii() || input.len() > 255 { return Err(invalid()); }
+    let bracketed = input.starts_with('[') && input.ends_with(']');
+    let ip_text = if bracketed { &input[1..input.len()-1] } else { input };
+    if let Ok(ip) = ip_text.parse::<IpAddr>() {
+        if ip.is_unspecified() || ip.is_multicast() { return Err(invalid()); }
+        return match ip {
+            IpAddr::V4(ip) if !bracketed && ip != Ipv4Addr::BROADCAST => Ok(ip.to_string()),
+            IpAddr::V6(ip) => Ok(format!("[{ip}]")),
+            _ => Err(invalid()),
+        };
+    }
+    let host = input.strip_suffix('.').unwrap_or(input).to_ascii_lowercase();
+    if host.is_empty() || host.len() > 253 ||
+       host.split('.').any(|label| label.is_empty() || label.len() > 63 ||
+          !label.as_bytes()[0].is_ascii_alphanumeric() ||
+          !label.as_bytes()[label.len()-1].is_ascii_alphanumeric() ||
+          !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) { return Err(invalid()); }
+    match url::Host::parse(&host) {
+        Ok(url::Host::Domain(parsed)) if parsed == host => Ok(host),
+        _ => Err(invalid()),
+    }
+}
+
+/// A reset is represented by a newer empty host, not the absence of a record.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefaultServerProfile {
+    pub host: String,
+    pub revision: u64,
+}
+impl DefaultServerProfile {
+    pub fn validated(&self) -> crate::ResultType<Self> {
+        let host = normalize_default_server_host(&self.host)?;
+        if self.revision == 0 && !host.is_empty() {
+            return Err(anyhow!("Invalid default server profile revision"));
+        }
+        Ok(Self { host, revision: self.revision })
+    }
+    fn newer(&self, other: &Self) -> Self {
+        let a = self.validated().unwrap_or_default();
+        let b = other.validated().unwrap_or_default();
+        if b.revision > a.revision { b } else { a }
+    }
+    fn host_or_builtin(&self) -> String {
+        if self.host.is_empty() { RENDEZVOUS_SERVERS[0].to_owned() } else { self.host.clone() }
+    }
+}
+fn explicit_or_migrated_server(exe: &str, custom: &str, prod: &str, profile: &DefaultServerProfile) -> Option<String> {
+    [exe, custom, prod].iter().find(|s| !s.is_empty()).map(|s| (*s).to_owned())
+        .or_else(|| (profile.revision > 0).then(|| profile.host_or_builtin()))
+}
+fn match_default_host(endpoint: &str, host: &str) -> bool {
+    endpoint == host || endpoint == format!("{host}:{RENDEZVOUS_PORT}") ||
+      endpoint == format!("wss://{host}/ws/id") || endpoint == format!("wss://{host}:443/ws/id")
+}
+/// A configured migration target is managed only when it actually supplies
+/// the default. A separately selected custom server never inherits this trust.
+pub fn is_managed_default_endpoint(endpoint: &str) -> bool {
+    is_managed_101_endpoint(endpoint) ||
+        (Config::is_using_default_server_override() &&
+         match_default_host(endpoint, &Config::get_default_server_override()))
+}
+pub fn effective_managed_default_pin(endpoint: &str, key: &str) -> String {
+    if is_managed_default_endpoint(endpoint) && (key.is_empty() || key == LEGACY_ZZDESK_101_RS_PUB_KEY) {
+        RS_PUB_KEY.to_owned()
+    } else { key.to_owned() }
+}
+
 // Fixed public key, mirroring the upstream default. The server must be
 // deployed with the matching key (`-k OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=`)
 // so clients connect without entering a key manually.
@@ -271,6 +347,10 @@ pub struct Socks5Server {
 pub struct Config2 {
     #[serde(default, deserialize_with = "deserialize_string")]
     rendezvous_server: String,
+    #[serde(default, deserialize_with = "deserialize_string", skip_serializing_if = "String::is_empty")]
+    default_server_host: String,
+    #[serde(default)]
+    default_server_revision: u64,
     #[serde(default, deserialize_with = "deserialize_i32")]
     nat_type: i32,
     #[serde(default, deserialize_with = "deserialize_i32")]
@@ -543,6 +623,18 @@ fn migrate_legacy_rendezvous_port(rendezvous_server: &mut String) -> bool {
 }
 
 impl Config2 {
+    fn default_server_profile(&self) -> DefaultServerProfile {
+        DefaultServerProfile { host: self.default_server_host.clone(), revision: self.default_server_revision }
+            .validated().unwrap_or_default()
+    }
+    fn assign_default_server_profile(&mut self, profile: DefaultServerProfile) {
+        self.default_server_host = profile.host;
+        self.default_server_revision = profile.revision;
+    }
+    fn merge_default_server_profile(&mut self, other: &Self) {
+        let profile = self.default_server_profile().newer(&other.default_server_profile());
+        self.assign_default_server_profile(profile);
+    }
     fn load() -> Config2 {
         let mut config = Config::load_::<Config2>("2");
         let mut store = false;
@@ -593,8 +685,11 @@ impl Config2 {
             }
         };
         // Ordinary settings must not restore grants from a stale snapshot.
-        config.trusted_devices_v2 = stored.trusted_devices_v2;
-        config.trusted_devices = stored.trusted_devices;
+        config.trusted_devices_v2 = stored.trusted_devices_v2.clone();
+        config.trusted_devices = stored.trusted_devices.clone();
+        // Independent hidden default edits must survive stale ordinary settings
+        // writes, including another process's older Config2 snapshot.
+        config.merge_default_server_profile(&stored);
         if let Some(mut socks) = config.socks {
             let stored_password = stored
                 .socks
@@ -668,19 +763,23 @@ impl Config2 {
         let current = CONFIG2.read().unwrap();
         // The login-screen server can share this file with the system service.
         let stored: Self = try_load_path(Self::file())?;
-        Ok(Self {
-            trusted_devices: stored.trusted_devices,
-            trusted_devices_v2: stored.trusted_devices_v2,
-            ..current.clone()
-        })
+        let mut result = current.clone();
+        result.merge_default_server_profile(&stored);
+        result.trusted_devices = stored.trusted_devices;
+        result.trusted_devices_v2 = stored.trusted_devices_v2;
+        Ok(result)
     }
 
     pub fn get() -> Config2 {
         return CONFIG2.read().unwrap().clone();
     }
 
-    pub fn set(cfg: Config2) -> bool {
+    pub fn set(mut cfg: Config2) -> bool {
         let mut lock = CONFIG2.write().unwrap();
+        cfg.merge_default_server_profile(&lock);
+        if let Ok(stored) = try_load_path::<Self>(Self::file()) {
+            cfg.merge_default_server_profile(&stored);
+        }
         if *lock == cfg {
             return false;
         }
@@ -693,6 +792,10 @@ impl Config2 {
     pub fn set_preserving_keys(mut incoming: Self, preserved_keys: &[&str]) -> bool {
         let mut current = CONFIG2.write().unwrap();
         current.preserve_keys(&mut incoming.options, preserved_keys);
+        incoming.merge_default_server_profile(&current);
+        if let Ok(stored) = try_load_path::<Self>(Self::file()) {
+            incoming.merge_default_server_profile(&stored);
+        }
         if *current == incoming {
             return false;
         }
@@ -1116,41 +1219,88 @@ impl Config {
         }
     }
 
+    pub fn get_default_server_profile() -> DefaultServerProfile {
+        CONFIG2.read().unwrap().default_server_profile()
+    }
+
+    pub fn get_default_server_override() -> String {
+        Self::get_default_server_profile().host
+    }
+
+    pub fn get_default_server() -> String {
+        Self::get_default_server_profile().host_or_builtin()
+    }
+
+    pub fn is_using_default_server_override() -> bool {
+        !Self::get_default_server_override().is_empty() &&
+            EXE_RENDEZVOUS_SERVER.read().unwrap().is_empty() &&
+            Self::get_option("custom-rendezvous-server").is_empty() &&
+            PROD_RENDEZVOUS_SERVER.read().unwrap().is_empty()
+    }
+
+    /// A dedicated transaction touches only the stored public default profile,
+    /// never a user's custom ID/relay/API/key, ID, passwords or other options.
+    pub fn set_default_server_override(input: &str) -> crate::ResultType<DefaultServerProfile> {
+        if is_disable_settings() { return Err(anyhow!("Settings are disabled by policy")); }
+        let host = normalize_default_server_host(input)?;
+        if host == RENDEZVOUS_SERVERS[0] { return Self::write_default_server_override(String::new()); }
+        Self::write_default_server_override(host)
+    }
+
+    fn write_default_server_override(host: String) -> crate::ResultType<DefaultServerProfile> {
+        let mut current = CONFIG2.write().unwrap();
+        let mut stored: Config2 = try_load_path(Config2::file())?;
+        let before = current.default_server_profile().newer(&stored.default_server_profile());
+        let revision = if before.host == host && before.revision != 0 {
+            before.revision
+        } else {
+            let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_millis() as u64;
+            now.max(before.revision.checked_add(1).ok_or_else(|| anyhow!("Invalid default server revision"))?)
+        };
+        let profile = DefaultServerProfile { host, revision };
+        stored.assign_default_server_profile(profile.clone());
+        store_path(Config2::file(), &stored)?;
+        current.assign_default_server_profile(profile.clone());
+        Ok(profile)
+    }
+
+    /// Apply a host-acknowledged profile without reissuing a newer revision.
+    pub fn sync_default_server_profile(profile: DefaultServerProfile) -> crate::ResultType<()> {
+        let profile = profile.validated()?;
+        let mut current = CONFIG2.write().unwrap();
+        let mut stored: Config2 = try_load_path(Config2::file())?;
+        let merged = current.default_server_profile().newer(&stored.default_server_profile()).newer(&profile);
+        if stored.default_server_profile() != merged {
+            stored.assign_default_server_profile(merged.clone());
+            store_path(Config2::file(), &stored)?;
+        }
+        current.assign_default_server_profile(merged);
+        Ok(())
+    }
+
     pub fn get_rendezvous_server() -> String {
-        let mut rendezvous_server = EXE_RENDEZVOUS_SERVER.read().unwrap().clone();
+        let exe = EXE_RENDEZVOUS_SERVER.read().unwrap().clone();
+        let custom = Self::get_option("custom-rendezvous-server");
+        let prod = PROD_RENDEZVOUS_SERVER.read().unwrap().clone();
+        let profile = Self::get_default_server_profile();
+        let mut rendezvous_server = explicit_or_migrated_server(&exe, &custom, &prod, &profile)
+            .unwrap_or_else(|| CONFIG2.read().unwrap().rendezvous_server.clone());
         if rendezvous_server.is_empty() {
-            rendezvous_server = Self::get_option("custom-rendezvous-server");
+            rendezvous_server = Self::get_rendezvous_servers().into_iter().next().unwrap_or_default();
         }
-        if rendezvous_server.is_empty() {
-            rendezvous_server = PROD_RENDEZVOUS_SERVER.read().unwrap().clone();
-        }
-        if rendezvous_server.is_empty() {
-            rendezvous_server = CONFIG2.read().unwrap().rendezvous_server.clone();
-        }
-        if rendezvous_server.is_empty() {
-            rendezvous_server = Self::get_rendezvous_servers()
-                .drain(..)
-                .next()
-                .unwrap_or_default();
-        }
-        if !rendezvous_server.contains(':') {
+        if !rendezvous_server.contains(':') || (rendezvous_server.starts_with('[') && rendezvous_server.ends_with(']')) {
             rendezvous_server = format!("{rendezvous_server}:{RENDEZVOUS_PORT}");
         }
         rendezvous_server
     }
 
     pub fn get_rendezvous_servers() -> Vec<String> {
-        let s = EXE_RENDEZVOUS_SERVER.read().unwrap().clone();
-        if !s.is_empty() {
-            return vec![s];
-        }
-        let s = Self::get_option("custom-rendezvous-server");
-        if !s.is_empty() {
-            return vec![s];
-        }
-        let s = PROD_RENDEZVOUS_SERVER.read().unwrap().clone();
-        if !s.is_empty() {
-            return vec![s];
+        let exe = EXE_RENDEZVOUS_SERVER.read().unwrap().clone();
+        let custom = Self::get_option("custom-rendezvous-server");
+        let prod = PROD_RENDEZVOUS_SERVER.read().unwrap().clone();
+        let profile = Self::get_default_server_profile();
+        if let Some(server) = explicit_or_migrated_server(&exe, &custom, &prod, &profile) {
+            return vec![server];
         }
         let serial_obsolute = CONFIG2.read().unwrap().serial > SERIAL;
         if serial_obsolute {
@@ -1163,7 +1313,7 @@ impl Config {
                 return ss;
             }
         }
-        return RENDEZVOUS_SERVERS.iter().map(|x| x.to_string()).collect();
+        RENDEZVOUS_SERVERS.iter().map(|x| x.to_string()).collect()
     }
 
     pub fn reset_online() {
@@ -1435,7 +1585,8 @@ impl Config {
 
     #[inline]
     fn purify_options(v: &mut HashMap<String, String>) {
-        v.retain(|k, v| is_option_can_save(&OVERWRITE_SETTINGS, k, &DEFAULT_SETTINGS, v));
+        v.retain(|k, v| k != DEFAULT_SERVER_OVERRIDE_OPTION && k != DEFAULT_SERVER_BUILTIN_OPTION &&
+            is_option_can_save(&OVERWRITE_SETTINGS, k, &DEFAULT_SETTINGS, v));
     }
 
     pub fn set_options(mut v: HashMap<String, String>) {
@@ -1496,6 +1647,7 @@ impl Config {
     }
 
     pub fn set_option(k: String, v: String) {
+        if k == DEFAULT_SERVER_OVERRIDE_OPTION || k == DEFAULT_SERVER_BUILTIN_OPTION { return; }
         if !is_option_can_save(&OVERWRITE_SETTINGS, &k, &DEFAULT_SETTINGS, &v) {
             let mut config = CONFIG2.write().unwrap();
             if config.options.remove(&k).is_some() {
@@ -3184,6 +3336,9 @@ pub fn websocket_requested() -> bool {
 pub fn use_ws() -> bool {
     let endpoint = Config::get_rendezvous_server();
     let api = Config::get_option("api-server");
+    // A migrated raw DNS endpoint follows the same native-first rule as the
+    // built-in literal IP. Its strict WSS retry is selected on the actual lane.
+    if Config::is_using_default_server_override() { return false; }
     websocket_route_eligible(websocket_requested(), &endpoint, &api)
 }
 
@@ -4230,5 +4385,70 @@ mod stored_peer_alias_tests {
         PeerConfig::remove_stored_incomplete_peer(&path);
         assert_eq!(fs::read_to_string(&path).unwrap(), "not valid TOML [");
         fs::remove_file(&path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod default_server_profile_tests {
+    use super::*;
+    #[test]
+    fn migration_host_validation_is_syntactic_and_canonical() {
+        for (input, expected) in [
+            ("", ""), ("  EXAMPLE.COM. ", "example.com"), ("host.example", "host.example"),
+            ("192.0.2.123", "192.0.2.123"), ("2001:db8::42", "[2001:db8::42]"),
+            ("[2001:DB8::42]", "[2001:db8::42]"), ("localhost", "localhost"),
+        ] { assert_eq!(normalize_default_server_host(input).unwrap(), expected, "{input}"); }
+        for input in ["https://example.com", "x.example/path", "x.example:443", "a@x.example",
+            "x.example?key=1", "x.example#frag", r"x\example", "a..example", "-a.example", "a-.example",
+            "a_foo.example", "x example", "0x7f000001", "127.1", "999.999.999.999",
+            "0.0.0.0", "255.255.255.255", "224.1.2.3", "::", "ff02::1", "[::1]:31116",
+            "[192.0.2.1]", "[[::1]]", "fe80::1%eth0", "域名.example", "a\n.example"] {
+            assert!(normalize_default_server_host(input).is_err(), "{input}");
+        }
+        assert!(normalize_default_server_host(&"a".repeat(64)).is_err());
+    }
+    #[test]
+    fn default_precedence_reset_and_snapshot_merging() {
+        let initial = DefaultServerProfile::default();
+        let migrated = DefaultServerProfile {host:"migration.example".into(),revision:100};
+        let reset = DefaultServerProfile {host:String::new(),revision:101};
+        assert_eq!(explicit_or_migrated_server("", "", "", &initial), None);
+        assert_eq!(explicit_or_migrated_server("", "", "", &migrated).as_deref(), Some("migration.example"));
+        for (exe,custom,prod,expected) in [
+            ("exe.example","custom.example","prod.example","exe.example"),
+            ("","custom.example","prod.example","custom.example"),
+            ("","","prod.example","prod.example")
+        ] {
+            assert_eq!(explicit_or_migrated_server(exe,custom,prod,&migrated).as_deref(), Some(expected));
+            assert_eq!(explicit_or_migrated_server(exe,custom,prod,&reset).as_deref(), Some(expected));
+        }
+        assert_eq!(explicit_or_migrated_server("", "", "", &reset).as_deref(), Some(RENDEZVOUS_SERVERS[0]));
+        assert_eq!(reset.newer(&migrated), reset);
+        let options=HashMap::from([("custom-rendezvous-server".to_owned(),"private.example".to_owned()),
+            ("relay-server".to_owned(),"private-relay.example".to_owned()),("api-server".to_owned(),"https://private.example".to_owned()),
+            ("key".to_owned(),"explicit-key".to_owned())]);
+        let mut profile=Config2 { options:options.clone(), ..Default::default() };
+        profile.assign_default_server_profile(migrated.clone());
+        let reloaded:Config2=toml::from_str(&toml::to_string(&profile).unwrap()).unwrap();
+        assert_eq!(reloaded.default_server_profile(), migrated);
+        assert_eq!(reloaded.options, options);
+        profile.assign_default_server_profile(reset.clone());
+        profile.merge_default_server_profile(&reloaded);
+        assert_eq!(profile.default_server_profile(), reset);
+        assert_eq!(profile.options, options);
+        let older:Config2=toml::from_str(r#"rendezvous_server = "old.example""#).unwrap();
+        assert_eq!(older.default_server_profile(), initial);
+    }
+    #[test]
+    fn managed_endpoint_is_exact() {
+        for host in ["migration.example","192.0.2.10","[2001:db8::1]"] {
+            assert!(match_default_host(host, host));
+            assert!(match_default_host(&format!("{host}:31116"),host));
+            assert!(match_default_host(&format!("wss://{host}:443/ws/id"),host));
+            for bad in [format!("{host}:31117"),format!("{host}.evil.example"),format!("wss://{host}/ws/rtc"),
+                format!("https://{host}/ws/id"),format!("wss://x@{host}/ws/id")] {
+                assert!(!match_default_host(&bad,host),"{bad}");
+            }
+        }
     }
 }

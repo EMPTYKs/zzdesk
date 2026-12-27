@@ -16,6 +16,7 @@ import 'package:zzdesk/desktop/widgets/tabbar_widget.dart';
 import 'package:zzdesk/models/state_model.dart';
 import 'package:zzdesk/common/widgets/peer_card.dart';
 import 'package:zzdesk/common/widgets/brand_icon.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 import 'package:zzdesk/generated_bridge.dart';
 import 'package:zzdesk/models/peer_model.dart';
@@ -28,6 +29,34 @@ class _LayoutClient extends Fake implements ZzdeskImpl {
   _LayoutClient({this.full = false});
   final bool full;
   @override
+  int getDoubleClickTime({dynamic hint}) => 500;
+  @override
+  bool mainAudioSupportLoopback({dynamic hint}) => false;
+  @override
+  Future<String> mainHandleWaylandScreencastRestoreToken(
+          {required String key, required String value, dynamic hint}) async =>
+      '';
+  @override
+  String mainGetCommonSync({required String key, dynamic hint}) => '';
+
+  @override
+  bool mainGetUseTextureRender({dynamic hint}) => true;
+  @override
+  String mainVideoSaveDirectory({required bool root, dynamic hint}) =>
+      'C:/demo';
+  @override
+  Future<bool> mainSupportRemoveWallpaper({dynamic hint}) async => false;
+  @override
+  Future<List<String>> mainGetSoundInputs({dynamic hint}) async => [];
+
+  @override
+  bool mainHasHwcodec({dynamic hint}) => false;
+  @override
+  bool mainHasVram({dynamic hint}) => false;
+  @override
+  Future<String> mainGetLangs({dynamic hint}) async => '[["en","English"]]';
+
+  @override
   bool isDisableSettings({dynamic hint}) => false;
   @override
   bool isCustomClient({dynamic hint}) => false;
@@ -39,6 +68,14 @@ class _LayoutClient extends Fake implements ZzdeskImpl {
   Future<bool> isPresetPassword({dynamic hint}) async => false;
   @override
   Future<String> mainGetMyId({dynamic hint}) async => '123456789';
+  @override
+  Future<String> mainGetLicense({dynamic hint}) async => 'Synthetic license';
+  @override
+  Future<String> mainGetVersion({dynamic hint}) async => '0.0.0-test';
+  @override
+  Future<String> mainGetBuildDate({dynamic hint}) async => '2000-01-01';
+  @override
+  Future<String> mainGetFingerprint({dynamic hint}) async => 'demo-only';
   @override
   Future<String> mainGetError({dynamic hint}) async => '';
   @override
@@ -101,8 +138,16 @@ void main() {
     const uniLinks = MethodChannel('uni_links/events');
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(
-        native, (call) async => call.method == 'isMaximized' ? false : null);
+    final nativeCalls = <String>[];
+    var maximized = false;
+    messenger.setMockMethodCallHandler(native, (call) async {
+      nativeCalls.add(call.method);
+      if (call.method == 'isMaximized') return maximized;
+      if (call.method == 'isFullScreen') return false;
+      if (call.method == 'maximize') maximized = true;
+      if (call.method == 'unmaximize') maximized = false;
+      return null;
+    });
     addTearDown(() => messenger.setMockMethodCallHandler(native, null));
     messenger.setMockMethodCallHandler(uniLinks, (call) async => null);
     addTearDown(() => messenger.setMockMethodCallHandler(uniLinks, null));
@@ -136,6 +181,7 @@ void main() {
     const folder = String.fromEnvironment('ZZDESK_DESKTOP_FULL_REVIEW');
     const fontPath = String.fromEnvironment('ZZDESK_UI_REVIEW_FONT');
     var theme = MyTheme.lightTheme;
+    var darkTheme = MyTheme.darkTheme;
     if (folder.isNotEmpty && fontPath.isNotEmpty) {
       final bytes = ByteData.sublistView(File(fontPath).readAsBytesSync());
       for (final family in ['ZZDeskReviewSegoe', 'WorkSans']) {
@@ -147,15 +193,25 @@ void main() {
       await tester.runAsync(symbols.load);
       theme = theme.copyWith(
           textTheme: theme.textTheme.apply(fontFamily: 'ZZDeskReviewSegoe'));
+      darkTheme = darkTheme.copyWith(
+          textTheme:
+              darkTheme.textTheme.apply(fontFamily: 'ZZDeskReviewSegoe'));
     }
     final key = GlobalKey();
     tester.view.physicalSize = const Size(1280, 800);
-    await tester.pumpWidget(GetMaterialApp(
-        theme: theme,
-        home: RepaintBoundary(
-            key: key,
-            child: ChangeNotifierProvider.value(
-                value: gFFI.peerTabModel, child: const DesktopTabPage()))));
+    final themeMode = ValueNotifier(ThemeMode.light);
+    addTearDown(themeMode.dispose);
+    await tester.pumpWidget(ValueListenableBuilder<ThemeMode>(
+        valueListenable: themeMode,
+        builder: (_, mode, __) => GetMaterialApp(
+            theme: theme,
+            darkTheme: darkTheme,
+            themeMode: mode,
+            home: RepaintBoundary(
+                key: key,
+                child: ChangeNotifierProvider.value(
+                    value: gFFI.peerTabModel,
+                    child: const DesktopTabPage())))));
     await tester.pumpAndSettle();
     // Windows restores the original icon-only titlebar, not a new wordmark.
     expect(find.text('ZZDesk'), findsNothing);
@@ -177,6 +233,71 @@ void main() {
     expect(find.text('MacBook'), findsOneWidget);
     expect(find.text('Ready'), findsOneWidget);
     expect(tester.takeException(), isNull);
+    // The real native caption drag must start from the empty area after the
+    // logo, not only over a painted child. This probes the actual method-channel
+    // handoff used by the Windows plugin, without moving a user's window.
+    Future<void> mouseDrag(Offset start, Offset delta) async {
+      final mouse =
+          await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+      await mouse.addPointer(location: start);
+      await mouse.down(start);
+      await mouse.moveBy(delta);
+      await tester.pump();
+      await mouse.up();
+      await mouse.removePointer();
+    }
+
+    nativeCalls.clear();
+    await mouseDrag(const Offset(640, 13), const Offset(70, 24));
+    await tester.pumpAndSettle();
+    expect(nativeCalls.where((m) => m == 'startDragging').length, 1);
+    // The old caption double-click toggles maximize/restore using the same
+    // platform channel, including the newly hit-testable empty region.
+    nativeCalls.clear();
+    await tester.tapAt(const Offset(640, 13));
+    await tester.tapAt(const Offset(640, 13));
+    await tester.pumpAndSettle();
+    expect(nativeCalls.where((m) => m == 'maximize').length, 1);
+    expect(maximized, isTrue);
+    // The production double-click detector uses wall-clock time, not the
+    // widget test clock. Separate the two real double-click sequences.
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 550)));
+    nativeCalls.clear();
+    await tester.tapAt(const Offset(640, 13));
+    await tester.tapAt(const Offset(640, 13));
+    await tester.pumpAndSettle();
+    expect(nativeCalls.where((m) => m == 'unmaximize').length, 1);
+    expect(maximized, isFalse);
+    nativeCalls.clear();
+    await tester.tap(find.byTooltip('Maximize'));
+    await tester.pumpAndSettle();
+    expect(nativeCalls.where((m) => m == 'maximize').length, 1);
+    expect(nativeCalls.contains('startDragging'), isFalse);
+    await tester.tap(find.byTooltip('Restore'));
+    await tester.pumpAndSettle();
+    expect(nativeCalls.where((m) => m == 'unmaximize').length, 1);
+    expect(maximized, isFalse);
+    nativeCalls.clear();
+    await tester.tap(find.byTooltip('Minimize'));
+    await tester.pumpAndSettle();
+    expect(nativeCalls.where((m) => m == 'minimize').length, 1);
+    expect(nativeCalls.contains('startDragging'), isFalse);
+    // Dragging the very top resize edge must be handed to native resizing,
+    // not accidentally captured by the caption.
+    nativeCalls.clear();
+    await mouseDrag(const Offset(640, 1), const Offset(0, 24));
+    await tester.pumpAndSettle();
+    expect(nativeCalls.contains('startDragging'), isFalse);
+    expect(nativeCalls.contains('startResizing'), isTrue);
+    // Sidebar, input and caption system controls are outside its hit region.
+    nativeCalls.clear();
+    await mouseDrag(
+        tester.getCenter(find.byKey(const ValueKey('workspace-nav-Home'))),
+        const Offset(30, 15));
+    await tester.pumpAndSettle();
+    expect(nativeCalls.contains('startDragging'), isFalse);
+
     Future<void> capture(String name) async {
       if (folder.isEmpty) return;
       await tester.runAsync(() async {
@@ -184,7 +305,8 @@ void main() {
             tester.renderObject<RenderRepaintBoundary>(find.byKey(key));
         final image = await boundary.toImage(pixelRatio: 1);
         final png = await image.toByteData(format: ui.ImageByteFormat.png);
-        await File('$folder/$name.png').writeAsBytes(png!.buffer.asUint8List());
+        await File('$folder/chatgpt-neutral-$name.png')
+            .writeAsBytes(png!.buffer.asUint8List());
         image.dispose();
       });
     }
@@ -207,11 +329,41 @@ void main() {
       expect(tester.takeException(), isNull, reason: 'Viewport $size');
       final left = tester.getRect(field).left;
       final right = size.width - tester.getRect(more).right;
-      final expected = size.width < 640
-          ? (size.width / 32).clamp(16.0, 24.0)
-          : (size.width / 32).clamp(24.0, 56.0);
-      expect(left, closeTo(expected, 1), reason: 'left $size');
+      final nav = find.byKey(const ValueKey('desktop-workspace-navigation'));
+      final compact = size.width < AppBreakpoints.compact;
+      final railWidth = compact
+          ? 0.0
+          : (size.width < AppBreakpoints.medium ? 144.0 : 172.0) + 1;
+      final contentWidth = size.width - railWidth;
+      final expected = contentWidth < 640
+          ? (contentWidth / 32).clamp(16.0, 24.0)
+          : (contentWidth / 32).clamp(24.0, 56.0);
+      expect(left, closeTo(railWidth + expected, 1), reason: 'left $size');
       expect(right, closeTo(expected, 1), reason: 'right $size');
+      expect(tester.getRect(nav).left, 0);
+      final homeTarget = find.byKey(const ValueKey('workspace-nav-Home'));
+      final navigationSurface =
+          find.byKey(const ValueKey('desktop-workspace-navigation-surface'));
+      expect(tester.widget<ColoredBox>(navigationSurface).color,
+          AppColors.lightSidebar);
+      expect(find.ancestor(of: homeTarget, matching: find.byType(AppCard)),
+          findsNothing,
+          reason: 'No surrounding navigation card');
+      final selection =
+          find.ancestor(of: homeTarget, matching: find.byType(Material)).first;
+      expect(tester.widget<Material>(selection).color, AppColors.lightSelected);
+      expect(tester.getRect(homeTarget).left,
+          greaterThanOrEqualTo(tester.getRect(nav).left + AppSpacing.lg));
+      final inputDecoration = tester.widget<TextField>(field).decoration!;
+      expect(inputDecoration.filled, isTrue);
+      expect(inputDecoration.fillColor, AppColors.lightSurface);
+      if (compact) {
+        expect(tester.getRect(nav).width, size.width);
+        expect(tester.getRect(nav).bottom, lessThan(tester.getRect(field).top));
+      } else {
+        expect(tester.getRect(nav).width, railWidth - 1);
+        expect(tester.getRect(nav).right, lessThan(tester.getRect(field).left));
+      }
       expect(
           tester.getRect(field).right, lessThan(tester.getRect(connect).left));
       expect(
@@ -278,6 +430,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.offset, 0);
     expect(horizontalController.offset, 0);
+    expect(find.text('Home-PC'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    final toggle = find.byKey(const ValueKey('desktop-sidebar-toggle'));
+    final navWidth = find.byKey(const ValueKey('desktop-workspace-navigation'));
+    final fieldState = tester.state(find.byType(RawAutocomplete<Peer>));
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(navWidth).width, 88);
+    expect(
+        tester.getCenter(toggle).dx, closeTo(tester.getCenter(navWidth).dx, 1));
+    expect(tester.state(find.byType(RawAutocomplete<Peer>)), same(fieldState));
+    expect(find.text('Home-PC'), findsOneWidget);
+    expect(
+        find.byKey(const ValueKey('workspace-nav-Settings')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await capture('native-collapsed-sidebar-home-1280');
+    await tester.tap(find.byKey(const ValueKey('workspace-nav-Settings')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('workspace-nav-Home')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('workspace-nav-Home')));
+    await tester.pumpAndSettle();
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(navWidth).width, 172);
     expect(find.text('Home-PC'), findsOneWidget);
     expect(tester.takeException(), isNull);
     // Only Connect, address input and device card bodies may react to
@@ -348,14 +524,17 @@ void main() {
         find.ancestor(of: icon, matching: find.byType(InkWell)).first;
     Finder navLabel(Finder icon, String label) =>
         find.descendant(of: tabTarget(icon), matching: find.text(label));
-    final inactive = Theme.of(tester.element(homeIcon))
-        .colorScheme
-        .onSurface
-        .withOpacity(0.72);
+    final inactive = AppColors.secondaryText(tester.element(homeIcon));
+    final active = AppColors.navigationInk(tester.element(homeIcon));
+    final networkView = find.byType(DesktopNetworkSettingsView);
+    expect(find.descendant(of: networkView, matching: find.byType(Card)),
+        findsNothing);
+    expect(find.descendant(of: networkView, matching: find.byType(Divider)),
+        findsWidgets);
     expect(tabs.state.value.selected, 1);
     expect(find.byType(DesktopNetworkSettingsView), findsOneWidget);
     expect(tester.widget<ZZDeskIcon>(homeIcon).color, inactive);
-    expect(tester.widget<ZZDeskIcon>(settingsIcon).color, MyTheme.brandAction);
+    expect(tester.widget<ZZDeskIcon>(settingsIcon).color, active);
     for (final entry in [
       (homeIcon, kTabLabelHomePage),
       (settingsIcon, kTabLabelSettingPage)
@@ -369,7 +548,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(tabs.state.value.selected, 0);
     expect(find.text('Home-PC'), findsOneWidget);
-    expect(tester.widget<ZZDeskIcon>(homeIcon).color, MyTheme.brandAction);
+    expect(tester.widget<ZZDeskIcon>(homeIcon).color, active);
     expect(tester.widget<ZZDeskIcon>(settingsIcon).color, inactive);
     expect(tester.widget<InkWell>(tabTarget(settingsIcon)).canRequestFocus,
         isTrue);
@@ -399,9 +578,14 @@ void main() {
     await tester.pumpAndSettle();
     final beforeHover = await titlebarPixels();
     for (final label in [kTabLabelHomePage, kTabLabelSettingPage]) {
-      final labelFinder = find.text(label);
+      final labelFinder = find.descendant(
+          of: find.byKey(ValueKey('workspace-nav-$label')),
+          matching: find.text(label));
       expect(find.ancestor(of: labelFinder, matching: find.byType(Tooltip)),
           findsNothing);
+      final targetBounds =
+          tester.getRect(find.byKey(ValueKey('workspace-nav-$label')));
+      final navBeforeHover = await buttonPixels(targetBounds);
       await mouse.moveTo(tester.getCenter(labelFinder));
       await tester.pump(const Duration(seconds: 2));
       await tester.pumpAndSettle();
@@ -410,6 +594,8 @@ void main() {
       expect(tabs.state.value.selected, 0);
       expect(await titlebarPixels(), orderedEquals(beforeHover),
           reason: 'No hover paint change for $label');
+      expect(await buttonPixels(targetBounds), orderedEquals(navBeforeHover),
+          reason: 'Workspace nav does not change on mere hover');
     }
     await mouse.removePointer();
     await tester.pumpAndSettle();
@@ -427,10 +613,178 @@ void main() {
     expect(tabs.state.value.selected, 1);
     expect(tabs.length, 2);
     expect(find.byType(DesktopNetworkSettingsView), findsOneWidget);
+    for (final size in [
+      const Size(1280, 800),
+      const Size(1024, 640),
+      const Size(650, 480),
+      const Size(420, 360),
+    ]) {
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      expect(tabs.state.value.selected, 1);
+      expect(find.byType(DesktopNetworkSettingsView), findsOneWidget);
+      final compact =
+          find.byKey(const ValueKey('desktop-settings-compact-categories'));
+      final content = size.width < AppBreakpoints.compact
+          ? size.width
+          : size.width - (size.width < AppBreakpoints.medium ? 145 : 173);
+      expect(compact,
+          content < AppBreakpoints.medium ? findsOneWidget : findsNothing);
+      expect(tester.takeException(), isNull, reason: 'Settings viewport $size');
+      await capture('native-adaptive-settings-${size.width.toInt()}');
+    }
+    // Same real page tree: switch system style and use the original keyboard
+    // activation path rather than calling the controller from a test fake.
+    tester.view.physicalSize = const Size(1280, 800);
+    themeMode.value = ThemeMode.dark;
+    await tester.pumpAndSettle();
+    expect(Theme.of(tester.element(settingsIcon)).brightness, Brightness.dark);
+    expect(tabs.state.value.selected, 1);
+    expect(find.byType(DesktopNetworkSettingsView), findsOneWidget);
+    expect(tester.widget<ZZDeskIcon>(settingsIcon).color, AppColors.darkText);
+    final darkSelection = find
+        .ancestor(of: tabTarget(settingsIcon), matching: find.byType(Material))
+        .first;
+    expect(
+        tester.widget<Material>(darkSelection).color, AppColors.darkSelected);
+    expect(
+        tester
+            .widget<ColoredBox>(find
+                .byKey(const ValueKey('desktop-workspace-navigation-surface')))
+            .color,
+        AppColors.darkSidebar);
+    await capture('native-adaptive-settings-dark-1280');
+
+    final highlightStrategy = FocusManager.instance.highlightStrategy;
+    addTearDown(
+        () => FocusManager.instance.highlightStrategy = highlightStrategy);
+    FocusManager.instance.highlightStrategy =
+        FocusHighlightStrategy.alwaysTraditional;
+    Future<void> activate(Finder child) async {
+      final focus = Focus.of(tester.element(child));
+      focus.requestFocus();
+      await tester.pumpAndSettle();
+      expect(focus.hasFocus, isTrue);
+      final ink = tester.widget<InkWell>(
+          find.ancestor(of: child, matching: find.byType(InkWell)).first);
+      final routeKey = (ink.key as ValueKey<String>).value;
+      final ring = find.byKey(ValueKey('focus-$routeKey'));
+      final decoration =
+          tester.widget<DecoratedBox>(ring).decoration as BoxDecoration;
+      expect(decoration.border, isNotNull,
+          reason: 'Visible keyboard focus $routeKey');
+      expect(decoration.border!.top.color,
+          AppColors.accentText(tester.element(ring)));
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+    }
+
+    await activate(homeIcon);
+    expect(tabs.state.value.selected, 0);
+    expect(find.text('Home-PC'), findsOneWidget);
+    expect(find.text('Ready'), findsOneWidget);
+    await capture('native-adaptive-home-dark-1280');
+    await activate(settingsIcon);
+    expect(tabs.state.value.selected, 1);
+    expect(find.byType(DesktopNetworkSettingsView), findsOneWidget);
+
+    // Click a real different settings category and navigate back with Enter.
+    final about = find.byKey(const ValueKey('desktop-settings-category-about'));
+    final network =
+        find.byKey(const ValueKey('desktop-settings-category-network'));
+    await tester.tap(about);
+    await tester.pumpAndSettle();
+    expect(find.byType(DesktopAboutSettingsView), findsOneWidget);
+    expect(find.text('Version: 0.0.0-test'), findsOneWidget);
+    tester.view.physicalSize = const Size(420, 360);
+    await tester.pumpAndSettle();
+    final categoryViewport =
+        find.byKey(const ValueKey('desktop-settings-compact-categories'));
+    expect(tester.getRect(about).right,
+        lessThanOrEqualTo(tester.getRect(categoryViewport).right));
+    await tester.ensureVisible(network);
+    await tester.pumpAndSettle();
+    await activate(
+        find.descendant(of: network, matching: find.byType(ZZDeskIcon)));
+    expect(find.byType(DesktopNetworkSettingsView), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await capture('native-adaptive-settings-dark-420');
+    await activate(homeIcon);
+    expect(tabs.state.value.selected, 0);
+    await capture('native-adaptive-home-dark-420');
+    expect(tester.takeException(), isNull);
+
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 550));
     await tester.pumpAndSettle();
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('desktop navigation uses native keyboard focus and routes once',
+      (tester) async {
+    final oldStrategy = FocusManager.instance.highlightStrategy;
+    addTearDown(() => FocusManager.instance.highlightStrategy = oldStrategy);
+    FocusManager.instance.highlightStrategy =
+        FocusHighlightStrategy.alwaysTraditional;
+    var selected = false;
+    var activations = 0;
+    await tester.pumpWidget(MaterialApp(
+      theme: MyTheme.lightTheme,
+      home: Scaffold(body: StatefulBuilder(builder: (context, setState) {
+        return SizedBox(
+            width: 176,
+            child: Column(children: [
+              DesktopNavigationItem(
+                navigationKey: 'focus-demo-home',
+                label: 'Home',
+                glyph: ZZDeskGlyph.home,
+                selected: !selected,
+                onPressed: () => setState(() {
+                  selected = false;
+                  activations++;
+                }),
+              ),
+              DesktopNavigationItem(
+                navigationKey: 'focus-demo-settings',
+                label: 'Settings',
+                glyph: ZZDeskGlyph.titleSettings,
+                selected: selected,
+                onPressed: () => setState(() {
+                  selected = true;
+                  activations++;
+                }),
+              ),
+            ]));
+      })),
+    ));
+    final settings = find.byKey(const ValueKey('focus-demo-settings'));
+    final ring = find.byKey(const ValueKey('focus-focus-demo-settings'));
+    final child =
+        find.descendant(of: settings, matching: find.text('Settings'));
+    Focus.of(tester.element(child)).requestFocus();
+    await tester.pumpAndSettle();
+    expect(
+        (tester.widget<DecoratedBox>(ring).decoration as BoxDecoration)
+            .border
+            ?.top
+            .color,
+        AppColors.lightAccent);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(activations, 1);
+    expect(selected, isTrue);
+    expect(
+        (tester.widget<DecoratedBox>(ring).decoration as BoxDecoration)
+            .border
+            ?.top
+            .color,
+        AppColors.lightAccent);
+    expect(tester.takeException(), isNull);
+  },
+      variant: const TargetPlatformVariant({
+        TargetPlatform.windows,
+        TargetPlatform.macOS,
+        TargetPlatform.linux,
+      }));
 
   testWidgets(
       'desktop connection row fits while resizing and retains the caret',

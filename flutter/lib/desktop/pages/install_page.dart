@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:zzdesk/common/widgets/brand_icon.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
 import 'package:zzdesk/common.dart';
 import 'package:zzdesk/desktop/widgets/install_directory_confirmation.dart';
 import 'package:zzdesk/desktop/widgets/tabbar_widget.dart';
@@ -30,7 +31,7 @@ class _InstallPageState extends State<InstallPage> {
         key: label,
         label: label,
         closable: false,
-        page: _InstallPageBody(
+        page: InstallPageBody(
           key: const ValueKey(label),
         )));
   }
@@ -55,14 +56,14 @@ class _InstallPageState extends State<InstallPage> {
   }
 }
 
-class _InstallPageBody extends StatefulWidget {
-  const _InstallPageBody({Key? key}) : super(key: key);
+class InstallPageBody extends StatefulWidget {
+  const InstallPageBody({Key? key}) : super(key: key);
 
   @override
-  State<_InstallPageBody> createState() => _InstallPageBodyState();
+  State<InstallPageBody> createState() => _InstallPageBodyState();
 }
 
-class _InstallPageBodyState extends State<_InstallPageBody>
+class _InstallPageBodyState extends State<InstallPageBody>
     with WindowListener {
   static const _printerStatusTimeout = Duration(seconds: 5);
 
@@ -73,12 +74,12 @@ class _InstallPageBodyState extends State<_InstallPageBody>
   final RxBool showProgress = false.obs;
   final RxBool btnEnabled = true.obs;
   final RxBool cancelEnabled = true.obs;
-
   // todo move to theme.
   final buttonStyle = OutlinedButton.styleFrom(
     textStyle: TextStyle(fontSize: 14, fontWeight: FontWeight.normal),
     padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+    shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.control)),
   );
 
   _InstallPageBodyState() {
@@ -121,6 +122,7 @@ class _InstallPageBodyState extends State<_InstallPageBody>
   @override
   void dispose() {
     windowManager.removeListener(this);
+    controller.dispose();
     super.dispose();
   }
 
@@ -136,7 +138,7 @@ class _InstallPageBodyState extends State<_InstallPageBody>
     return Obx(() {
       final enabled = btnEnabled.value;
       return InkWell(
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(AppRadius.control),
         onTap: enabled ? () => option.value = !option.value : null,
         child: Row(
           children: [
@@ -164,7 +166,7 @@ class _InstallPageBodyState extends State<_InstallPageBody>
     final double em = 13;
     final colors = Theme.of(context).colorScheme;
     return Scaffold(
-        backgroundColor: null,
+        backgroundColor: MyTheme.workspace(context),
         body: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -174,47 +176,28 @@ class _InstallPageBodyState extends State<_InstallPageBody>
                       .textTheme
                       .headlineSmall
                       ?.copyWith(fontWeight: FontWeight.normal)),
-              Table(
-                columnWidths: const {
-                  0: IntrinsicColumnWidth(),
-                  2: IntrinsicColumnWidth(),
-                },
-                defaultVerticalAlignment: TableCellVerticalAlignment.middle,
-                children: [
-                  TableRow(
-                    children: [
-                      Text('${translate('Installation Path')}:')
-                          .marginOnly(right: 10),
-                      TextField(
-                        controller: controller,
-                        readOnly: true,
-                        decoration: InputDecoration(
-                          contentPadding: EdgeInsets.all(0.75 * em),
-                        ),
-                      ).workaroundFreezeLinuxMint().marginOnly(right: 10),
-                      Obx(
-                        () => OutlinedButton.icon(
-                          icon: const ZZDeskIcon(ZZDeskGlyph.folder, size: 18),
-                          onPressed:
-                              btnEnabled.value ? selectInstallPath : null,
-                          style: buttonStyle,
-                          label: Text(translate('Change Path')),
-                        ),
-                      ),
-                    ],
+              InstallPathLayout(
+                label: Text('${translate('Installation Path')}:'),
+                field: TextField(
+                  controller: controller,
+                  readOnly: true,
+                  decoration: InputDecoration(
+                    contentPadding: EdgeInsets.all(0.75 * em),
                   ),
-                  TableRow(
-                    children: [
-                      const SizedBox.shrink(),
-                      ValueListenableBuilder<TextEditingValue>(
-                        valueListenable: controller,
-                        builder: (context, value, child) =>
-                            InstallDirectoryWarning(directoryPath: value.text),
-                      ).marginOnly(right: 10),
-                      const SizedBox.shrink(),
-                    ],
+                ).workaroundFreezeLinuxMint(),
+                action: Obx(
+                  () => OutlinedButton.icon(
+                    icon: const ZZDeskIcon(ZZDeskGlyph.folder, size: 18),
+                    onPressed: btnEnabled.value ? selectInstallPath : null,
+                    style: buttonStyle,
+                    label: Text(translate('Change Path')),
                   ),
-                ],
+                ),
+                warning: ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: controller,
+                  builder: (context, value, child) =>
+                      InstallDirectoryWarning(directoryPath: value.text),
+                ),
               ).marginSymmetric(vertical: 2 * em),
               Option(context, startmenu, label: 'Create start menu shortcuts')
                   .marginOnly(bottom: 7),
@@ -224,15 +207,14 @@ class _InstallPageBodyState extends State<_InstallPageBody>
               Container(
                   padding: EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: Color.alphaBlend(
-                        MyTheme.accent.withOpacity(0.05), colors.surface),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Theme.of(context).dividerColor),
+                    color: MyTheme.activeTint(context),
+                    borderRadius: BorderRadius.circular(AppRadius.control),
+                    border: Border.all(color: MyTheme.separator(context)),
                   ),
                   child: Row(
                     children: [
-                      const ZZDeskIcon(ZZDeskGlyph.info,
-                              size: 24, color: MyTheme.accent)
+                      ZZDeskIcon(ZZDeskGlyph.info,
+                              size: 24, color: colors.primary)
                           .marginOnly(right: 12),
                       Expanded(
                         child: Text(translate('agreement_tip')),
@@ -323,4 +305,53 @@ class _InstallPageBodyState extends State<_InstallPageBody>
       controller.text = join(install_path, await bind.mainGetAppName());
     }
   }
+}
+
+/// Keep path editing and its warning in one visual group. Compact windows
+/// stack the same controls, without changing the folder picker or install logic.
+class InstallPathLayout extends StatelessWidget {
+  const InstallPathLayout(
+      {super.key,
+      required this.label,
+      required this.field,
+      required this.action,
+      required this.warning});
+  final Widget label, field, action, warning;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth < AppBreakpoints.compact) {
+            return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  label,
+                  const SizedBox(height: AppSpacing.sm),
+                  field,
+                  warning,
+                  const SizedBox(height: AppSpacing.sm),
+                  Align(alignment: Alignment.centerRight, child: action),
+                ]);
+          }
+          return Table(
+            columnWidths: const {
+              0: IntrinsicColumnWidth(),
+              2: IntrinsicColumnWidth()
+            },
+            defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+            children: [
+              TableRow(children: [
+                label.marginOnly(right: 10),
+                field.marginOnly(right: 10),
+                action
+              ]),
+              TableRow(children: [
+                const SizedBox.shrink(),
+                warning.marginOnly(right: 10),
+                const SizedBox.shrink()
+              ]),
+            ],
+          );
+        },
+      );
 }

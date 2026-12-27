@@ -394,50 +394,11 @@ jobs:
           python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec ${{ matrix.job.build-args }}
           mv ./flutter/build/windows/${{ matrix.job.flutter-arch }}/runner/Release ./zzdesk
 
-          # Download usbmmidd_v2.zip and extract it to ./zzdesk
-          Invoke-WebRequest -Uri https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip -OutFile usbmmidd_v2.zip
-          if ((Get-FileHash usbmmidd_v2.zip -Algorithm SHA256).Hash -ne '629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51') { throw 'usbmmidd_v2.zip: SHA-256 mismatch' }
-          Expand-Archive usbmmidd_v2.zip -DestinationPath .
-          Remove-Item -Path usbmmidd_v2\Win32 -Recurse
-          Remove-Item -Path "usbmmidd_v2\deviceinstaller64.exe", "usbmmidd_v2\deviceinstaller.exe", "usbmmidd_v2\usbmmidd.bat"
-          mv -Force .\usbmmidd_v2 ./zzdesk
-
-          # Download printer driver files and extract them to ./zzdesk
-          try {
-            $suffix = ''
-            # Pin SHA-256 hashes in CI because an attacker who can replace the ZIPs
-            # could also replace the sha256sums file in the same release.
-            $checksum_driver = 'c4cf4d3b48c4d9079b243edc43bb1db03b076282bc259c9f49883e9db20fa8b5'
-            $checksum_adapter = 'e90e5d52c8807b4c6293c78a52479338715e0bf396b1b34802777b8c452e6781'
-            if ('${{ matrix.job.arch }}' -eq 'aarch64') {
-                $suffix = '-arm64'
-                $checksum_driver = '40c54efcb5d8d4c3907295d6f6421fbb3950a5302b198d3e8b34b96fb8a87009'
-                $checksum_adapter = 'f22341626fadef002800e52b7c41181e15726b1d51271de1d344df6b7982b7d5'
-            }
-            $baseUrl = 'https://github.com/zzdesk/hbb_common/releases/download/driver'
-            Invoke-WebRequest -Uri "$baseUrl/zzdesk_printer_driver_v4-1.4$suffix.zip" -OutFile zzdesk_printer_driver_v4-1.4.zip
-            Invoke-WebRequest -Uri "$baseUrl/printer_driver_adapter$suffix.zip" -OutFile printer_driver_adapter.zip
-
-            $downloadsum_driver = Get-FileHash -Path zzdesk_printer_driver_v4-1.4.zip -Algorithm SHA256
-            $downloadsum_adapter = Get-FileHash -Path printer_driver_adapter.zip -Algorithm SHA256
-            if ($checksum_driver -eq $downloadsum_driver.Hash -and $checksum_adapter -eq $downloadsum_adapter.Hash) {
-                Write-Output "zzdesk_printer_driver_v4-1.4, checksums match, extract the file."
-                Expand-Archive zzdesk_printer_driver_v4-1.4.zip -DestinationPath .
-                mkdir ./zzdesk/drivers
-                Move-Item -Force ".\zzdesk_printer_driver_v4-1.4$suffix" ./zzdesk/drivers/ZZDeskPrinterDriver
-                Expand-Archive printer_driver_adapter.zip -DestinationPath .
-                Move-Item -Force ".\printer_driver_adapter$suffix.dll" ./zzdesk/printer_driver_adapter.dll
-            } elseif ($checksum_driver -ne $downloadsum_driver.Hash) {
-                # `exit`, not `throw` or Write-Error: the catch below would swallow those and build without the driver.
-                Write-Output "::error::zzdesk_printer_driver_v4-1.4.zip: SHA-256 mismatch"
-                exit 1
-            } else {
-                Write-Output "::error::printer_driver_adapter.zip: SHA-256 mismatch"
-                exit 1
-            }
-          } catch {
-              Write-Host "Ingore the printer driver error."
-          }
+          # Preserve and verify exact upstream stock signed printer files.
+          # Missing/invalid assets must stop packaging; do not swallow errors.
+          $printerArch = if ('${{ matrix.job.arch }}' -eq 'aarch64') { 'arm64' } else { 'x64' }
+          python3 .github/scripts/prepare_windows_printer_payload.py ./zzdesk --arch $printerArch --cache "$env:RUNNER_TEMP/zzdesk-printer-v1.4" --fetch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run the Rust tests
         # x86_64 only: the tests are the same code on arm64, and that runner is the slow one.
@@ -466,12 +427,21 @@ jobs:
             ls -l ./libs/portable/Runner.res;
           fi
 
-      - name: Download ZZDeskTempTopMostWindow artifacts
+      - name: Download verified privacy helper artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: ${{ inputs.upload-artifact }}
         with:
           name: ${{ matrix.job.arch == 'aarch64' && 'topmostwindow-artifacts-ARM64' || 'topmostwindow-artifacts-x64' }}
-          path: "./zzdesk"
+          path: ${{ runner.temp }}/topmost-artifact
+
+      - name: Stage privacy helper and original x64 driver
+        shell: powershell
+        run: |
+          $arch = if ('${{ matrix.job.arch }}' -eq 'aarch64') { 'arm64' } else { 'x64' }
+          $artifact = "$env:RUNNER_TEMP/topmost-artifact"
+          $digest = (Get-Content "$artifact/helper.sha256" -Raw).Trim()
+          python .github/scripts/prepare_windows_privacy_payload.py ./zzdesk --arch $arch --helper "$artifact/WindowInjection.dll" --license "$artifact/LICENSE" --helper-sha256 $digest --cache "$env:RUNNER_TEMP/zzdesk-privacy-driver" --fetch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "ZZDESK_PRIVACY_HELPER_SHA256=$digest" >> $env:GITHUB_ENV
 
       - name: Upload unsigned
         if: env.UPLOAD_ARTIFACT == 'true'
@@ -504,11 +474,22 @@ jobs:
         shell: powershell
         run: |
           Get-ChildItem ./zzdesk -Recurse -File -ErrorAction Stop |
-            Where-Object { $_.Extension -eq '.exe' -or ($_.Extension -eq '.dll' -and $_.FullName -notmatch 'ZZDeskPrinterDriver|usbmmidd_v2') } |
+            Where-Object { $_.Extension -eq '.exe' -or ($_.Extension -eq '.dll' -and $_.FullName -notmatch 'RustDeskPrinterDriver|usbmmidd_v2|printer_driver_adapter[.]dll$') } |
             ForEach-Object {
               $signature = Get-AuthenticodeSignature -LiteralPath $_.FullName -ErrorAction Stop
               if ($signature.Status -ne 'Valid') { throw "Invalid template payload signature: $($_.FullName) ($($signature.Status))" }
             }
+
+      - name: Recheck signed privacy payload
+        if: env.UPLOAD_ARTIFACT == 'true' && env.SIGN_BASE_URL != '-2'
+        shell: powershell
+        run: |
+          $signature = Get-AuthenticodeSignature -LiteralPath "./zzdesk/WindowInjection.dll"
+          if ($signature.Status -ne 'Valid') { throw "Invalid privacy helper signature" }
+          $digest = (Get-FileHash -Algorithm SHA256 "./zzdesk/WindowInjection.dll").Hash
+          python .github/scripts/prepare_windows_privacy_payload.py ./zzdesk --check --helper-sha256 $digest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "ZZDESK_PRIVACY_HELPER_SHA256=$digest" >> $env:GITHUB_ENV
 
       - name: Build template packer
         if: env.UPLOAD_ARTIFACT == 'true' && env.SIGN_BASE_URL != '-2'
@@ -593,7 +574,7 @@ jobs:
         #
         # It still has to be unique, which is why "ZZDesk" itself cannot be used:
         # it also names payload that must never be renamed, such as libzzdesk.dll
-        # and drivers\ZZDeskPrinterDriver.
+        # and drivers\RustDeskPrinterDriver.
         #
         #
         # Building the arm64 template on the native arm64 runner makes the ARM
@@ -848,7 +829,7 @@ jobs:
         shell: powershell
         run: |
           Get-ChildItem ./Release -Recurse -File -ErrorAction Stop |
-            Where-Object { $_.Extension -eq '.exe' -or ($_.Extension -eq '.dll' -and $_.FullName -notmatch 'ZZDeskPrinterDriver|usbmmidd_v2') } |
+            Where-Object { $_.Extension -eq '.exe' -or ($_.Extension -eq '.dll' -and $_.FullName -notmatch 'RustDeskPrinterDriver|usbmmidd_v2|printer_driver_adapter[.]dll$') } |
             ForEach-Object {
               $signature = Get-AuthenticodeSignature -LiteralPath $_.FullName -ErrorAction Stop
               if ($signature.Status -ne 'Valid') { throw "Invalid template payload signature: $($_.FullName) ($($signature.Status))" }

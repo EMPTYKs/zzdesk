@@ -42,7 +42,52 @@
 
 3. 确认 `dylib_virtual_display.dll` 位于 Release 目录（来源于 `target/release/deps/dylib_virtual_display.dll`）。
 
-4. 生成便携安装包：
+4. Prepare the original Windows printer payload before creating the installer.
+   The signed INF must retain its upstream filename and driver identity; only
+   the local print queue/port uses the ZZDesk app name. Do not edit, rename or
+   re-sign the catalog or its members, or modify the upstream adapter.
+
+   For authorized private use only, download and verify the pinned upstream
+   v1.4 archives into a reusable local cache, then stage into Release:
+
+   ```bash
+   python .github/scripts/prepare_windows_printer_payload.py flutter/build/windows/x64/runner/Release --arch x64 --cache ../packaging-backups/printer-v1.4-official --fetch
+   python .github/scripts/prepare_windows_printer_payload.py flutter/build/windows/x64/runner/Release --check
+   ```
+
+   Omit `--fetch` for previously verified cached archives. ARM64 packages use
+   `--arch arm64` and the matching Release directory. Missing, altered or
+   wrong-architecture payloads fail before the portable installer is produced.
+   Driver catalog members remain bit-identical to the upstream signed package;
+   the user-mode adapter is not Authenticode-signed, but its official release
+   SHA-256 is pinned and checked. The package preparation does not install a
+   printer or change any machine settings.
+
+   Provenance: <https://github.com/rustdesk/hbb_common/releases/tag/driver>.
+   Component-specific licensing and corresponding binary source terms remain
+   unconfirmed (see <https://github.com/rustdesk/rustdesk/discussions/17076>).
+   Do not commit the binary archives or publish/distribute a bundled installer
+   until redistribution rights and obligations are clarified.
+
+   Windows privacy dependencies (authorized private packaging):
+   the official MIT-licensed RustDeskTempTopMostWindow source at commit
+   ecd8d6a139eee76845ea66423fb739af450fda90 supplies the existing privacy
+   overlay helper. Keep its original copyright/license as
+   `licenses/WindowInjection-LICENSE.txt`. Only the existing visible window
+   title/class literals are branded; all other behavior is unchanged.
+   Build independently via `build_windows_privacy_helper.py`, and provide
+   that verified DLL, LICENSE, and expected SHA256 to
+   `prepare_windows_privacy_payload.py` before portable packaging.
+
+   Virtual display driver acknowledgment: USB Mobile Monitor by Amyuni
+   Technologies Inc. (https://www.amyuni.com), copyright 2014–2021.
+   Original driver files remain unchanged under `usbmmidd_v2` with verbatim
+   License.txt. The license permits use subject to its terms, including a
+   possible advertisement page. The AMD64 driver is staged on x64 only;
+   no ARM64 driver support is claimed. Preparation and preflight do not
+   install or activate the driver.
+
+5. 生成便携安装包：
 
    ```bash
    cd libs/portable
@@ -52,7 +97,18 @@
    - 会重新生成 `libs/portable/data.bin` 与 `app_metadata.toml`，并编译 `target/release/zzdesk-portable-packer.exe`（内置 data.bin）
    - Windows 的 git-bash 下用 `python`（没有 `python3` 命令）
 
-5. 复制 `target/release/zzdesk-portable-packer.exe` → 仓库根目录 `zzdesk-<version>-install.exe`。
+6. 复制 `target/release/zzdesk-portable-packer.exe` → 仓库根目录 `zzdesk-<version>-install.exe`。
+
+### Windows manual EXE in-place upgrade
+
+The installer follows the original upstream overwrite/install/uninstall and
+portable extraction flow, retaining ZZDesk branding and package resources.
+No additional custom update transaction or progress/result event is used.
+An existing process may be closed by the original installer. The original
+copy path can continue after a failed file copy; therefore a successful
+launch does not prove every file was updated. If a file remains in use,
+close ZZDesk and retry before relying on the new build. Use the normal
+uninstall path only when needed and retain the separate user configuration.
 
 ## Android 正式 APK（arm64-v8a）
 

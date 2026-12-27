@@ -27,6 +27,7 @@ pub fn is_virtual_display_supported() -> bool {
     #[cfg(target_os = "windows")]
     {
         is_windows_version_or_greater(10, 0, 19041, 0, 0)
+            && (!is_amyuni_idd() || amyuni_idd::native_arch_is_supported())
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -44,7 +45,10 @@ pub fn plug_in_headless() -> ResultType<()> {
 
 pub fn get_platform_additions() -> serde_json::Map<String, serde_json::Value> {
     let mut map = serde_json::Map::new();
-    if !crate::platform::windows::is_self_service_running() {
+    if !crate::platform::windows::is_self_service_running()
+        || !is_virtual_display_supported()
+        || (is_amyuni_idd() && !amyuni_idd::is_ready())
+    {
         return map;
     }
     map.insert("idd_impl".into(), serde_json::json!(IDD_IMPL));
@@ -494,22 +498,170 @@ pub mod amyuni_idd {
         Ok(())
     }
 
+    // The pinned Amyuni INF has only x86/amd64 manufacturer entries.
+    // GetNativeSystemInfo rejects native ARM64 even in an emulated x64 process.
+    fn native_arch() -> u16 {
+        use winapi::um::sysinfoapi::{GetNativeSystemInfo, SYSTEM_INFO};
+        let mut info = SYSTEM_INFO::default();
+        unsafe {
+            GetNativeSystemInfo(&mut info);
+            info.u.s().wProcessorArchitecture
+        }
+    }
+
+    const NATIVE_X86: u16 = 0;
+    const NATIVE_AMD64: u16 = 9;
+
+    pub(super) fn native_arch_is_supported() -> bool {
+        matches!(native_arch(), NATIVE_X86 | NATIVE_AMD64)
+    }
+
+    fn has_working_driver() -> bool {
+        windows::get_display_drivers()
+            .iter()
+            .any(|(name, status)| name == super::AMYUNI_IDD_DEVICE_STRING && *status == 0)
+    }
+
+    // Pin every original x64 payload member (including license/notice); do not
+    // rely on the mere presence of a cached OEM INF. SetupAPI also independently
+    // validates the untouched Microsoft-signed driver catalog at install.
+    fn file_matches(path: &std::path::Path, size: u64, expected: &str) -> bool {
+        use hbb_common::sha2::{Digest, Sha256};
+        let Ok(metadata) = std::fs::metadata(path) else {
+            return false;
+        };
+        if !metadata.is_file() || metadata.len() != size {
+            return false;
+        }
+        let Ok(bytes) = std::fs::read(path) else {
+            return false;
+        };
+        format!("{:x}", Sha256::digest(bytes)) == expected
+    }
+
+    fn payload_ready_at(directory: &std::path::Path, arch: u16, needs_x64_installer: bool) -> bool {
+        let root = directory.join("usbmmidd_v2");
+        let common = [
+            (
+                "License.txt",
+                999,
+                "44c73fc4110979899dbb5054662de581f7d4350939f19bb2d50574f613314ba2",
+            ),
+            (
+                "idd_instructions.txt",
+                3042,
+                "4928ad8aca39eec287d5ceaaf13f0e44a29f519821b495898692a62ece97c4c3",
+            ),
+            (
+                "usbmmIdd.inf",
+                5522,
+                "a8750ca15a86742f3012886c9932bb974158cd2d9779cf891c730d976a47726a",
+            ),
+            (
+                "usbmmidd.cat",
+                11341,
+                "470149c4cf9970ba59070aa7c9409c9f63a15727de99bab53e7e51f55310779f",
+            ),
+        ];
+        if !common
+            .iter()
+            .all(|(name, size, sha)| file_matches(&root.join(name), *size, sha))
+        {
+            return false;
+        }
+        match arch {
+            NATIVE_AMD64 => {
+                file_matches(
+                    &root.join(r"x64\usbmmIdd.dll"),
+                    71616,
+                    "dc135d675127113915a7e5aa9fe57c84edad6be41d0890b265ef124ab26ea9e3",
+                ) && (!needs_x64_installer
+                    || file_matches(
+                        &root.join(INSTALLER_EXE_FILE),
+                        161792,
+                        "e9baa02cdae921acf0aae4d8e8c29a4cdf4057ab61f9c60862b7cc439e2753f7",
+                    ))
+            }
+            NATIVE_X86 => file_matches(
+                &root.join(r"Win32\usbmmIdd.dll"),
+                61816,
+                "07ceebaecf203fef39117576d8b49d803c0fb1f6c7aa5175a6ebab110d54fed2",
+            ),
+            _ => false,
+        }
+    }
+
+    fn bundled_payload_ready() -> bool {
+        let arch = native_arch();
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        exe.parent().is_some_and(|dir| {
+            payload_ready_at(dir, arch, cfg!(target_arch = "x86") && arch == NATIVE_AMD64)
+        })
+    }
+
+    pub fn is_ready() -> bool {
+        native_arch_is_supported() && (bundled_payload_ready() || has_working_driver())
+    }
+
+    #[cfg(test)]
+    mod privacy_readiness_tests {
+        use super::*;
+
+        #[test]
+        fn missing_or_changed_virtual_driver_payload_fails_closed() {
+            let root =
+                std::env::temp_dir().join(format!("zzdesk-idd-readiness-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(root.join("usbmmidd_v2")).unwrap();
+            let missing = !payload_ready_at(&root, NATIVE_AMD64, false);
+            let test = root.join("f");
+            std::fs::write(&test, b"test").unwrap();
+            let correct = file_matches(
+                &test,
+                4,
+                "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            );
+            std::fs::write(&test, b"bad!").unwrap();
+            let tampered = !file_matches(
+                &test,
+                4,
+                "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            );
+            let unsupported = !payload_ready_at(&root, 12, false);
+            std::fs::remove_dir_all(root).unwrap();
+            assert!(missing && correct && tampered && unsupported);
+        }
+
+        #[test]
+        fn actual_verified_x64_assets_if_supplied_never_enable_arm64() {
+            let Some(directory) = std::env::var_os("ZZDESK_TEST_PRIVACY_PAYLOAD") else {
+                return;
+            };
+            let directory = std::path::PathBuf::from(directory);
+            assert!(payload_ready_at(&directory, NATIVE_AMD64, false));
+            assert!(!payload_ready_at(&directory, 12, false));
+        }
+    }
+
     // If the driver is installed by "deviceinstaller64.exe", the driver will be installed asynchronously.
     // The caller must wait some time before using the driver.
     // Returns whether this call started driver installation.
     fn check_install_driver(is_async: &mut bool) -> ResultType<bool> {
         let _l = LOCK.lock().unwrap();
-        let drivers = windows::get_display_drivers();
-        if drivers
-            .iter()
-            .any(|(s, c)| s == super::AMYUNI_IDD_DEVICE_STRING && *c == 0)
-        {
+        if !native_arch_is_supported() {
+            bail!("Virtual display driver is unsupported on this Windows architecture.");
+        }
+        if has_working_driver() {
             *is_async = false;
             return Ok(false);
         }
 
+        if !bundled_payload_ready() {
+            bail!("Virtual display driver files are missing or invalid. Reinstall ZZDesk.");
+        }
         if let Ok(Some(work_dir)) = get_deviceinstaller64_work_dir() {
-            if crate::platform::windows::is_x64() {
+            if cfg!(target_arch = "x86") && crate::platform::windows::is_x64() {
                 log::info!("Installing driver by deviceinstaller64.exe");
                 install_if_x86_on_x64(&work_dir, "install usbmmidd.inf usbmmidd")?;
                 *is_async = true;

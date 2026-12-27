@@ -5,6 +5,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:zzdesk/common/widgets/brand_icon.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
 import 'package:zzdesk/consts.dart';
 import 'package:zzdesk/desktop/widgets/popup_menu.dart';
 import 'package:zzdesk/models/state_model.dart';
@@ -20,10 +21,16 @@ import '../../models/platform_model.dart';
 import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 
 class OnlineStatusWidget extends StatefulWidget {
-  const OnlineStatusWidget({Key? key, this.onSvcStatusChanged})
+  const OnlineStatusWidget(
+      {Key? key,
+      this.onSvcStatusChanged,
+      this.serviceStopped,
+      this.showServiceAction = true})
       : super(key: key);
 
   final VoidCallback? onSvcStatusChanged;
+  final RxBool? serviceStopped;
+  final bool showServiceAction;
 
   @override
   State<OnlineStatusWidget> createState() => _OnlineStatusWidgetState();
@@ -31,7 +38,8 @@ class OnlineStatusWidget extends StatefulWidget {
 
 /// State for the connection page.
 class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
-  final _svcStopped = Get.find<RxBool>(tag: 'stop-service');
+  late final _svcStopped =
+      widget.serviceStopped ?? Get.find<RxBool>(tag: 'stop-service');
   Timer? _updateTimer;
 
   double get em => 14.0;
@@ -55,7 +63,7 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
   Widget build(BuildContext context) {
     final isIncomingOnly = bind.isIncomingOnly();
     startServiceWidget() => Offstage(
-          offstage: !_svcStopped.value,
+          offstage: !widget.showServiceAction || !_svcStopped.value,
           child: InkWell(
                   onTap: () async {
                     await start_service(true);
@@ -90,12 +98,16 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
             else
               Flexible(child: _buildConnStatusMsg()),
             // stop
-            if (!isIncomingOnly) startServiceWidget(),
+            if (!isIncomingOnly &&
+                widget.showServiceAction &&
+                _svcStopped.value)
+              Flexible(child: startServiceWidget()),
           ],
         );
 
     return Container(
-      height: height,
+      constraints: height == null ? null : BoxConstraints(minHeight: height!),
+      padding: isIncomingOnly ? null : const EdgeInsets.symmetric(vertical: 6),
       child: Obx(() => isIncomingOnly
           ? Column(
               children: [
@@ -152,11 +164,13 @@ class ConnectionPage extends StatefulWidget {
     this.beforeConnection,
     this.localInfo,
     this.notice,
+    this.showStatus = true,
   }) : super(key: key);
 
   final Widget? beforeConnection;
   final Widget? localInfo;
   final Widget? notice;
+  final bool showStatus;
 
   @override
   State<ConnectionPage> createState() => _ConnectionPageState();
@@ -358,8 +372,8 @@ class _ConnectionPageState extends State<ConnectionPage>
             );
           }),
         ),
-        if (!isOutgoingOnly) const Divider(height: 1),
-        if (!isOutgoingOnly) OnlineStatusWidget()
+        if (!isOutgoingOnly && widget.showStatus) const Divider(height: 1),
+        if (!isOutgoingOnly && widget.showStatus) OnlineStatusWidget()
       ],
     );
   }
@@ -425,8 +439,11 @@ class _ConnectionPageState extends State<ConnectionPage>
           translate('Control Remote Desktop'),
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
-          style: Theme.of(context).textTheme.titleLarge,
-        ).marginOnly(bottom: 16),
+          style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                fontSize: AppTypography.title,
+                fontWeight: AppTypography.medium,
+              ),
+        ).marginOnly(bottom: AppSpacing.lg),
         LayoutBuilder(builder: (context, constraints) {
           final compact = constraints.maxWidth < 520;
           return Row(
@@ -501,7 +518,8 @@ class _ConnectionPageState extends State<ConnectionPage>
                         cursorColor:
                             Theme.of(context).textTheme.titleLarge?.color,
                         decoration: InputDecoration(
-                            filled: false,
+                            filled: true,
+                            fillColor: AppColors.surface(context),
                             counterText: '',
                             hintText: _idInputFocused.value
                                 ? null
@@ -626,12 +644,9 @@ class _ConnectionPageState extends State<ConnectionPage>
                 height: 48,
                 width: compact ? 42 : 48,
                 decoration: BoxDecoration(
-                  border: Border.all(
-                    color: Theme.of(context).brightness == Brightness.dark
-                        ? const Color(0xFF383B44)
-                        : const Color(0xFFE4E7ED),
-                  ),
-                  borderRadius: BorderRadius.circular(8),
+                  color: MyTheme.surface(context),
+                  border: Border.all(color: MyTheme.separator(context)),
+                  borderRadius: BorderRadius.circular(AppRadius.control),
                 ),
                 child: Center(
                   child: StatefulBuilder(
@@ -640,7 +655,8 @@ class _ConnectionPageState extends State<ConnectionPage>
                       return Tooltip(
                         message: translate('More'),
                         child: Obx(() => InkWell(
-                              borderRadius: BorderRadius.circular(8),
+                              borderRadius:
+                                  BorderRadius.circular(AppRadius.control),
                               hoverColor: Colors.transparent,
                               focusColor: MyTheme.accent.withOpacity(0.12),
                               highlightColor: MyTheme.accent.withOpacity(0.10),

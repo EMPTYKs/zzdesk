@@ -1,9 +1,51 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart' show CupertinoButton;
+import 'package:zzdesk/common/widgets/app_design.dart';
 import 'package:zzdesk/common/widgets/brand_icon.dart';
 import 'package:zzdesk/mobile/pages/file_manager_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets(
+      'iOS transfer panel retains explicit cancellation and safe native target',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = const FakeViewPadding(bottom: 34);
+    tester.view.viewPadding = const FakeViewPadding(bottom: 34);
+    addTearDown(tester.view.reset);
+    var cancelCount = 0;
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(platform: TargetPlatform.iOS),
+      home: Scaffold(
+          bottomSheet: BottomSheetBody(
+        leading: const Icon(Icons.check),
+        title: 'Selected',
+        text: '1 file',
+        onCanceled: () => cancelCount++,
+      )),
+    ));
+    await tester.pumpAndSettle();
+    final button = find.byType(CupertinoButton);
+    expect(button, findsOneWidget);
+    expect(tester.getSize(button).height,
+        greaterThanOrEqualTo(AppSpacing.touchIOS));
+    expect(tester.getSize(button).width,
+        greaterThanOrEqualTo(AppSpacing.touchIOS));
+    expect(tester.getBottomRight(button).dy, lessThanOrEqualTo(606));
+    final panel = find.descendant(
+        of: find.byType(BottomSheetBody), matching: find.byType(BottomSheet));
+    expect(panel, findsOneWidget);
+    expect(tester.widget<BottomSheet>(panel).enableDrag, isFalse);
+    await tester.drag(panel, const Offset(0, 80));
+    await tester.pumpAndSettle();
+    expect(cancelCount, 0);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(cancelCount, 1);
+    expect(tester.takeException(), isNull);
+  });
+
   Widget buildSubject({
     VoidCallback? onCanceled,
     List<IconButton>? actions,

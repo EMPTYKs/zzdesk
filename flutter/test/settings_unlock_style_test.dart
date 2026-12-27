@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:zzdesk/common/widgets/brand_icon.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
 import 'package:zzdesk/common.dart';
 import 'package:zzdesk/desktop/pages/desktop_setting_page.dart';
 import 'package:zzdesk/generated_bridge.dart';
@@ -15,6 +16,9 @@ import 'package:zzdesk/consts.dart';
 
 class _UnlockFake extends Fake implements ZzdeskImpl {
   bool permissionAllowed = false;
+  bool settingsDisabled = false;
+  @override
+  bool isDisableSettings({dynamic hint}) => settingsDisabled;
   @override
   Future<String> mainGetLicense({dynamic hint}) async =>
       'AGPL-3.0 fixture license';
@@ -145,8 +149,14 @@ void main() {
         expect(s.overlayColor!.resolve(states), Colors.transparent);
         expect(s.side!.resolve(states)!.width, 1);
       }
+      final context = tester.element(f);
+      expect(s.backgroundColor!.resolve({}), AppColors.surface(context));
       expect(s.backgroundColor!.resolve({WidgetState.hovered}),
-          isNot(s.backgroundColor!.resolve({})));
+          AppColors.activeTint(context));
+      expect(s.foregroundColor!.resolve({WidgetState.hovered}),
+          AppColors.navigationInk(context));
+      expect(s.side!.resolve({WidgetState.focused})!.color,
+          AppColors.accentText(context));
       expect(s.side!.resolve({WidgetState.focused})!.color,
           isNot(s.side!.resolve({})!.color));
       expect(tester.getSize(f).height, greaterThanOrEqualTo(44));

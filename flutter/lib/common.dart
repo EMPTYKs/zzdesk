@@ -6,7 +6,10 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart'
+    show CupertinoAlertDialog, CupertinoTheme, CupertinoThemeData;
 import 'package:zzdesk/common/widgets/brand_icon.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
 import 'package:flutter/services.dart';
 import 'package:zzdesk/common/formatter/id_formatter.dart';
 import 'package:zzdesk/desktop/widgets/refresh_wrapper.dart';
@@ -230,11 +233,11 @@ class ColorThemeExtension extends ThemeExtension<ColorThemeExtension> {
       highlight: Color.lerp(highlight, other.highlight, t),
       drag_indicator: Color.lerp(drag_indicator, other.drag_indicator, t),
       shadow: Color.lerp(shadow, other.shadow, t),
-      errorBannerBg: Color.lerp(shadow, other.errorBannerBg, t),
-      me: Color.lerp(shadow, other.me, t),
-      toastBg: Color.lerp(shadow, other.toastBg, t),
-      toastText: Color.lerp(shadow, other.toastText, t),
-      divider: Color.lerp(shadow, other.divider, t),
+      errorBannerBg: Color.lerp(errorBannerBg, other.errorBannerBg, t),
+      me: Color.lerp(me, other.me, t),
+      toastBg: Color.lerp(toastBg, other.toastBg, t),
+      toastText: Color.lerp(toastText, other.toastText, t),
+      divider: Color.lerp(divider, other.divider, t),
     );
   }
 }
@@ -242,12 +245,20 @@ class ColorThemeExtension extends ThemeExtension<ColorThemeExtension> {
 class MyTheme {
   MyTheme._();
 
-  static const Color grayBg = Color(0xFFEFEFF2);
-  static const Color accent = Color(0xFF0071FF);
+  static const Color grayBg = Color(0xFFF1F1F1);
+  static const Color accent = AppColors.brand;
 
   /// Filled action colour from the approved ZZDesk design. The existing
   /// accent and peer/platform colour algorithms remain unchanged.
-  static const Color brandAction = Color(0xFF006CF5);
+  static const Color brandAction = AppColors.action;
+  static Color workspace(BuildContext context) => AppColors.workspace(context);
+  static Color surface(BuildContext context) => AppColors.surface(context);
+  static Color separator(BuildContext context) => AppColors.separator(context);
+  static Color secondaryText(BuildContext context) =>
+      AppColors.secondaryText(context);
+  static Color activeTint(BuildContext context) =>
+      AppColors.activeTint(context);
+
   static const Color accent50 = Color(0x770071FF);
   static const Color accent80 = Color(0xAA0071FF);
   static const Color canvasColor = Color(0xFF212121);
@@ -263,7 +274,7 @@ class MyTheme {
   static const ListTileThemeData listTileTheme = ListTileThemeData(
     shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.all(
-        Radius.circular(5),
+        Radius.circular(AppRadius.control),
       ),
     ),
   );
@@ -276,7 +287,7 @@ class MyTheme {
         if (states.contains(WidgetState.focused))
           return brandAction.withOpacity(0.14);
         if (states.contains(WidgetState.pressed))
-          return brandAction.withOpacity(0.10);
+          return (dark ? Colors.white : Colors.black).withOpacity(0.08);
         if (states.contains(WidgetState.hovered))
           return (dark ? Colors.white : Colors.black).withOpacity(0.045);
         return Colors.transparent;
@@ -289,20 +300,20 @@ class MyTheme {
         if (states.contains(WidgetState.disabled)) {
           return selected
               ? (dark ? const Color(0xFF355275) : const Color(0xFFB3D3FB))
-              : (dark ? const Color(0xFF373B44) : const Color(0xFFE2E5EB));
+              : (dark ? const Color(0xFF383838) : AppColors.lightLine);
         }
         return selected
             ? brandAction
-            : (dark ? const Color(0xFF505562) : const Color(0xFFD5DAE1));
+            : (dark ? const Color(0xFF5B5B5B) : const Color(0xFFD8D8D8));
       }),
       thumbColor: WidgetStateProperty.resolveWith((states) =>
           states.contains(WidgetState.disabled)
-              ? (dark ? const Color(0xFFA3A8B1) : const Color(0xFFF5F6F8))
+              ? (dark ? const Color(0xFFA8A8A8) : const Color(0xFFF5F5F5))
               : Colors.white),
       trackOutlineColor: WidgetStateProperty.resolveWith((states) =>
           states.contains(WidgetState.selected)
               ? Colors.transparent
-              : (dark ? const Color(0xFF555965) : const Color(0xFFC8CDD7))),
+              : (dark ? const Color(0xFF626262) : const Color(0xFFC9C9C9))),
       trackOutlineWidth: const WidgetStatePropertyAll(1.0),
       overlayColor: _controlOverlay(dark),
       splashRadius: 18,
@@ -313,9 +324,9 @@ class MyTheme {
     return RadioThemeData(
       fillColor: WidgetStateProperty.resolveWith((states) {
         if (states.contains(WidgetState.disabled))
-          return dark ? const Color(0xFF666B76) : const Color(0xFFC3C7CF);
+          return dark ? const Color(0xFF737373) : const Color(0xFFC5C5C5);
         if (states.contains(WidgetState.selected)) return brandAction;
-        return dark ? const Color(0xFFA4AAB7) : const Color(0xFF8A93A3);
+        return dark ? const Color(0xFFAAAAAA) : const Color(0xFF8A8A8A);
       }),
       overlayColor: _controlOverlay(dark),
       splashRadius: 18,
@@ -334,12 +345,12 @@ class MyTheme {
       side: WidgetStateBorderSide.resolveWith((states) => BorderSide(
             width: 1.5,
             color: states.contains(WidgetState.disabled)
-                ? (dark ? const Color(0xFF666B76) : const Color(0xFFC3C7CF))
+                ? (dark ? const Color(0xFF737373) : const Color(0xFFC5C5C5))
                 : states.contains(WidgetState.selected)
                     ? brandAction
                     : (dark
-                        ? const Color(0xFFA4AAB7)
-                        : const Color(0xFF8A93A3)),
+                        ? const Color(0xFFAAAAAA)
+                        : const Color(0xFF8A8A8A)),
           )),
       overlayColor: _controlOverlay(dark),
       splashRadius: 18,
@@ -363,7 +374,7 @@ class MyTheme {
         if (states.contains(MaterialState.pressed)) {
           return filled
               ? Colors.white.withOpacity(0.17)
-              : accent.withOpacity(0.10);
+              : neutral.withOpacity(0.08);
         }
         if (states.contains(MaterialState.focused)) {
           return filled
@@ -378,8 +389,7 @@ class MyTheme {
         return Colors.transparent;
       }),
       splashFactory: NoSplash.splashFactory,
-      animationDuration:
-          reduceMotion ? Duration.zero : const Duration(milliseconds: 140),
+      animationDuration: reduceMotion ? Duration.zero : AppAnimation.quick,
     );
   }
 
@@ -393,7 +403,7 @@ class MyTheme {
     style: brandButtonStates(TextButton.styleFrom(
       padding: EdgeInsets.symmetric(horizontal: mobileTextButtonPaddingLR),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(8.0),
+        borderRadius: BorderRadius.circular(AppRadius.control),
       ),
     )),
   );
@@ -459,19 +469,19 @@ class MyTheme {
     // https://stackoverflow.com/questions/77537315/after-upgrading-to-flutter-3-16-the-app-bar-background-color-button-size-and
     useMaterial3: false,
     brightness: Brightness.light,
-    hoverColor: const Color(0xFFF1F3F6),
-    scaffoldBackgroundColor: Colors.white,
+    hoverColor: const Color(0xFFF1F1F1),
+    scaffoldBackgroundColor: AppColors.lightWorkspace,
     dialogBackgroundColor: Colors.white,
     appBarTheme: AppBarTheme(
       shadowColor: Colors.transparent,
     ),
     dialogTheme: DialogTheme(
-      elevation: 3,
-      shadowColor: const Color(0x26000000),
+      elevation: AppElevation.overlay,
+      shadowColor: AppElevation.lightShadow,
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: const BorderSide(color: Color(0xFFE2E5EB)),
+        borderRadius: BorderRadius.circular(AppRadius.panel),
+        side: const BorderSide(color: AppColors.lightLine),
       ),
     ),
     scrollbarTheme: scrollbarTheme,
@@ -481,19 +491,26 @@ class MyTheme {
             filled: true,
             isDense: true,
             border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(AppRadius.control),
             ),
           )
         : null,
     textTheme: const TextTheme(
-        titleLarge: TextStyle(fontSize: 19, color: Colors.black87),
-        titleSmall: TextStyle(fontSize: 14, color: Colors.black87),
-        bodySmall: TextStyle(fontSize: 12, color: Colors.black87, height: 1.25),
-        bodyMedium:
-            TextStyle(fontSize: 14, color: Colors.black87, height: 1.25),
-        labelLarge: TextStyle(fontSize: 16.0, color: MyTheme.accent80)),
+        titleLarge: TextStyle(
+            fontSize: AppTypography.title, color: AppColors.lightText),
+        titleSmall:
+            TextStyle(fontSize: AppTypography.body, color: AppColors.lightText),
+        bodySmall: TextStyle(
+            fontSize: AppTypography.caption,
+            color: AppColors.lightText,
+            height: AppTypography.lineHeight),
+        bodyMedium: TextStyle(
+            fontSize: AppTypography.body,
+            color: AppColors.lightText,
+            height: AppTypography.lineHeight),
+        labelLarge: TextStyle(fontSize: 16.0, color: AppColors.action)),
     cardColor: grayBg,
-    hintColor: Color(0xFFAAAAAA),
+    hintColor: AppColors.lightSecondary,
     visualDensity: VisualDensity.adaptivePlatformDensity,
     tabBarTheme: const TabBarTheme(
       labelColor: Colors.black87,
@@ -506,7 +523,7 @@ class MyTheme {
         ? TextButtonThemeData(
             style: brandButtonStates(TextButton.styleFrom(
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(8.0),
+                borderRadius: BorderRadius.circular(AppRadius.control),
               ),
             )),
           )
@@ -517,7 +534,7 @@ class MyTheme {
             backgroundColor: MyTheme.brandAction,
             foregroundColor: Colors.white,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(8.0),
+              borderRadius: BorderRadius.circular(AppRadius.control),
             ),
           ),
           filled: true),
@@ -525,10 +542,10 @@ class MyTheme {
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: brandButtonStates(OutlinedButton.styleFrom(
         backgroundColor: Colors.white,
-        side: const BorderSide(color: Color(0xFFD9DDE4)),
+        side: const BorderSide(color: Color(0xFFDBDBDB)),
         foregroundColor: Colors.black87,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8.0),
+          borderRadius: BorderRadius.circular(AppRadius.control),
         ),
       )),
     ),
@@ -540,15 +557,20 @@ class MyTheme {
         style:
             MenuStyle(backgroundColor: MaterialStatePropertyAll(Colors.white))),
     colorScheme: ColorScheme.light(
-        primary: Colors.blue, secondary: accent, background: grayBg),
+        primary: AppColors.action,
+        secondary: accent,
+        background: AppColors.lightWorkspace,
+        surface: AppColors.lightSurface,
+        onSurface: AppColors.lightText,
+        error: AppColors.lightError),
     popupMenuTheme: const PopupMenuThemeData(
         color: Colors.white,
-        elevation: 3,
-        shadowColor: Color(0x26000000),
+        elevation: AppElevation.overlay,
+        shadowColor: AppElevation.lightShadow,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
-          side: BorderSide(color: Color(0xFFE4E7ED)),
-          borderRadius: BorderRadius.all(Radius.circular(8)),
+          side: BorderSide(color: AppColors.lightLine),
+          borderRadius: BorderRadius.all(Radius.circular(AppRadius.menu)),
         )),
   ).copyWith(
     extensions: <ThemeExtension<dynamic>>[
@@ -559,45 +581,47 @@ class MyTheme {
   static ThemeData darkTheme = ThemeData(
     useMaterial3: false,
     brightness: Brightness.dark,
-    hoverColor: const Color(0xFF2C2E36),
-    scaffoldBackgroundColor: Color(0xFF18191E),
-    dialogBackgroundColor: Color(0xFF18191E),
+    hoverColor: const Color(0xFF353535),
+    scaffoldBackgroundColor: AppColors.darkWorkspace,
+    dialogBackgroundColor: AppColors.darkSurface,
     appBarTheme: AppBarTheme(
       shadowColor: Colors.transparent,
     ),
     dialogTheme: DialogTheme(
-      elevation: 3,
-      backgroundColor: const Color(0xFF202127),
-      shadowColor: const Color(0x40000000),
+      elevation: AppElevation.overlay,
+      backgroundColor: AppColors.darkSurface,
+      shadowColor: AppElevation.darkShadow,
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: const BorderSide(color: Color(0xFF383B44)),
+        borderRadius: BorderRadius.circular(AppRadius.panel),
+        side: const BorderSide(color: AppColors.darkLine),
       ),
     ),
     scrollbarTheme: scrollbarThemeDark,
     inputDecorationTheme: (isDesktop || isWebDesktop)
         ? InputDecorationTheme(
-            fillColor: Color(0xFF24252B),
+            fillColor: Color(0xFF2A2A2A),
             filled: true,
             isDense: true,
             border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(AppRadius.control),
             ),
           )
         : null,
     textTheme: const TextTheme(
-      titleLarge: TextStyle(fontSize: 19),
-      titleSmall: TextStyle(fontSize: 14),
-      bodySmall: TextStyle(fontSize: 12, height: 1.25),
-      bodyMedium: TextStyle(fontSize: 14, height: 1.25),
+      titleLarge: TextStyle(fontSize: AppTypography.title),
+      titleSmall: TextStyle(fontSize: AppTypography.body),
+      bodySmall: TextStyle(
+          fontSize: AppTypography.caption, height: AppTypography.lineHeight),
+      bodyMedium: TextStyle(
+          fontSize: AppTypography.body, height: AppTypography.lineHeight),
       labelLarge: TextStyle(
         fontSize: 16.0,
-        fontWeight: FontWeight.bold,
-        color: accent80,
+        fontWeight: AppTypography.regular,
+        color: AppColors.darkAccent,
       ),
     ),
-    cardColor: Color(0xFF24252B),
+    cardColor: Color(0xFF2A2A2A),
     visualDensity: VisualDensity.adaptivePlatformDensity,
     tabBarTheme: const TabBarTheme(
       labelColor: Colors.white70,
@@ -613,7 +637,7 @@ class MyTheme {
                   disabledForegroundColor: Colors.white70,
                   foregroundColor: Colors.white70,
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8.0),
+                    borderRadius: BorderRadius.circular(AppRadius.control),
                   ),
                 ),
                 dark: true),
@@ -628,7 +652,7 @@ class MyTheme {
             disabledForegroundColor: Colors.white70,
             disabledBackgroundColor: Colors.white10,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(8.0),
+              borderRadius: BorderRadius.circular(AppRadius.control),
             ),
           ),
           filled: true,
@@ -637,12 +661,12 @@ class MyTheme {
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: brandButtonStates(
           OutlinedButton.styleFrom(
-            backgroundColor: const Color(0xFF24252B),
-            side: const BorderSide(color: Color(0xFF42454E)),
+            backgroundColor: const Color(0xFF2A2A2A),
+            side: const BorderSide(color: Color(0xFF444444)),
             disabledForegroundColor: Colors.white70,
             foregroundColor: Colors.white70,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(8.0),
+              borderRadius: BorderRadius.circular(AppRadius.control),
             ),
           ),
           dark: true),
@@ -655,18 +679,21 @@ class MyTheme {
         style: MenuStyle(
             backgroundColor: MaterialStatePropertyAll(Color(0xFF121212)))),
     colorScheme: ColorScheme.dark(
-      primary: Colors.blue,
+      primary: AppColors.darkAccent,
       secondary: accent,
-      background: Color(0xFF24252B),
+      background: AppColors.darkWorkspace,
+      surface: AppColors.darkSurface,
+      onSurface: AppColors.darkText,
+      error: AppColors.darkError,
     ),
     popupMenuTheme: const PopupMenuThemeData(
-      color: Color(0xFF202127),
-      elevation: 3,
-      shadowColor: Color(0x40000000),
+      color: AppColors.darkSurface,
+      elevation: AppElevation.overlay,
+      shadowColor: AppElevation.darkShadow,
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
-        side: BorderSide(color: Color(0xFF383B44)),
-        borderRadius: BorderRadius.all(Radius.circular(8)),
+        side: BorderSide(color: AppColors.darkLine),
+        borderRadius: BorderRadius.all(Radius.circular(AppRadius.menu)),
       ),
     ),
   ).copyWith(
@@ -912,6 +939,11 @@ class OverlayDialogManager {
   void setOverlayState(OverlayKeyState overlayKeyState) {
     _overlayKeyState = overlayKeyState;
   }
+
+  /// Read-only queries for connection progress overlays. Do not infer that
+  /// another dialog (including security/authentication) is safe to dismiss.
+  bool hasDialogTag(String tag) => _dialogs.containsKey(tag);
+  bool isOnlyDialog(String tag) => _dialogs.length == 1 && hasDialogTag(tag);
 
   void dismissAll() {
     _dialogs.forEach((key, value) {
@@ -1162,7 +1194,7 @@ void showToast(String text,
 // - Remove argument "contentPadding", no need for it, all should look the same.
 // - Remove "required" for argument "content". See simple confirm dialog "delete peer", only title and actions are used. No need to "content: SizedBox.shrink()".
 // - Make dead code alive, transform arguments "onSubmit" and "onCancel" into correspondenting buttons "ConfirmOkButton", "CancelButton".
-class CustomAlertDialog extends StatelessWidget {
+class CustomAlertDialog extends StatefulWidget {
   const CustomAlertDialog(
       {Key? key,
       this.title,
@@ -1172,7 +1204,8 @@ class CustomAlertDialog extends StatelessWidget {
       this.contentPadding,
       this.contentBoxConstraints = const BoxConstraints(maxWidth: 500),
       this.onSubmit,
-      this.onCancel})
+      this.onCancel,
+      this.appleCompact = false})
       : super(key: key);
 
   final Widget? title;
@@ -1184,40 +1217,55 @@ class CustomAlertDialog extends StatelessWidget {
   final Function()? onSubmit;
   final Function()? onCancel;
 
+  /// Opt-in native alert for a simple, non-authentication confirmation only.
+  /// Long forms, progress and security dialogs keep the existing responsive shell.
+  final bool appleCompact;
+
+  @override
+  State<CustomAlertDialog> createState() => _CustomAlertDialogState();
+}
+
+class _CustomAlertDialogState extends State<CustomAlertDialog> {
+  final FocusScopeNode _scopeNode = FocusScopeNode();
+  bool _tabTapped = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_scopeNode.hasFocus) _scopeNode.requestFocus();
+    });
+  }
+
+  @override
+  void dispose() {
+    _scopeNode.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
-    // request focus
-    FocusScopeNode scopeNode = FocusScopeNode();
-    Future.delayed(Duration.zero, () {
-      if (!scopeNode.hasFocus) scopeNode.requestFocus();
-    });
-    bool tabTapped = false;
+    // Keep the dialog focus scope stable across state/theme rebuilds.
     if (isAndroid) gFFI.invokeMethod("enable_soft_keyboard", true);
 
     // Apply the approved field treatment only within this dialog. Explicit
     // local InputDecorations and existing focus/validation remain authoritative.
     final baseTheme = Theme.of(context);
-    final dark = baseTheme.brightness == Brightness.dark;
-    final line = dark ? const Color(0xFF464952) : const Color(0xFFD9DDE4);
     final viewWidth = MediaQuery.sizeOf(context).width;
     final narrow = viewWidth < 560;
     final inset =
         EdgeInsets.symmetric(horizontal: narrow ? 12 : 28, vertical: 16);
     final defaultPad = narrow ? 16.0 : MyTheme.brandDialogPadding;
-    final bodyPadding = contentPadding != null
-        ? EdgeInsets.all(contentPadding!)
+    final bodyPadding = widget.contentPadding != null
+        ? EdgeInsets.all(widget.contentPadding!)
         : EdgeInsets.fromLTRB(defaultPad, defaultPad, defaultPad,
-            actions != null ? 12 : defaultPad);
+            widget.actions != null ? 12 : defaultPad);
     // Dialog itself handles actual view insets and safe areas. Clamp only the
-    // specified content constraints to the usable space, never shrink a form
+    // specified widget.content constraints to the usable space, never shrink a form
     // to intrinsic label width or arbitrarily cap a wide desktop input.
     final available = (viewWidth - inset.horizontal - bodyPadding.horizontal)
         .clamp(0.0, double.infinity)
         .toDouble();
-    OutlineInputBorder fieldBorder(Color color, {double width = 1}) =>
-        OutlineInputBorder(
-            borderRadius: BorderRadius.circular(8),
-            borderSide: BorderSide(color: color, width: width));
     final reduceMotion =
         MediaQuery.maybeOf(context)?.disableAnimations ?? false;
     ButtonStyle? motion(ButtonStyle? style) => reduceMotion
@@ -1230,40 +1278,67 @@ class CustomAlertDialog extends StatelessWidget {
           style: motion(baseTheme.outlinedButtonTheme.style)),
       textButtonTheme:
           TextButtonThemeData(style: motion(baseTheme.textButtonTheme.style)),
-      inputDecorationTheme: baseTheme.inputDecorationTheme.copyWith(
-        filled: true,
-        fillColor: dark ? const Color(0xFF24252B) : Colors.white,
-        border: fieldBorder(line),
-        enabledBorder: fieldBorder(line),
-        focusedBorder: fieldBorder(MyTheme.accent),
-        disabledBorder: fieldBorder(line.withOpacity(0.45)),
-        errorBorder: fieldBorder(baseTheme.colorScheme.error),
-        focusedErrorBorder: fieldBorder(baseTheme.colorScheme.error),
-        contentPadding:
-            const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-        isDense: true,
-      ),
+      inputDecorationTheme:
+          AppInput.theme(context, baseTheme.inputDecorationTheme),
     );
 
+    final useAppleAlert =
+        widget.appleCompact && baseTheme.platform == TargetPlatform.iOS;
+    final Widget dialog = useAppleAlert
+        ? CupertinoTheme(
+            data: CupertinoThemeData(
+              brightness: baseTheme.brightness,
+              primaryColor: AppColors.accentText(context),
+            ),
+            child: CupertinoAlertDialog(
+              title: widget.title,
+              content: widget.content,
+              actions: widget.actions ?? const [],
+              insetAnimationDuration: reduceMotion
+                  ? Duration.zero
+                  : const Duration(milliseconds: 100),
+            ),
+          )
+        : AlertDialog(
+            scrollable: true,
+            surfaceTintColor: Colors.transparent,
+            insetPadding: inset,
+            title: widget.title,
+            titleTextStyle:
+                baseTheme.textTheme.titleLarge?.copyWith(fontSize: 17),
+            content: ConstrainedBox(
+              constraints: widget.contentBoxConstraints
+                  .enforce(BoxConstraints(maxWidth: available)),
+              child: widget.content,
+            ),
+            actions: widget.actions,
+            titlePadding: widget.titlePadding ??
+                EdgeInsets.fromLTRB(defaultPad, defaultPad, defaultPad, 0),
+            contentPadding: bodyPadding,
+            actionsPadding:
+                EdgeInsets.fromLTRB(defaultPad, 0, defaultPad, defaultPad),
+            buttonPadding: MyTheme.dialogButtonPadding,
+          );
+
     return FocusScope(
-      node: scopeNode,
+      node: _scopeNode,
       autofocus: true,
       onKey: (node, key) {
         if (key.logicalKey == LogicalKeyboardKey.escape) {
           if (key is RawKeyDownEvent) {
-            onCancel?.call();
+            widget.onCancel?.call();
           }
           return KeyEventResult.handled; // avoid TextField exception on escape
-        } else if (!tabTapped &&
-            onSubmit != null &&
+        } else if (!_tabTapped &&
+            widget.onSubmit != null &&
             (key.logicalKey == LogicalKeyboardKey.enter ||
                 key.logicalKey == LogicalKeyboardKey.numpadEnter)) {
-          if (key is RawKeyDownEvent) onSubmit?.call();
+          if (key is RawKeyDownEvent) widget.onSubmit?.call();
           return KeyEventResult.handled;
         } else if (key.logicalKey == LogicalKeyboardKey.tab) {
           if (key is RawKeyDownEvent) {
-            scopeNode.nextFocus();
-            tabTapped = true;
+            _scopeNode.nextFocus();
+            _tabTapped = true;
           }
           return KeyEventResult.handled;
         }
@@ -1271,25 +1346,7 @@ class CustomAlertDialog extends StatelessWidget {
       },
       child: Theme(
         data: dialogTheme,
-        child: AlertDialog(
-            scrollable: true,
-            surfaceTintColor: Colors.transparent,
-            insetPadding: inset,
-            title: title,
-            titleTextStyle:
-                baseTheme.textTheme.titleLarge?.copyWith(fontSize: 17),
-            content: ConstrainedBox(
-              constraints: contentBoxConstraints
-                  .enforce(BoxConstraints(maxWidth: available)),
-              child: content,
-            ),
-            actions: actions,
-            titlePadding: titlePadding ??
-                EdgeInsets.fromLTRB(defaultPad, defaultPad, defaultPad, 0),
-            contentPadding: bodyPadding,
-            actionsPadding:
-                EdgeInsets.fromLTRB(defaultPad, 0, defaultPad, defaultPad),
-            buttonPadding: MyTheme.dialogButtonPadding),
+        child: dialog,
       ),
     );
   }
@@ -1345,7 +1402,8 @@ void msgBox(SessionID sessionId, String type, String title, String text,
     ReconnectHandle? reconnect,
     int? reconnectTimeout,
     VoidCallback? onSubmit,
-    int? submitTimeout}) {
+    int? submitTimeout,
+    Widget? presentation}) {
   dialogManager.dismissAll();
   if (type.contains('insecure-connection')) {
     Future<void> closeSession() async {
@@ -1466,7 +1524,7 @@ void msgBox(SessionID sessionId, String type, String title, String text,
   dialogManager.show(
     (setState, close, context) => CustomAlertDialog(
       title: null,
-      content: SelectionArea(child: msgboxContent(type, title, text)),
+      content: SelectionArea(child: presentation ?? msgboxContent(type, title, text)),
       actions: buttons,
       onSubmit: hasOk ? submit : null,
       onCancel: hasCancel == true ? cancel : null,
@@ -2542,35 +2600,40 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
         Future.delayed(Duration.zero, () {
           zzDeskWinManager.newFileTransfer(id!,
               loginMethod: loginMethod,
-              password: password, forceRelay: forceRelay);
+              password: password,
+              forceRelay: forceRelay);
         });
         break;
       case UriLinkType.viewCamera:
         Future.delayed(Duration.zero, () {
           zzDeskWinManager.newViewCamera(id!,
               loginMethod: loginMethod,
-              password: password, forceRelay: forceRelay);
+              password: password,
+              forceRelay: forceRelay);
         });
         break;
       case UriLinkType.portForward:
         Future.delayed(Duration.zero, () {
           zzDeskWinManager.newPortForward(id!, false,
               loginMethod: loginMethod,
-              password: password, forceRelay: forceRelay);
+              password: password,
+              forceRelay: forceRelay);
         });
         break;
       case UriLinkType.rdp:
         Future.delayed(Duration.zero, () {
           zzDeskWinManager.newPortForward(id!, true,
               loginMethod: loginMethod,
-              password: password, forceRelay: forceRelay);
+              password: password,
+              forceRelay: forceRelay);
         });
         break;
       case UriLinkType.terminal:
         Future.delayed(Duration.zero, () {
           zzDeskWinManager.newTerminal(id!,
               loginMethod: loginMethod,
-              password: password, forceRelay: forceRelay);
+              password: password,
+              forceRelay: forceRelay);
         });
         break;
     }
@@ -2687,20 +2750,28 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
     if (command == '--file-transfer') {
       connect(Get.context!, id,
           loginMethod: loginMethod,
-          isFileTransfer: true, forceRelay: forceRelay, password: password);
+          isFileTransfer: true,
+          forceRelay: forceRelay,
+          password: password);
     } else if (command == '--view-camera') {
       connect(Get.context!, id,
           loginMethod: loginMethod,
-          isViewCamera: true, forceRelay: forceRelay, password: password);
+          isViewCamera: true,
+          forceRelay: forceRelay,
+          password: password);
     } else if (command == '--terminal') {
       connect(Get.context!, id,
           loginMethod: loginMethod,
-          isTerminal: true, forceRelay: forceRelay, password: password);
+          isTerminal: true,
+          forceRelay: forceRelay,
+          password: password);
     } else if (command == '--terminal-admin') {
       setEnvTerminalAdmin();
       connect(Get.context!, id,
           loginMethod: loginMethod,
-          isTerminal: true, forceRelay: forceRelay, password: password);
+          isTerminal: true,
+          forceRelay: forceRelay,
+          password: password);
     } else {
       // Default to remote desktop for '--connect', '--play', or direct connection
       connect(Get.context!, id,
@@ -3219,41 +3290,16 @@ Widget dialogButton(String text,
     TextStyle? style,
     ButtonStyle? buttonStyle}) {
   final desktop = isDesktop || isWebDesktop;
-  final size = Size(desktop ? 76 : 64, desktop ? 40 : 44);
-  final label = Text(translate(text),
-      style: const TextStyle(fontSize: 14).merge(style),
-      textAlign: TextAlign.center);
-  final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(8));
-  if (isOutline) {
-    final visual = OutlinedButton.styleFrom(
-      minimumSize: size,
-      alignment: Alignment.center,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      shape: shape,
-    );
-    return icon == null
-        ? OutlinedButton(onPressed: onPressed, style: visual, child: label)
-        : OutlinedButton.icon(
-            onPressed: onPressed, style: visual, icon: icon, label: label);
-  }
-  final visual = ElevatedButton.styleFrom(
-    backgroundColor: MyTheme.brandAction,
-    foregroundColor: Colors.white,
-    minimumSize: size,
-    alignment: Alignment.center,
-    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-    shape: shape,
-  )
-      .copyWith(
-        elevation: const MaterialStatePropertyAll(0.0),
-        shadowColor: const MaterialStatePropertyAll(Colors.transparent),
-        surfaceTintColor: const MaterialStatePropertyAll(Colors.transparent),
-      )
-      .merge(buttonStyle);
-  return icon == null
-      ? ElevatedButton(onPressed: onPressed, style: visual, child: label)
-      : ElevatedButton.icon(
-          onPressed: onPressed, style: visual, icon: icon, label: label);
+  return AppButton(
+    minimumSize: Size(desktop ? 76 : 64, desktop ? 40 : 44),
+    outlined: isOutline,
+    icon: icon,
+    onPressed: onPressed,
+    style: isOutline ? null : buttonStyle,
+    label: Text(translate(text),
+        style: const TextStyle(fontSize: AppTypography.body).merge(style),
+        textAlign: TextAlign.center),
+  );
 }
 
 int versionCmp(String v1, String v2) {
@@ -3547,8 +3593,8 @@ Future<List<Rect>> getScreenListWayland() async {
       screenRectList.add(rect);
     }
   } else {
-    final screenList = await zzDeskWinManager.call(
-        WindowType.Main, kWindowGetScreenList, '');
+    final screenList =
+        await zzDeskWinManager.call(WindowType.Main, kWindowGetScreenList, '');
     try {
       for (var screen in jsonDecode(screenList.result) as List<dynamic>) {
         final scale = kIgnoreDpi ? 1.0 : screen['scaleFactor'];
@@ -3881,28 +3927,25 @@ class ComboBox extends StatelessWidget {
       decoration: BoxDecoration(
         border: Border.all(
           color: enabled
-              ? MyTheme.color(context).border2 ?? MyTheme.border
-              : MyTheme.border,
+              ? AppColors.inputOutline(context)
+              : AppColors.separator(context),
         ),
-        borderRadius:
-            BorderRadius.circular(8), //border raiuds of dropdown button
+        borderRadius: BorderRadius.circular(AppRadius.control),
       ),
       height: 42, // should be the height of a TextField
       child: Obx(() => DropdownButton<String>(
             isExpanded: true,
             value: ref.value,
-            elevation: 3,
-            borderRadius: BorderRadius.circular(8),
-            dropdownColor: Theme.of(context).brightness == Brightness.dark
-                ? const Color(0xFF202127)
-                : Colors.white,
+            elevation: AppElevation.overlay.toInt(),
+            borderRadius: BorderRadius.circular(AppRadius.menu),
+            dropdownColor: MyTheme.surface(context),
             underline: Container(),
             style: TextStyle(
                 color: enabled
                     ? Theme.of(context).textTheme.titleMedium?.color
                     : disabledTextColor(context, enabled)),
             icon: const ZZDeskIcon(ZZDeskGlyph.chevronDown, size: 18)
-                .marginOnly(right: 12),
+                .marginOnly(right: AppSpacing.md),
             onChanged: enabled
                 ? (String? newValue) {
                     if (newValue != null && newValue != ref.value) {
@@ -3919,7 +3962,7 @@ class ComboBox extends StatelessWidget {
                   value,
                   style: const TextStyle(fontSize: 15),
                   overflow: TextOverflow.ellipsis,
-                ).marginOnly(left: 15),
+                ).marginOnly(left: AppSpacing.lg),
               );
             }).toList(),
           )),

@@ -92,7 +92,7 @@ pub(super) async fn connect(path: &str, postfix: &str) -> ResultType<ConnectionC
             Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => {
                 sleep(PIPE_BUSY_RETRY).await;
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(super::tag_endpoint_open_error(error)),
         }
     };
     // The UI can own the main pipe while an installed service is unavailable.

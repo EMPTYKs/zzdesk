@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../common.dart';
 import '../../common/widgets/brand_icon.dart';
+import '../../common/widgets/app_design.dart';
 import '../../consts.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
@@ -61,7 +62,8 @@ CustomAlertDialog _setupDialog(void Function([dynamic]) close) {
     alignment: AlignmentDirectional.centerStart,
     minimumSize: const Size(0, kMinInteractiveDimension),
     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+    shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.control)),
   );
   return CustomAlertDialog(
     title: Text(translate('Transfer file')),
@@ -79,7 +81,11 @@ CustomAlertDialog _setupDialog(void Function([dynamic]) close) {
               OutlinedButton(
                 style: choiceStyle,
                 onPressed: () => close(_FolderChoice.workspace),
-                child: Text(translate('ZZDesk storage')),
+                child: Row(children: [
+                  const ZZDeskIcon(ZZDeskGlyph.folder, size: 18),
+                  const SizedBox(width: 10),
+                  Expanded(child: Text(translate('ZZDesk storage'))),
+                ]),
               ),
               const SizedBox(height: _folderChoiceSpacing),
               OutlinedButton(
@@ -87,6 +93,8 @@ CustomAlertDialog _setupDialog(void Function([dynamic]) close) {
                 onPressed: () => close(_FolderChoice.other),
                 child: Row(
                   children: [
+                    const ZZDeskIcon(ZZDeskGlyph.folderPlus, size: 18),
+                    const SizedBox(width: 10),
                     Expanded(child: Text('${translate('Other folders')}…')),
                     const SizedBox(width: 8),
                     const ZZDeskIcon(ZZDeskGlyph.chevronRight, size: 18),

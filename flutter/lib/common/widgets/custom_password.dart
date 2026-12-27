@@ -1,6 +1,7 @@
 // https://github.com/rodrigobastosv/fancy_password_field
 import 'package:flutter/material.dart';
 import 'package:zzdesk/common.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
 import 'package:get/get.dart';
 import 'package:password_strength/password_strength.dart';
 
@@ -79,22 +80,42 @@ class PasswordStrengthIndicator extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Obx(() {
-      var strength = estimatePasswordStrength(password.value);
+      final value = password.value;
+      final strength = estimatePasswordStrength(value);
+      final color = _getColor(strength, context);
+      final idle = AppColors.mutedIndicator(context);
+      final label = value.isEmpty ? '' : translate(_getLabel(strength));
+      final bars = Row(
+        children: [
+          for (var segment = 0; segment < 3; segment++) ...[
+            if (segment != 0) const SizedBox(width: AppSpacing.xs),
+            Expanded(
+                child: _indicator(value.isNotEmpty &&
+                        (segment == 0 ||
+                            (segment == 1 && strength >= weakMedium) ||
+                            (segment == 2 && strength >= mediumStrong))
+                    ? color
+                    : idle)),
+          ],
+        ],
+      );
+      if (label.isEmpty) return bars;
+      final text = Text(label,
+          style: Theme.of(context)
+              .textTheme
+              .bodySmall
+              ?.copyWith(color: color, fontWeight: AppTypography.medium));
+      if (MediaQuery.textScalerOf(context).scale(12) > 12 * 1.25) {
+        return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [bars, const SizedBox(height: AppSpacing.xs), text]);
+      }
       return Row(
         children: [
-          Expanded(
-              child: _indicator(
-                  password.isEmpty ? Colors.grey : _getColor(strength))),
-          Expanded(
-              child: _indicator(password.isEmpty || strength < weakMedium
-                  ? Colors.grey
-                  : _getColor(strength))),
-          Expanded(
-              child: _indicator(password.isEmpty || strength < mediumStrong
-                  ? Colors.grey
-                  : _getColor(strength))),
-          Text(password.isEmpty ? '' : translate(_getLabel(strength)))
-              .marginOnly(left: password.isEmpty ? 0 : 8),
+          Expanded(flex: 3, child: bars),
+          const SizedBox(width: AppSpacing.sm),
+          Flexible(flex: 2, child: text),
         ],
       );
     });
@@ -102,8 +123,11 @@ class PasswordStrengthIndicator extends StatelessWidget {
 
   Widget _indicator(Color color) {
     return Container(
-      height: 8,
-      color: color,
+      height: 6,
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(AppRadius.indicator),
+      ),
     );
   }
 
@@ -117,13 +141,13 @@ class PasswordStrengthIndicator extends StatelessWidget {
     }
   }
 
-  Color _getColor(double strength) {
+  Color _getColor(double strength, BuildContext context) {
     if (strength < weakMedium) {
-      return Colors.yellow;
+      return AppColors.warning(context);
     } else if (strength < mediumStrong) {
-      return Colors.blue;
+      return AppColors.accentText(context);
     } else {
-      return Colors.green;
+      return AppColors.success(context);
     }
   }
 }

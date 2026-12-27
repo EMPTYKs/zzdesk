@@ -494,6 +494,194 @@ async fn auto_ip_relay_isolated() {
 }
 
 #[tokio::test]
+#[ignore = "run individually with --ignored --exact; isolated default config and test-process TLS trust"]
+async fn auto_default_dns_wss_isolated() {
+    use hbb_common::config::Config;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let fixture = format!("ZZDeskAutoDnsWssTest{}-{nonce}", std::process::id());
+    *APP_NAME.write().unwrap() = fixture.clone();
+    // Separate test-only profile, before any Config access. Never read or edit
+    // the normal application's profile, OS trust store, DNS or proxy settings.
+    Config::set_option("fixture-marker".into(), "test".into());
+    Config::set_default_server_override("localhost").unwrap();
+    assert!(Config::is_using_default_server_override());
+    assert_eq!(Config::get_rendezvous_server(), "localhost:31116");
+    assert_eq!(Config::get_rendezvous_servers(), vec!["localhost".to_owned()]);
+    {
+        use hbb_common::config::{
+            effective_managed_default_pin, LEGACY_ZZDESK_101_RS_PUB_KEY, RS_PUB_KEY,
+        };
+        assert_eq!(effective_managed_default_pin("localhost:31116", ""), RS_PUB_KEY);
+        assert_eq!(effective_managed_default_pin("localhost:31116", LEGACY_ZZDESK_101_RS_PUB_KEY), RS_PUB_KEY);
+        assert_eq!(effective_managed_default_pin("localhost:31116", "explicit-other-pin"), "explicit-other-pin");
+        assert_eq!(effective_managed_default_pin("unrelated.invalid:31116", ""), "");
+        option("custom-rendezvous-server", "self-host.invalid");
+        assert!(!Config::is_using_default_server_override());
+        assert_eq!(Config::get_default_server_override(), "localhost");
+        assert_eq!(Config::get_rendezvous_server(), "self-host.invalid:31116");
+        assert_eq!(Config::get_rendezvous_servers(), vec!["self-host.invalid".to_owned()]);
+        assert_eq!(effective_managed_default_pin("localhost:31116", ""), "");
+        assert_eq!(effective_managed_default_pin("localhost:31116", LEGACY_ZZDESK_101_RS_PUB_KEY), LEGACY_ZZDESK_101_RS_PUB_KEY);
+        assert_eq!(effective_managed_default_pin("self-host.invalid:31116", ""), "");
+        OVERWRITE_SETTINGS.write().unwrap().remove("custom-rendezvous-server");
+        assert!(Config::is_using_default_server_override());
+        assert_eq!(Config::get_rendezvous_server(), "localhost:31116");
+        assert_eq!(Config::get_rendezvous_servers(), vec!["localhost".to_owned()]);
+        assert_eq!(effective_managed_default_pin("localhost:31116", ""), RS_PUB_KEY);
+    }
+    option(keys::OPTION_ALLOW_WEBSOCKET, "Y");
+    option("api-server", "");
+
+    let trust_path = std::env::temp_dir().join(format!("{fixture}-ca.pem"));
+    std::fs::write(&trust_path, &test_identity().ca_pem).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            std::env::remove_var("SSL_CERT_FILE");
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(trust_path.clone());
+    std::env::remove_var("SSL_CERT_DIR");
+    std::env::set_var("SSL_CERT_FILE", &trust_path);
+
+    // Existing sequential connector can reach the second localhost address
+    // with its longer strict budget, but Windows IPv6 refusal may take >1.5s.
+    option("custom-rendezvous-server", "self-host.invalid");
+    let legacy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let authority = format!("localhost:{}", legacy.local_addr().unwrap().port());
+    let url = format!("wss://{authority}/ws/id");
+    let server = tokio::spawn(async move {
+        let (tcp, remote) = legacy.accept().await.unwrap();
+        eprintln!("legacy sequential strict accepted {remote}");
+        let tls = tls_acceptor().accept(tcp).await.unwrap();
+        echo(DynTcpStream(Box::new(tls)), "/ws/id", &authority).await;
+    });
+    let start = std::time::Instant::now();
+    let ws = WsFramedStream::new(url, None, TIMEOUT).await.unwrap();
+    eprintln!("legacy sequential strict IPv4 reached in {:?}", start.elapsed());
+    let legacy_stream = Stream::WebSocket(ws);
+    assert!(legacy_stream.has_verified_websocket_tls());
+    exchange(legacy_stream).await;
+    timeout(Duration::from_millis(TIMEOUT), server).await.unwrap().unwrap();
+    OVERWRITE_SETTINGS.write().unwrap().remove("custom-rendezvous-server");
+
+    // A manually configured relay on the same DNS name remains outside
+    // automatic managed routing even when the default override stays active.
+    let explicit_relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = explicit_relay.local_addr().unwrap().port();
+    let authority = format!("localhost:{port}");
+    let url = format!("wss://{authority}/ws/relay");
+    option(keys::OPTION_RELAY_SERVER, &url);
+    option(keys::OPTION_WEBSOCKET_PORT, &port.to_string());
+    assert!(Config::is_using_default_server_override());
+    assert!(socket_client::requested_auto_ip_wss("localhost:31117", true).is_none());
+    let server = tokio::spawn(async move {
+        let (tcp, remote) = explicit_relay.accept().await.unwrap();
+        eprintln!("explicit relay strict accepted {remote}");
+        let tls = tls_acceptor().accept(tcp).await.unwrap();
+        echo(DynTcpStream(Box::new(tls)), "/ws/relay", &authority).await;
+    });
+    let start = std::time::Instant::now();
+    let stream = Stream::WebSocket(WsFramedStream::new(url, None, TIMEOUT).await.unwrap());
+    eprintln!("explicit relay strict reached in {:?}", start.elapsed());
+    assert!(stream.has_verified_websocket_tls());
+    exchange(stream).await;
+    timeout(Duration::from_millis(TIMEOUT), server).await.unwrap().unwrap();
+    OVERWRITE_SETTINGS.write().unwrap().remove(keys::OPTION_RELAY_SERVER);
+
+    // Both routes use strict TLS with the DNS SAN, and the native backstop
+    // is an unused local listener. Never contact real/default remote servers.
+    for (target, relay, path, listen) in [
+        ("localhost:31117", true, "/ws/relay", "localhost:0"),
+        ("localhost:31116", false, "/ws/id", "localhost:0"),
+        ("localhost:31117", true, "/ws/relay", "127.0.0.1:0"),
+        ("localhost:31116", false, "/ws/id", "127.0.0.1:0"),
+        ("localhost:31116", false, "/ws/rtc", "127.0.0.1:0"),
+    ] {
+        // Listen on the local resolver's preferred address (often ::1 on Windows).
+        let tls_listener = TcpListener::bind(listen).await.unwrap();
+        eprintln!("default WSS fixture listening on {}", tls_listener.local_addr().unwrap());
+        let port = tls_listener.local_addr().unwrap().port();
+        option(keys::OPTION_WEBSOCKET_PORT, &port.to_string());
+        let authority = format!("localhost:{port}");
+        let url = format!("wss://{authority}{path}");
+        if path != "/ws/rtc" {
+            assert_eq!(socket_client::requested_auto_ip_wss(target, relay), Some(url.clone()));
+        }
+        let server = tokio::spawn(async move {
+            let (tcp, remote) = tls_listener.accept().await.unwrap();
+            eprintln!("default WSS fixture accepted {remote}");
+            let tls = tls_acceptor().accept(tcp).await.unwrap();
+            echo(DynTcpStream(Box::new(tls)), path, &authority).await;
+        });
+        let unused_native = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let start = std::time::Instant::now();
+        let stream = if path == "/ws/rtc" {
+            Stream::WebSocket(WsFramedStream::new(url, None, 1500).await.unwrap())
+        } else if relay {
+            socket_client::connect_relay_with_auto_ws(
+                target, unused_native.local_addr().unwrap().to_string(), TIMEOUT
+            ).await.unwrap()
+        } else {
+            socket_client::try_auto_ip_wss(target, false, TIMEOUT).await.unwrap()
+        };
+        if !stream.has_verified_websocket_tls() {
+            // Direct strict diagnostic only on unexpected fallback (does not
+            // make the actual automatic-path assertion pass or alter its budget).
+            let diagnostic = TcpListener::bind("localhost:0").await.unwrap();
+            let port = diagnostic.local_addr().unwrap().port();
+            let authority = format!("localhost:{port}");
+            let url = format!("wss://{authority}{path}");
+            let check = tokio::spawn(async move {
+                let (tcp, remote) = diagnostic.accept().await.unwrap();
+                eprintln!("strict diagnostic accepted {remote}");
+                match tls_acceptor().accept(tcp).await {
+                    Ok(tls) => echo(DynTcpStream(Box::new(tls)), path, &authority).await,
+                    Err(error) => eprintln!("strict diagnostic TLS listener: {error:?}"),
+                }
+            });
+            match WsFramedStream::new(url, None, TIMEOUT).await {
+                Ok(ws) => {
+                    eprintln!("strict localhost WSS diagnostic succeeded");
+                    exchange(Stream::WebSocket(ws)).await;
+                }
+                Err(error) => eprintln!("strict localhost WSS diagnostic failed: {error:?}"),
+            }
+            check.abort();
+            panic!("automatic default DNS WSS unexpectedly fell back");
+        }
+        eprintln!("managed default strict {path} via {listen} connected in {:?}", start.elapsed());
+        exchange(stream).await;
+        timeout(Duration::from_millis(TIMEOUT), server).await.unwrap().unwrap();
+        assert!(timeout(Duration::from_millis(100), unused_native.accept()).await.is_err());
+    }
+
+    // DNS race must not bypass trust when its second-family listener is untrusted.
+    std::env::remove_var("SSL_CERT_FILE");
+    let invalid = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    option(keys::OPTION_WEBSOCKET_PORT, &invalid.local_addr().unwrap().port().to_string());
+    let invalid_server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (tcp, _) = invalid.accept().await.unwrap();
+            if let Ok(tls) = tls_acceptor().accept(tcp).await {
+                assert!(tokio_tungstenite::accept_async(tls).await.is_err());
+            }
+        }
+    });
+    let native = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let native_addr = native.local_addr().unwrap().to_string();
+    let native_server = tokio::spawn(native_auto_echo(native));
+    let stream = socket_client::connect_relay_with_auto_ws("localhost:31117", native_addr, TIMEOUT).await.unwrap();
+    assert!(matches!(&stream, Stream::Tcp(_)));
+    assert!(!stream.has_verified_websocket_tls());
+    exchange(stream).await;
+    timeout(Duration::from_millis(TIMEOUT), native_server).await.unwrap().unwrap();
+    invalid_server.abort();
+}
+
+#[tokio::test]
 #[ignore = "opt-in public TLS handshake only; run individually with ZZDESK_TEST_REAL_WSS=1"]
 async fn real_101_wss_isolated() {
     if std::env::var("ZZDESK_TEST_REAL_WSS").ok().as_deref()!=Some("1") {

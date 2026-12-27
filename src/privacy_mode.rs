@@ -108,19 +108,8 @@ lazy_static::lazy_static! {
     pub static ref DEFAULT_PRIVACY_MODE_IMPL: String = {
         #[cfg(windows)]
         {
-            if win_exclude_from_capture::is_supported() {
-                PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE
-            } else {
-                if display_service::is_privacy_mode_mag_supported() {
-                    PRIVACY_MODE_IMPL_WIN_MAG
-                } else {
-                    if is_installed() {
-                        PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY
-                    } else {
-                        ""
-                    }
-                }
-            }.to_owned()
+            get_supported_privacy_mode_impl().first()
+                .map(|(key, _)| *key).unwrap_or_default().to_owned()
         }
         #[cfg(not(windows))]
         {
@@ -220,22 +209,66 @@ pub fn switch(impl_key: &str) {
     }
 }
 
-fn get_supported_impl(impl_key: &str) -> String {
-    let supported_impls = get_supported_privacy_mode_impl();
-    if supported_impls.iter().any(|(k, _)| k == &impl_key) {
-        return impl_key.to_owned();
+fn resolve_supported_impl<'a>(
+    requested: &str,
+    previous: &str,
+    supported: &'a [(&'static str, &'static str)],
+) -> Option<&'a str> {
+    let find = |key: &str| {
+        supported.iter().map(|(candidate, _)| *candidate).find(|candidate| {
+            *candidate == key
+                // The two historical Windows keys are the same user-facing
+                // screen-mask choice, not a fallback to a virtual display.
+                || cfg!(windows) && matches!(key, PRIVACY_MODE_IMPL_WIN_MAG | PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE)
+                    && matches!(*candidate, PRIVACY_MODE_IMPL_WIN_MAG | PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE)
+        })
     };
-    // TODO: Is it a good idea to use fallback here? Because user do not know the fallback.
-    // fallback
-    let mut cur_impl = get_option("privacy-mode-impl-key".to_owned());
-    if !get_supported_privacy_mode_impl()
-        .iter()
-        .any(|(k, _)| k == &cur_impl)
-    {
-        // fallback
-        cur_impl = DEFAULT_PRIVACY_MODE_IMPL.to_owned();
+    if !requested.is_empty() {
+        let found = find(requested);
+        if cfg!(windows) || found.is_some() {
+            return found;
+        }
+        // Preserve the existing older-key compatibility fallback on other OSes.
     }
-    cur_impl
+    find(previous).or_else(|| supported.first().map(|(key, _)| *key))
+}
+
+fn get_supported_impl(impl_key: &str) -> ResultType<String> {
+    let supported = get_supported_privacy_mode_impl();
+    let saved = get_option("privacy-mode-impl-key".to_owned());
+    if let Some(key) = resolve_supported_impl(impl_key, &saved, &supported) {
+        return Ok(key.to_owned());
+    }
+    #[cfg(windows)]
+    bail!(unavailable_reason(impl_key));
+    #[cfg(not(windows))]
+    {
+        bail!("No supported privacy mode is available.");
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn unavailable_reason(impl_key: &str) -> &'static str {
+    match impl_key {
+        PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY => {
+            if !crate::virtual_display_manager::is_virtual_display_supported() {
+                "Virtual display is unsupported on this Windows version or architecture."
+            } else if !is_installed() || !crate::platform::windows::is_self_service_running() {
+                "Virtual display requires ZZDesk installed with its service running."
+            } else {
+                "Virtual display driver files are missing or invalid. Reinstall ZZDesk."
+            }
+        }
+        PRIVACY_MODE_IMPL_WIN_MAG | PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE => {
+            if !win_topmost_window::is_ready() {
+                "Screen mask resources are missing or incompatible. Reinstall ZZDesk."
+            } else {
+                "Screen mask is unsupported on this Windows version."
+            }
+        }
+        "" => "Privacy mode is unavailable. Reinstall ZZDesk or check Windows support.",
+        _ => "Unsupported privacy mode.",
+    }
 }
 
 #[cfg(windows)]
@@ -244,7 +277,7 @@ pub fn prepare_virtual_display(
     conn_id: i32,
 ) -> ResultType<Option<oneshot::Receiver<ResultType<Option<u32>>>>> {
     const LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
-    if get_supported_impl(impl_key) != PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY
+    if get_supported_impl(impl_key)? != PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY
         || !crate::virtual_display_manager::is_amyuni_idd()
         || !crate::virtual_display_manager::is_virtual_display_supported()
         || get_privacy_mode_conn_id()
@@ -278,8 +311,13 @@ pub async fn turn_on_privacy(
     conn_id: i32,
     #[cfg(windows)] prepared_display: Option<u32>,
 ) -> Option<ResultType<bool>> {
+    let supported_impl = match get_supported_impl(impl_key) {
+        Ok(key) => key,
+        Err(error) => return Some(Err(error)),
+    };
+    let impl_key = supported_impl.as_str();
     #[cfg(windows)]
-    if get_supported_impl(impl_key) == PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY
+    if impl_key == PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY
         && crate::virtual_display_manager::is_amyuni_idd()
     {
         return turn_on_privacy_async(impl_key.to_string(), conn_id, prepared_display).await;
@@ -348,7 +386,10 @@ fn turn_on_privacy_sync(
     let mut privacy_mode_lock = PRIVACY_MODE.lock().unwrap();
 
     // Check or switch privacy mode implementation
-    let impl_key = get_supported_impl(impl_key);
+    let impl_key = match get_supported_impl(impl_key) {
+        Ok(key) => key,
+        Err(error) => return Some(Err(error)),
+    };
 
     let mut cur_impl_key = "".to_string();
     if let Some(privacy_mode) = privacy_mode_lock.as_ref() {
@@ -459,18 +500,23 @@ pub fn get_supported_privacy_mode_impl() -> Vec<(&'static str, &'static str)> {
     {
         let mut vec_impls = Vec::new();
 
-        if win_exclude_from_capture::is_supported() {
-            vec_impls.push((
-                PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE,
-                "privacy_mode_impl_mag_tip",
-            ));
-        } else {
-            if display_service::is_privacy_mode_mag_supported() {
+        if win_topmost_window::is_ready() {
+            if win_exclude_from_capture::is_supported() {
+                vec_impls.push((
+                    PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE,
+                    "privacy_mode_impl_mag_tip",
+                ));
+            } else if display_service::is_privacy_mode_mag_supported() {
                 vec_impls.push((PRIVACY_MODE_IMPL_WIN_MAG, "privacy_mode_impl_mag_tip"));
             }
         }
 
-        if is_installed() && crate::platform::windows::is_self_service_running() {
+        if is_installed()
+            && crate::platform::windows::is_self_service_running()
+            && crate::virtual_display_manager::is_virtual_display_supported()
+            && (!crate::virtual_display_manager::is_amyuni_idd()
+                || crate::virtual_display_manager::amyuni_idd::is_ready())
+        {
             vec_impls.push((
                 PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY,
                 "privacy_mode_impl_virtual_display_tip",
@@ -547,7 +593,16 @@ pub fn check_privacy_mode_err(
 
 #[inline]
 pub fn is_privacy_mode_supported() -> bool {
-    !DEFAULT_PRIVACY_MODE_IMPL.is_empty()
+    #[cfg(windows)]
+    {
+        // A currently active mode must always remain closable, even if files
+        // or driver availability change after activation.
+        !get_supported_privacy_mode_impl().is_empty() || is_in_privacy_mode()
+    }
+    #[cfg(not(windows))]
+    {
+        !DEFAULT_PRIVACY_MODE_IMPL.is_empty()
+    }
 }
 
 #[inline]
@@ -567,4 +622,44 @@ pub fn is_in_privacy_mode() -> bool {
         .as_ref()
         .map(|pm| pm.pre_conn_id() != INVALID_PRIVACY_MODE_CONN_ID)
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod privacy_support_selection_tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn requested_unavailable_mode_never_changes_to_another_mode() {
+        let mask = [(PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE, "mask")];
+        let display = [(PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY, "display")];
+        assert_eq!(
+            resolve_supported_impl(PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY, "", &mask),
+            None
+        );
+        assert_eq!(
+            resolve_supported_impl(PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE, "", &display),
+            None
+        );
+        assert_eq!(
+            resolve_supported_impl("", PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY, &mask),
+            Some(PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE)
+        );
+        assert_eq!(resolve_supported_impl("", "", &[]), None);
+        #[cfg(windows)]
+        assert_eq!(
+            resolve_supported_impl(PRIVACY_MODE_IMPL_WIN_MAG, "", &mask),
+            Some(PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE)
+        );
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod privacy_legacy_selection_tests {
+    use super::*;
+    #[test]
+    fn legacy_peer_mode_key_keeps_existing_non_windows_fallback() {
+        assert_eq!(resolve_supported_impl("old-privacy-key", "native-impl", &[("native-impl", "Native")]), Some("native-impl"));
+        assert_eq!(resolve_supported_impl("", "", &[]), None);
+    }
 }

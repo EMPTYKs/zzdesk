@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:zzdesk/common/widgets/dialog.dart';
 import 'package:zzdesk/common/widgets/brand_icon.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
 import 'package:zzdesk/consts.dart';
 import 'package:zzdesk/models/peer_tab_model.dart';
 import 'package:zzdesk/models/state_model.dart';
@@ -99,8 +100,10 @@ class _PeerCardState extends State<_PeerCard>
     with AutomaticKeepAliveClientMixin {
   var _menuPos = RelativeRect.fill;
   bool _hovered = false;
+  bool _pressed = false;
   bool _favoritePending = false;
-  static const double _radius = 8;
+  static const double _radius = AppRadius.panel;
+  static const double _platformRadius = AppRadius.control;
 
   @override
   Widget build(BuildContext context) {
@@ -109,12 +112,25 @@ class _PeerCardState extends State<_PeerCard>
         stateGlobal.isPortrait.isTrue ? _buildPortrait() : _buildLandscape());
   }
 
+  bool get _usesAppleFeedback =>
+      defaultTargetPlatform == TargetPlatform.iOS ||
+      defaultTargetPlatform == TargetPlatform.macOS;
+
+  void _showPressed(bool value) {
+    if (mounted && _pressed != value) setState(() => _pressed = value);
+  }
+
   Widget gestureDetector({required Widget child}) {
     final PeerTabModel peerTabModel = Provider.of(context);
     final peer = super.widget.peer;
     return GestureDetector(
         // Web card actions have their own semantics; preserve pointer double-clicks.
         excludeFromSemantics: isWebDesktop,
+        // Visual feedback only: keep all existing single/double/long-tap
+        // callbacks and nested Favorite/More gesture-arena behavior intact.
+        onTapDown: _usesAppleFeedback ? (_) => _showPressed(true) : null,
+        onTapUp: _usesAppleFeedback ? (_) => _showPressed(false) : null,
+        onTapCancel: _usesAppleFeedback ? () => _showPressed(false) : null,
         onDoubleTap: peerTabModel.multiSelectionMode
             ? null
             : () => widget.connect(context, peer.id),
@@ -155,96 +171,101 @@ class _PeerCardState extends State<_PeerCard>
         ? peer.alias
         : (name.isNotEmpty ? name : formatID(peer.id));
     final theme = Theme.of(context);
-    final dark = theme.brightness == Brightness.dark;
     final peerTab = Provider.of<PeerTabModel>(context);
     final selected =
         peerTab.multiSelectionMode && peerTab.isPeerSelected(peer.id);
-    final line = dark ? const Color(0xFF363840) : const Color(0xFFE8E8EC);
+    final line = MyTheme.separator(context);
     final lineColor = selected
         ? MyTheme.accent
-        : (_hovered ? MyTheme.accent.withOpacity(0.42) : line);
-    final reduceMotion =
-        MediaQuery.maybeOf(context)?.disableAnimations ?? false;
-    final tileWidth = portrait ? 52.0 : (big ? 80.0 : 48.0);
+        : (_hovered ? AppColors.inputOutline(context) : line);
+    final tileWidth = portrait ? 52.0 : (big ? 76.0 : 52.0);
     final tileHeight = portrait ? 52.0 : double.infinity;
     final meta = '${formatID(peer.id)} \u00B7 ${peer.platform}';
-    return AnimatedContainer(
-      duration:
-          reduceMotion ? Duration.zero : const Duration(milliseconds: 140),
-      curve: Curves.easeOut,
+    final accessiblePortrait = portrait &&
+        isMobile &&
+        !isWeb &&
+        MediaQuery.textScalerOf(context).scale(14) > 14 * 1.5;
+    // On narrow phones with very large system text, devote the first row
+    // to actual device name/ID; independent 44/48dp actions stay in a
+    // separate right-aligned row instead of squeezing the text.
+    final platformTile = Container(
       decoration: BoxDecoration(
-        color: selected
-            ? (dark ? const Color(0xFF243348) : const Color(0xFFF3F7FF))
+        color: str2color('${peer.id}${peer.platform}', 0x7f),
+        borderRadius: portrait
+            ? BorderRadius.circular(_platformRadius)
+            : const BorderRadius.horizontal(left: Radius.circular(_radius - 1)),
+      ),
+      alignment: Alignment.center,
+      width: tileWidth,
+      height: tileHeight,
+      child: getPlatformImage(peer.platform,
+          size: portrait ? 32 : (big ? 38 : 30)),
+    );
+    final details = Padding(
+      padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.md, vertical: AppSpacing.xs),
+      child: Tooltip(
+        message: [label, if (name.isNotEmpty && name != label) name, meta]
+            .join('\n'),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(label,
+                maxLines: accessiblePortrait ? 2 : 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: portrait && isMobile && !isWeb
+                        ? AppTypography.medium
+                        : FontWeight.w600)),
+            const SizedBox(height: AppSpacing.xs),
+            Row(children: [
+              getOnline(5, peer.online),
+              Expanded(
+                  child: Text(meta,
+                      maxLines: accessiblePortrait ? 2 : 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall
+                          ?.copyWith(color: MyTheme.secondaryText(context)))),
+            ]),
+          ],
+        ),
+      ),
+    );
+    final actions = <Widget>[
+      if (!peerTab.multiSelectionMode) _quickFavorite(peer, portrait),
+      portrait
+          ? checkBoxOrActionMorePortrait(peer)
+          : checkBoxOrActionMoreLandscape(peer, isTile: !big),
+    ];
+    return AnimatedContainer(
+      duration: AppAnimation.duration(context),
+      curve: AppAnimation.curve,
+      decoration: BoxDecoration(
+        color: selected || _pressed
+            ? MyTheme.activeTint(context)
             : (_hovered
                 ? Color.lerp(
-                    theme.scaffoldBackgroundColor, theme.hoverColor, 0.3)
-                : theme.scaffoldBackgroundColor),
+                    MyTheme.surface(context), MyTheme.workspace(context), 0.55)
+                : MyTheme.surface(context)),
         borderRadius: portrait ? null : BorderRadius.circular(_radius),
         border: portrait
             ? Border(bottom: BorderSide(color: lineColor))
             : Border.all(color: lineColor),
       ),
       padding: EdgeInsets.only(
-          top: portrait ? 8 : 0, bottom: portrait ? 8 : 0, right: 4),
+          top: portrait ? AppSpacing.sm : 0,
+          bottom: portrait ? AppSpacing.sm : 0,
+          left: portrait ? AppSpacing.sm : 0,
+          right: AppSpacing.xs),
       clipBehavior: portrait ? Clip.none : Clip.antiAlias,
-      child: Row(
-        children: [
-          Container(
-            decoration: BoxDecoration(
-                color: str2color('${peer.id}${peer.platform}', 0x7f),
-                borderRadius: portrait
-                    ? BorderRadius.circular(_radius)
-                    : const BorderRadius.horizontal(left: Radius.circular(7))),
-            alignment: Alignment.center,
-            width: tileWidth,
-            height: tileHeight,
-            child: getPlatformImage(peer.platform,
-                size: portrait ? 32 : (big ? 38 : 30)),
-          ),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-              child: Tooltip(
-                message: [
-                  label,
-                  if (name.isNotEmpty && name != label) name,
-                  meta
-                ].join('\n'),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleSmall),
-                    const SizedBox(height: 3),
-                    Row(
-                      children: [
-                        getOnline(5, peer.online),
-                        Expanded(
-                          child: Text(meta,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                  color: dark
-                                      ? const Color(0xFFB8BAC2)
-                                      : const Color(0xFF70747D))),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          if (!peerTab.multiSelectionMode) _quickFavorite(peer, portrait),
-          portrait
-              ? checkBoxOrActionMorePortrait(peer)
-              : checkBoxOrActionMoreLandscape(peer, isTile: !big),
-        ],
-      ),
+      child: accessiblePortrait
+          ? Column(children: [
+              Row(children: [platformTile, Expanded(child: details)]),
+              Row(mainAxisAlignment: MainAxisAlignment.end, children: actions),
+            ])
+          : Row(children: [platformTile, Expanded(child: details), ...actions]),
     );
   }
 
@@ -260,14 +281,15 @@ class _PeerCardState extends State<_PeerCard>
   bool get _androidTouchTarget =>
       isMobile && defaultTargetPlatform == TargetPlatform.android;
 
-  double _actionExtent(bool portrait) =>
-      _androidTouchTarget ? 48 : (portrait ? 44 : 40);
+  double _actionExtent(bool portrait) => _androidTouchTarget
+      ? AppSpacing.touchAndroid
+      : (portrait ? AppSpacing.touchIOS : 40);
 
   // Grow the two hit boxes toward the text, but keep the painted glyphs at
   // their original coordinates. Alignments use the free space beside the
   // 18/20px art, not a transform that would also move hit testing.
   double _favoriteAlignment(bool portrait) =>
-      _androidTouchTarget ? (portrait ? 0.4 : 0.8) : 0;
+      _androidTouchTarget && !portrait ? 0.8 : 0;
 
   Widget _quickFavorite(Peer peer, bool portrait) => Obx(() {
         final ids = peerFavoriteIds.value;
@@ -355,7 +377,7 @@ class _PeerCardState extends State<_PeerCard>
       Builder(builder: (buttonContext) {
         final extent = _actionExtent(portrait);
         final glyphSize = portrait ? 20.0 : 18.0;
-        final paintOffset = _androidTouchTarget ? (portrait ? 2.0 : 4.0) : 0.0;
+        final paintOffset = _androidTouchTarget && !portrait ? 4.0 : 0.0;
         void showMenu() {
           final box = buttonContext.findRenderObject() as RenderBox?;
           if (box == null || !box.hasSize) return;
@@ -482,7 +504,7 @@ Color _favoriteVisualColor(BuildContext context, bool selected,
   final dark = Theme.of(context).brightness == Brightness.dark;
   final color = selected
       ? (dark ? const Color(0xFFFFC451) : const Color(0xFFF5A623))
-      : (dark ? const Color(0xFFA8AFBD) : const Color(0xFF687384));
+      : (dark ? const Color(0xFFAAAAAA) : const Color(0xFF737373));
   return enabled ? color : color.withOpacity(0.55);
 }
 

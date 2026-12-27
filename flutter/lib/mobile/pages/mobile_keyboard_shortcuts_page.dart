@@ -23,6 +23,7 @@ import 'package:flutter/material.dart';
 import '../../common.dart';
 import '../mobile_chrome.dart';
 import '../../common/widgets/brand_icon.dart';
+import '../../common/widgets/app_design.dart';
 import '../../common/widgets/keyboard_shortcuts/page_body.dart';
 
 class MobileKeyboardShortcutsPage extends StatefulWidget {
@@ -49,11 +50,7 @@ class _MobileKeyboardShortcutsPageState
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(1),
           child: Divider(
-              height: 1,
-              thickness: 1,
-              color: Theme.of(context).brightness == Brightness.dark
-                  ? const Color(0xFF383A44)
-                  : const Color(0xFFE8E8EC)),
+              height: 1, thickness: 1, color: AppColors.separator(context)),
         ),
         toolbarHeight: mobileToolbarHeight(context),
         title: mobileToolbarTitle(context, translate('Keyboard shortcuts')),

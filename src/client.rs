@@ -47,7 +47,7 @@ use hbb_common::{
     bail,
     config::{
         self, use_ws, Config, LocalConfig, PeerConfig, PeerInfoSerde, Resolution,
-        CONNECT_TIMEOUT, READ_TIMEOUT, RELAY_PORT, RENDEZVOUS_PORT, RENDEZVOUS_SERVERS,
+        CONNECT_TIMEOUT, READ_TIMEOUT, RELAY_PORT, RENDEZVOUS_PORT,
     },
     futures::future::{select_ok, BoxFuture, FutureExt},
     get_version_number, log,
@@ -784,11 +784,8 @@ impl Client {
         } else {
             if other_server == PUBLIC_SERVER {
                 (
-                    check_port(RENDEZVOUS_SERVERS[0], RENDEZVOUS_PORT),
-                    RENDEZVOUS_SERVERS[1..]
-                        .iter()
-                        .map(|x| x.to_string())
-                        .collect(),
+                    check_port(Config::get_default_server(), RENDEZVOUS_PORT),
+                    Vec::new(),
                     true,
                 )
             } else {
@@ -798,10 +795,10 @@ impl Client {
 
         // Scope the managed pin to the actual rendezvous endpoint. Do not
         // use this identity root on arbitrary alternate servers.
-        let selected_key = config::effective_managed_101_pin(&rendezvous_server, key);
+        let selected_key = config::effective_managed_default_pin(&rendezvous_server, key);
         let key = selected_key.as_str();
-        let servers: Vec<String> = if config::is_managed_101_endpoint(&rendezvous_server) {
-            servers.into_iter().filter(|s| config::is_managed_101_endpoint(s)).collect()
+        let servers: Vec<String> = if config::is_managed_default_endpoint(&rendezvous_server) {
+            servers.into_iter().filter(|s| config::is_managed_default_endpoint(s)).collect()
         } else { servers };
 
         // Same relay gate as the v6 socket below: under any forced relay the v6 punch cannot

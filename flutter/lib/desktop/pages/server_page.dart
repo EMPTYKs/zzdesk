@@ -5,9 +5,11 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:zzdesk/common/widgets/brand_icon.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
 import 'package:zzdesk/common/widgets/audio_input.dart';
 import 'package:zzdesk/consts.dart';
 import 'package:zzdesk/desktop/widgets/tabbar_widget.dart';
+import 'package:zzdesk/desktop/pages/desktop_setting_page.dart' show loadDesktopPrivacyModes;
 import 'package:zzdesk/models/session_ui_model.dart';
 import 'package:zzdesk/models/cm_file_model.dart';
 import 'package:zzdesk/utils/platform_channel.dart';
@@ -95,7 +97,7 @@ class _DesktopServerPageState extends State<DesktopServerPage>
       child: Consumer<ServerModel>(
         builder: (context, serverModel, child) {
           final body = Scaffold(
-            backgroundColor: Theme.of(context).colorScheme.background,
+            backgroundColor: AppColors.workspace(context),
             body: ConnectionManager(),
           );
           return isLinux
@@ -183,7 +185,8 @@ class ConnectionManagerState extends State<ConnectionManager>
               buildTitleBar(),
               Expanded(
                 child: Center(
-                  child: Text(translate("Waiting")),
+                  child: AppEmptyState(
+                      icon: ZZDeskGlyph.display, message: translate("Waiting")),
                 ),
               ),
             ],
@@ -448,9 +451,9 @@ class _CmHeaderState extends State<_CmHeader>
     super.build(context);
     return Container(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(8),
-        color: Theme.of(context).colorScheme.surface,
-        border: Border.all(color: Theme.of(context).dividerColor),
+        borderRadius: BorderRadius.circular(AppRadius.panel),
+        color: AppColors.surface(context),
+        border: Border.all(color: AppColors.separator(context)),
       ),
       margin: EdgeInsets.symmetric(horizontal: 5.0, vertical: 10.0),
       padding: EdgeInsets.only(
@@ -473,8 +476,8 @@ class _CmHeaderState extends State<_CmHeader>
                   client.name,
                   style: TextStyle(
                     color: Theme.of(context).colorScheme.onSurface,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 18,
+                    fontWeight: FontWeight.w600,
+                    fontSize: AppTypography.title,
                     overflow: TextOverflow.ellipsis,
                   ),
                   maxLines: 1,
@@ -492,8 +495,8 @@ class _CmHeaderState extends State<_CmHeader>
                     child: Text(
                       translate("Terminal"),
                       style: TextStyle(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                          fontSize: 12),
+                          color: AppColors.secondaryText(context),
+                          fontSize: AppTypography.caption),
                     ),
                   ),
                 if (client.type_() == ClientType.file)
@@ -501,8 +504,8 @@ class _CmHeaderState extends State<_CmHeader>
                     child: Text(
                       translate("Transfer file"),
                       style: TextStyle(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                          fontSize: 12),
+                          color: AppColors.secondaryText(context),
+                          fontSize: AppTypography.caption),
                     ),
                   ),
                 if (client.type_() == ClientType.camera)
@@ -510,8 +513,8 @@ class _CmHeaderState extends State<_CmHeader>
                     child: Text(
                       translate("View camera"),
                       style: TextStyle(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                          fontSize: 12),
+                          color: AppColors.secondaryText(context),
+                          fontSize: AppTypography.caption),
                     ),
                   ),
                 if (client.portForward.isNotEmpty)
@@ -519,8 +522,8 @@ class _CmHeaderState extends State<_CmHeader>
                     child: Text(
                       "Port Forward: ${client.portForward}",
                       style: TextStyle(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                          fontSize: 12),
+                          color: AppColors.secondaryText(context),
+                          fontSize: AppTypography.caption),
                     ),
                   ),
                 SizedBox(height: 10.0),
@@ -612,48 +615,109 @@ class _PrivilegeBoard extends StatefulWidget {
 
 class _PrivilegeBoardState extends State<_PrivilegeBoard> {
   late final client = widget.client;
+  bool? _privacySupported;
+  bool _privacyLoading = true;
+  bool _privacySaving = false;
+  bool _privacyFailed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPrivacySupport();
+  }
+
+  Future<void> _loadPrivacySupport() async {
+    try {
+      final supported = (await loadDesktopPrivacyModes()).isNotEmpty;
+      if (!mounted) return;
+      setState(() {
+        _privacySupported = supported;
+        _privacyLoading = false;
+        _privacyFailed = false;
+      });
+    } catch (e) {
+      debugPrint('Failed to load privacy mode capabilities: $e');
+      if (!mounted) return;
+      setState(() {
+        _privacyLoading = false;
+        _privacyFailed = true;
+      });
+    }
+  }
+
+  Future<void> _setPrivacyPermission(bool enabled) async {
+    if (_privacySaving || _privacySupported != true) return;
+    setState(() {
+      _privacySaving = true;
+      _privacyFailed = false;
+    });
+    try {
+      await bind.cmSwitchPermission(
+          connId: client.id, name: 'privacy_mode', enabled: enabled);
+      if (!mounted) return;
+      setState(() {
+        client.privacyMode = enabled;
+        _privacySaving = false;
+      });
+    } catch (e) {
+      debugPrint('Failed to change privacy mode permission: $e');
+      if (!mounted) return;
+      setState(() {
+        _privacySaving = false;
+        _privacyFailed = true;
+      });
+    }
+  }
+
   Widget buildPermissionIcon(bool enabled, ZZDeskGlyph glyph,
       Function(bool)? onTap, String tooltipText,
-      {required bool canModify}) {
-    return Tooltip(
-      message: "$tooltipText: ${enabled ? "ON" : "OFF"}",
-      waitDuration: Duration.zero,
-      child: Material(
-        color: enabled
-            ? Color.alphaBlend(
-                MyTheme.accent.withOpacity(canModify ? 0.10 : 0.06),
-                Theme.of(context).colorScheme.surface)
-            : Theme.of(context).cardColor,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8),
-          side: BorderSide(
-              color: enabled
-                  ? MyTheme.accent.withOpacity(0.28)
-                  : Theme.of(context).dividerColor),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: canModify
-              ? () =>
-                  checkClickTime(widget.client.id, () => onTap?.call(!enabled))
-              : null,
-          child: Padding(
-            padding: const EdgeInsets.all(8),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
-              children: [
-                Expanded(
-                  child: ZZDeskIcon(
-                    glyph,
-                    color: enabled
-                        ? (Theme.of(context).brightness == Brightness.dark
-                            ? const Color(0xFF8DBAFF)
-                            : MyTheme.accent)
-                        : Theme.of(context).colorScheme.onSurfaceVariant,
+      {required bool canModify, bool busy = false}) {
+    return Semantics(
+      toggled: enabled,
+      enabled: canModify,
+      button: canModify,
+      child: Tooltip(
+        message: "$tooltipText: ${enabled ? "ON" : "OFF"}",
+        waitDuration: Duration.zero,
+        child: Material(
+          color: enabled
+              ? (canModify
+                  ? AppColors.activeTint(context)
+                  : Color.lerp(AppColors.surface(context),
+                      AppColors.activeTint(context), 0.55))
+              : AppColors.workspace(context),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadius.control),
+            side: BorderSide(
+                color: enabled
+                    ? AppColors.accentText(context).withOpacity(0.28)
+                    : AppColors.separator(context)),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(AppRadius.control),
+            onTap: canModify
+                ? () => checkClickTime(
+                    widget.client.id, () => onTap?.call(!enabled))
+                : null,
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  Expanded(
+                    child: busy
+                        ? const Center(child: SizedBox(width: 16, height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2)))
+                        : ZZDeskIcon(
+                            glyph,
+                            color: enabled
+                                ? AppColors.accentText(context)
+                                : AppColors.secondaryText(context),
+                          ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -674,16 +738,19 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
       margin: EdgeInsets.all(5.0),
       padding: EdgeInsets.all(5.0),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(8),
-        color: Theme.of(context).colorScheme.surface,
-        border: Border.all(color: Theme.of(context).dividerColor),
+        borderRadius: BorderRadius.circular(AppRadius.panel),
+        color: AppColors.surface(context),
+        border: Border.all(color: AppColors.separator(context)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Text(
             translate("Permissions"),
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            style: Theme.of(context)
+                .textTheme
+                .titleMedium
+                ?.copyWith(fontWeight: FontWeight.w600),
             textAlign: TextAlign.center,
           ).marginOnly(left: 4.0, bottom: 8.0),
           Expanded(
@@ -833,21 +900,28 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                           translate('Enable blocking user input'),
                           canModify: canModifyPermission,
                         ),
-                      if (bind.mainSupportedPrivacyModeImpls() != '[]')
+                      if (_privacyLoading || _privacySupported == true ||
+                          _privacyFailed)
                         buildPermissionIcon(
                           client.privacyMode,
                           ZZDeskGlyph.visibilityOff,
                           (enabled) {
-                            bind.cmSwitchPermission(
-                                connId: client.id,
-                                name: "privacy_mode",
-                                enabled: enabled);
-                            setState(() {
-                              client.privacyMode = enabled;
-                            });
+                            if (_privacyFailed && _privacySupported == null) {
+                              setState(() {
+                                _privacyLoading = true;
+                                _privacyFailed = false;
+                              });
+                              _loadPrivacySupport();
+                            } else {
+                              _setPrivacyPermission(enabled);
+                            }
                           },
-                          translate('Enable privacy mode'),
-                          canModify: canModifyPermission,
+                          translate('Enable privacy mode') + (_privacyFailed
+                            ? ': ' + translate('Failed') + ' / ' + translate('Retry') : ''),
+                          canModify: canModifyPermission &&
+                              !_privacyLoading && !_privacySaving &&
+                              (_privacySupported == true || _privacyFailed),
+                          busy: _privacyLoading || _privacySaving,
                         )
                     ],
             ),
@@ -952,7 +1026,7 @@ class _CmControlPanel extends StatelessWidget {
               Expanded(
                 child: buildButton(
                   context,
-                  color: Colors.red,
+                  color: AppColors.lightError,
                   onClick: () => closeVoiceCall(),
                   icon: const ZZDeskIcon(ZZDeskGlyph.close,
                       color: Colors.white, size: 14),
@@ -966,7 +1040,7 @@ class _CmControlPanel extends StatelessWidget {
         Offstage(
           offstage: !client.fromSwitch,
           child: buildButton(context,
-              color: Colors.purple,
+              color: MyTheme.brandAction,
               onClick: () => handleSwitchBack(context),
               icon: const ZZDeskIcon(ZZDeskGlyph.swap,
                   color: Colors.white, size: 18),
@@ -992,7 +1066,7 @@ class _CmControlPanel extends StatelessWidget {
           children: [
             Expanded(
               child: buildButton(context,
-                  color: Colors.redAccent,
+                  color: AppColors.lightError,
                   onClick: handleDisconnect,
                   text: 'Disconnect',
                   icon: const ZZDeskIcon(ZZDeskGlyph.close,
@@ -1069,7 +1143,7 @@ class _CmControlPanel extends StatelessWidget {
               child: buildButton(
                 context,
                 color: Colors.transparent,
-                border: Border.all(color: Colors.grey),
+                border: Border.all(color: AppColors.separator(context)),
                 onClick: handleDisconnect,
                 text: 'Cancel',
                 textColor: null,
@@ -1094,12 +1168,15 @@ class _CmControlPanel extends StatelessWidget {
     final textWidget = Flexible(
       child: Text(
         translate(text),
-        style: TextStyle(color: textColor),
+        style: Theme.of(context)
+            .textTheme
+            .labelLarge
+            ?.copyWith(color: textColor, fontWeight: FontWeight.w500),
         textAlign: TextAlign.center,
         softWrap: true,
       ),
     );
-    final borderRadius = BorderRadius.circular(8);
+    final borderRadius = BorderRadius.circular(AppRadius.control);
     final btn = Container(
       constraints: const BoxConstraints(minHeight: 32),
       child: Material(
@@ -1214,9 +1291,9 @@ class __FileTransferLogPageState extends State<_FileTransferLogPage> {
   Widget generateCard(Widget child) {
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Theme.of(context).dividerColor),
+        color: AppColors.surface(context),
+        borderRadius: BorderRadius.circular(AppRadius.panel),
+        border: Border.all(color: AppColors.separator(context)),
       ),
       child: child,
     );

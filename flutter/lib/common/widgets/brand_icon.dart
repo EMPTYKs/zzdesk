@@ -73,6 +73,9 @@ enum ZZDeskGlyph {
   checkbox,
   checkboxChecked,
   phoneOff,
+  connectionActive,
+  shareActive,
+  settingsActive,
 }
 
 class ZZDeskIcon extends StatelessWidget {

@@ -1006,11 +1006,21 @@ pub fn main_get_http_status(url: String) -> Option<String> {
 }
 
 pub fn main_get_option(key: String) -> String {
+    if key == config::DEFAULT_SERVER_BUILTIN_OPTION {
+        return config::RENDEZVOUS_SERVERS[0].to_owned();
+    }
+    if key == config::DEFAULT_SERVER_OVERRIDE_OPTION {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        return crate::ipc::get_default_server_override()
+            .unwrap_or_else(|_| "!zzdesk-default-service-unavailable".to_owned());
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        return config::Config::get_default_server_override();
+    }
     get_option(key)
 }
 
 pub fn main_get_option_sync(key: String) -> SyncReturn<String> {
-    SyncReturn(get_option(key))
+    SyncReturn(main_get_option(key))
 }
 
 pub fn main_get_error() -> String {
@@ -1018,6 +1028,25 @@ pub fn main_get_error() -> String {
 }
 
 pub fn main_set_option(key: String, value: String) -> hbb_common::anyhow::Result<()> {
+    if key == config::DEFAULT_SERVER_BUILTIN_OPTION {
+        hbb_common::bail!("Built-in server is read-only");
+    }
+    if key == config::DEFAULT_SERVER_OVERRIDE_OPTION {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        return crate::ipc::set_default_server_override(value);
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            let before = config::Config::get_rendezvous_servers();
+            config::Config::set_default_server_override(&value)?;
+            if before != config::Config::get_rendezvous_servers() {
+                config::Config::reset_online();
+                #[cfg(target_os = "android")]
+                crate::rendezvous_mediator::RendezvousMediator::restart();
+                crate::common::test_nat_type();
+            }
+            return Ok(());
+        }
+    }
     if key == "2fa"
         || key == keys::OPTION_ENABLE_TRUSTED_DEVICES
         || key == keys::OPTION_TRUSTED_DEVICE_EXPIRATION
@@ -2681,6 +2710,9 @@ pub fn main_get_printer_names() -> SyncReturn<String> {
 }
 
 pub fn main_get_common(key: String) -> String {
+    if key == "supported-privacy-mode-impls" {
+        return serde_json::to_string(&crate::privacy_mode::get_supported_privacy_mode_impl()).unwrap_or_default();
+    }
     if key == "is-printer-installed" {
         #[cfg(target_os = "windows")]
         {

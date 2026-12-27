@@ -16,6 +16,7 @@ import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
 import 'peer_card.dart';
 import 'brand_icon.dart';
+import 'app_design.dart';
 
 typedef PeerFilter = bool Function(Peer peer);
 typedef PeerCardBuilder = Widget Function(Peer peer);
@@ -89,7 +90,7 @@ class _PeersViewState extends State<_PeersView>
     LoadEvent.favorite: 'empty_favorite_tip',
     LoadEvent.lan: 'empty_lan_tip',
   });
-  final space = (isDesktop || isWebDesktop) ? 12.0 : 8.0;
+  final space = (isDesktop || isWebDesktop) ? AppSpacing.md : AppSpacing.sm;
   final _curPeers = <String>{};
   var _lastChangeTime = DateTime.now();
   var _lastQueryPeers = <String>{};
@@ -187,24 +188,10 @@ class _PeersViewState extends State<_PeersView>
         if (peers.peers.isEmpty) {
           gFFI.peerTabModel.setCurrentTabCachedPeers([]);
           return Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                ZZDeskIcon(
-                  ZZDeskGlyph.display,
-                  color: Theme.of(context).hintColor,
-                  size: 32,
-                ).paddingOnly(bottom: 10),
-                Text(
-                  translate(
-                    _emptyMessages[widget.peers.loadEvent] ?? 'Empty',
-                  ),
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: Theme.of(context).tabBarTheme.labelColor,
-                  ),
-                ),
-              ],
+            child: AppEmptyState(
+              icon: ZZDeskGlyph.display,
+              message:
+                  translate(_emptyMessages[widget.peers.loadEvent] ?? 'Empty'),
             ),
           );
         } else {
@@ -229,6 +216,10 @@ class _PeersViewState extends State<_PeersView>
 
   Widget _buildPeersView(Peers peers) {
     final updateEvent = peers.event;
+    final textScale =
+        MediaQuery.textScalerOf(context).scale(AppTypography.body) /
+            AppTypography.body;
+    final extraHeight = ((textScale - 1.0) * 36).clamp(0.0, 90.0).toDouble();
     final body = ObxValue<RxList>((filters) {
       return FutureBuilder<List<Peer>>(
         builder: (context, snapshot) {
@@ -252,10 +243,7 @@ class _PeersViewState extends State<_PeersView>
             // Only item dimensions and layout change, with per-view scroll
             // positions retained instead of recreating a controller.
             final Widget child = peers.isEmpty
-                ? Center(
-                    child: Text(translate('Empty'),
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.bodyMedium))
+                ? Center(child: AppEmptyState(message: translate('Empty')))
                 : Obx(() {
                     final portrait = stateGlobal.isPortrait.isTrue;
                     final type = peerCardUiType.value;
@@ -274,9 +262,21 @@ class _PeersViewState extends State<_PeersView>
                             padding: EdgeInsets.only(
                                 bottom: portrait ? 0 : space / 2),
                             child: portrait
-                                ? buildOnePeer(peers[index])
+                                ? ClipRRect(
+                                    borderRadius: BorderRadius.vertical(
+                                      top: index == 0
+                                          ? const Radius.circular(
+                                              AppRadius.panel)
+                                          : Radius.zero,
+                                      bottom: index == peers.length - 1
+                                          ? const Radius.circular(
+                                              AppRadius.panel)
+                                          : Radius.zero,
+                                    ),
+                                    child: buildOnePeer(peers[index]),
+                                  )
                                 : SizedBox(
-                                    height: 58,
+                                    height: 60 + extraHeight,
                                     child: buildOnePeer(peers[index])),
                           ),
                         ),
@@ -285,12 +285,18 @@ class _PeersViewState extends State<_PeersView>
                     return LayoutBuilder(builder: (context, limits) {
                       final big = type == PeerUiType.grid;
                       final columns = big
-                          ? (limits.maxWidth >= 620 ? 2 : 1)
-                          : (limits.maxWidth >= 870
+                          ? (limits.maxWidth >= AppBreakpoints.wide
                               ? 3
-                              : limits.maxWidth >= 580
+                              : limits.maxWidth >= AppBreakpoints.compact
                                   ? 2
-                                  : 1);
+                                  : 1)
+                          : (limits.maxWidth >= AppBreakpoints.wide
+                              ? 4
+                              : limits.maxWidth >= AppBreakpoints.medium
+                                  ? 3
+                                  : limits.maxWidth >= AppBreakpoints.compact
+                                      ? 2
+                                      : 1);
                       return GridView.builder(
                         key:
                             PageStorageKey('${widget.peers.name}:${type.name}'),
@@ -299,7 +305,7 @@ class _PeersViewState extends State<_PeersView>
                         findChildIndexCallback: findPeer,
                         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                           crossAxisCount: columns,
-                          mainAxisExtent: big ? 88 : 60,
+                          mainAxisExtent: (big ? 88 : 60) + extraHeight,
                           mainAxisSpacing: space,
                           crossAxisSpacing: space,
                         ),
@@ -319,7 +325,7 @@ class _PeersViewState extends State<_PeersView>
             return child;
           } else {
             return const Center(
-              child: CircularProgressIndicator(),
+              child: AppLoading(),
             );
           }
         },

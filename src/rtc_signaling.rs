@@ -98,6 +98,11 @@ fn verify(m: &RtcControl, pk: &sign::PublicKey) -> bool {
 // Only the selected configured server's host and intended TLS port are eligible.
 // No user-controlled redirect, raw WS, proxy bypass or arbitrary signal destination.
 fn endpoint(host: &str) -> Option<String> {
+    let port = Config::get_option(config::keys::OPTION_WEBSOCKET_PORT)
+        .parse::<u16>().ok().filter(|v| *v > 0).unwrap_or(443);
+    endpoint_with_https_port(host, port)
+}
+fn endpoint_with_https_port(host: &str, configured_https_port: u16) -> Option<String> {
     let explicit = host.starts_with("wss://");
     if host.contains("://") && !explicit {
         return None;
@@ -129,11 +134,7 @@ fn endpoint(host: &str) -> Option<String> {
     let port = if explicit {
         u.port().unwrap_or(443)
     } else {
-        Config::get_option(config::keys::OPTION_WEBSOCKET_PORT)
-            .parse::<u16>()
-            .ok()
-            .filter(|v| *v > 0)
-            .unwrap_or(443)
+        configured_https_port
     };
     Some(format!("wss://{authority}:{port}/ws/rtc"))
 }
@@ -1087,6 +1088,12 @@ mod tests {
     }
     #[test]
     fn endpoint_policy() {
+        for (host, expected) in [
+            ("migration.example:31116", "wss://migration.example:443/ws/rtc"),
+            ("192.0.2.5:31116", "wss://192.0.2.5:443/ws/rtc"),
+            ("[2001:db8::12]:31116", "wss://[2001:db8::12]:443/ws/rtc")
+        ] { assert_eq!(endpoint_with_https_port(host,443).as_deref(),Some(expected)); }
+        assert_eq!(endpoint_with_https_port("migration.example:31116",31443).as_deref(),Some("wss://migration.example:31443/ws/rtc"));
         assert!(endpoint("ws://example.org/ws/id").is_none());
         assert!(endpoint("wss://example.org/ws/relay").is_none());
         assert_eq!(

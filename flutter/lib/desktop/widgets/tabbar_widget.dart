@@ -239,6 +239,8 @@ int _lastClickTime = 0;
 
 class DesktopTab extends StatefulWidget {
   final bool showLogo;
+  // Main workspace navigation lives below the native title strip.
+  final bool useWorkspaceNavigation;
   final bool showTitle;
   final bool showMinimize;
   final bool showMaximize;
@@ -265,6 +267,7 @@ class DesktopTab extends StatefulWidget {
     Key? key,
     required this.controller,
     this.showLogo = true,
+    this.useWorkspaceNavigation = false,
     this.showTitle = false,
     this.showMinimize = true,
     this.showMaximize = true,
@@ -611,10 +614,18 @@ class _DesktopTabState extends State<DesktopTab>
 
   Widget _buildBar() {
     final isIncomingHomePage = bind.isIncomingOnly() && isInHomePage();
+    final workspaceNav = _brandMainBar && widget.useWorkspaceNavigation;
     return Row(
       children: [
         Expanded(
             child: GestureDetector(
+                // The workspace moved navigation out of this caption. Its
+                // Spacer has no hit-testable content; keep the blank Windows
+                // caption as a real drag/double-click target. System buttons
+                // are siblings and the original resize edges remain outside.
+                behavior: workspaceNav && isWindows
+                    ? HitTestBehavior.opaque
+                    : HitTestBehavior.deferToChild,
                 // custom double tap handler
                 onTap: !isIncomingHomePage && showMaximize
                     ? () {
@@ -675,36 +686,39 @@ class _DesktopTabState extends State<DesktopTab>
                         right: 10,
                       ),
                     ),
-                    Expanded(
-                        child: Listener(
-                            // handle mouse wheel
-                            onPointerSignal: (e) {
-                              if (e is PointerScrollEvent) {
-                                final sc =
-                                    controller.state.value.scrollController;
-                                if (!sc.canScroll) return;
-                                _scrollDebounce.call(() {
-                                  double adjust = 2.5;
-                                  sc.animateTo(
-                                      sc.offset + e.scrollDelta.dy * adjust,
-                                      duration: Duration(milliseconds: 200),
-                                      curve: Curves.ease);
-                                });
-                              }
-                            },
-                            child: _ListView(
-                              controller: controller,
-                              invisibleTabKeys: invisibleTabKeys,
-                              tabBuilder: tabBuilder,
-                              tabMenuBuilder: tabMenuBuilder,
-                              labelGetter: labelGetter,
-                              maxLabelWidth: maxLabelWidth,
-                              selectedTabBackgroundColor:
-                                  selectedTabBackgroundColor,
-                              unSelectedTabBackgroundColor:
-                                  unSelectedTabBackgroundColor,
-                              selectedBorderColor: selectedBorderColor,
-                            ))),
+                    if (workspaceNav)
+                      const Spacer()
+                    else
+                      Expanded(
+                          child: Listener(
+                              // handle mouse wheel
+                              onPointerSignal: (e) {
+                                if (e is PointerScrollEvent) {
+                                  final sc =
+                                      controller.state.value.scrollController;
+                                  if (!sc.canScroll) return;
+                                  _scrollDebounce.call(() {
+                                    double adjust = 2.5;
+                                    sc.animateTo(
+                                        sc.offset + e.scrollDelta.dy * adjust,
+                                        duration: Duration(milliseconds: 200),
+                                        curve: Curves.ease);
+                                  });
+                                }
+                              },
+                              child: _ListView(
+                                controller: controller,
+                                invisibleTabKeys: invisibleTabKeys,
+                                tabBuilder: tabBuilder,
+                                tabMenuBuilder: tabMenuBuilder,
+                                labelGetter: labelGetter,
+                                maxLabelWidth: maxLabelWidth,
+                                selectedTabBackgroundColor:
+                                    selectedTabBackgroundColor,
+                                unSelectedTabBackgroundColor:
+                                    unSelectedTabBackgroundColor,
+                                selectedBorderColor: selectedBorderColor,
+                              ))),
                   ],
                 ))),
         // hide simulated action buttons when we in compatible ui mode, because of reusing system title bar.

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
 import 'package:zzdesk/common/widgets/brand_icon.dart';
 import 'package:flutter/services.dart';
 import 'package:zzdesk/desktop/pages/desktop_home_page.dart';
@@ -205,17 +206,20 @@ class _ServerPageState extends State<ServerPage> {
             builder: (context, serverModel, child) => SingleChildScrollView(
                   controller: gFFI.serverModel.controller,
                   child: Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.start,
-                      children: [
-                        buildPresetPasswordWarningMobile(),
-                        gFFI.serverModel.isStart
-                            ? ServerInfo()
-                            : ServiceNotRunningNotification(),
-                        const ConnectionManager(),
-                        const PermissionChecker(),
-                        SizedBox.fromSize(size: const Size(0, 15.0)),
-                      ],
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 720),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.start,
+                        children: [
+                          buildPresetPasswordWarningMobile(),
+                          gFFI.serverModel.isStart
+                              ? ServerInfo()
+                              : ServiceNotRunningNotification(),
+                          const ConnectionManager(),
+                          const PermissionChecker(),
+                          const SizedBox(height: AppSpacing.lg),
+                        ],
+                      ),
                     ),
                   ),
                 )));
@@ -241,11 +245,20 @@ class ServiceNotRunningNotification extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(translate("android_start_service_tip"),
-                    style:
-                        const TextStyle(fontSize: 12, color: MyTheme.darkGray))
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: AppColors.secondaryText(context)))
                 .marginOnly(bottom: 8),
-            ElevatedButton.icon(
-                icon: const ZZDeskIcon(ZZDeskGlyph.power, size: 20),
+            FilledButton.icon(
+                style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, AppSpacing.touchAndroid),
+                    backgroundColor: AppColors.action,
+                    shape: RoundedRectangleBorder(
+                        borderRadius:
+                            BorderRadius.circular(AppRadius.control))),
+                icon:
+                    const ZZDeskIcon(ZZDeskGlyph.power, size: AppIcons.regular),
                 onPressed: () => serverModel.toggleService(),
                 label: Text(translate("Start service")))
           ],
@@ -268,11 +281,11 @@ class ServerInfo extends StatelessWidget {
     const double iconMarginRight = 10;
     const double iconSize = 20;
     final TextStyle textStyleHeading = TextStyle(
-        fontSize: 14,
-        fontWeight: FontWeight.bold,
-        color: Theme.of(context).colorScheme.onSurfaceVariant);
+        fontSize: AppTypography.body,
+        fontWeight: AppTypography.medium,
+        color: AppColors.secondaryText(context));
     const TextStyle textStyleValue =
-        TextStyle(fontSize: 25.0, fontWeight: FontWeight.bold);
+        TextStyle(fontSize: 24, fontWeight: AppTypography.medium);
 
     void copyToClipboard(String value) {
       Clipboard.setData(ClipboardData(text: value));
@@ -322,8 +335,12 @@ class ServerInfo extends StatelessWidget {
                 IconButton(
                     visualDensity: VisualDensity.standard,
                     constraints: BoxConstraints(
-                        minWidth: isAndroid ? 48 : 44,
-                        minHeight: isAndroid ? 48 : 44),
+                        minWidth: isAndroid
+                            ? AppSpacing.touchAndroid
+                            : AppSpacing.touchIOS,
+                        minHeight: isAndroid
+                            ? AppSpacing.touchAndroid
+                            : AppSpacing.touchIOS),
                     padding: const EdgeInsets.all(8),
                     tooltip: translate('Copy to clipboard'),
                     icon: ZZDeskIcon(ZZDeskGlyph.copy, size: 20),
@@ -348,8 +365,12 @@ class ServerInfo extends StatelessWidget {
                   IconButton(
                       visualDensity: VisualDensity.standard,
                       constraints: BoxConstraints(
-                          minWidth: isAndroid ? 48 : 44,
-                          minHeight: isAndroid ? 48 : 44),
+                          minWidth: isAndroid
+                              ? AppSpacing.touchAndroid
+                              : AppSpacing.touchIOS,
+                          minHeight: isAndroid
+                              ? AppSpacing.touchAndroid
+                              : AppSpacing.touchIOS),
                       padding: const EdgeInsets.all(8),
                       tooltip: translate('Refresh'),
                       icon: const ZZDeskIcon(ZZDeskGlyph.refresh, size: 20),
@@ -357,8 +378,12 @@ class ServerInfo extends StatelessWidget {
                   IconButton(
                       visualDensity: VisualDensity.standard,
                       constraints: BoxConstraints(
-                          minWidth: isAndroid ? 48 : 44,
-                          minHeight: isAndroid ? 48 : 44),
+                          minWidth: isAndroid
+                              ? AppSpacing.touchAndroid
+                              : AppSpacing.touchIOS,
+                          minHeight: isAndroid
+                              ? AppSpacing.touchAndroid
+                              : AppSpacing.touchIOS),
                       padding: const EdgeInsets.all(8),
                       tooltip: translate('Copy to clipboard'),
                       icon: ZZDeskIcon(ZZDeskGlyph.copy, size: 20),
@@ -544,7 +569,7 @@ class _PermissionCheckerState extends State<PermissionChecker> {
                   Expanded(
                       child: Text(
                     translate("android_version_audio_tip"),
-                    style: const TextStyle(color: MyTheme.darkGray),
+                    style: TextStyle(color: AppColors.secondaryText(context)),
                   ))
                 ]),
           PermissionRow(
@@ -570,8 +595,8 @@ class PermissionRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SwitchListTile(
-        visualDensity: VisualDensity.compact,
-        contentPadding: EdgeInsets.all(0),
+        visualDensity: VisualDensity.standard,
+        contentPadding: EdgeInsets.zero,
         title: Text(name),
         value: isOk,
         onChanged: enabled
@@ -728,7 +753,7 @@ class PaddingCard extends StatelessWidget {
                         style: Theme.of(context)
                             .textTheme
                             .titleMedium
-                            ?.merge(TextStyle(fontWeight: FontWeight.bold))),
+                            ?.copyWith(fontWeight: AppTypography.medium)),
                   )
                 ],
               )));
@@ -737,14 +762,15 @@ class PaddingCard extends StatelessWidget {
         width: double.maxFinite,
         child: Card(
           color: mobileBrandSurface(context),
-          elevation: 0,
+          elevation: AppElevation.surface,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(AppRadius.panel),
             side: BorderSide(color: mobileBrandLine(context)),
           ),
-          margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+          margin: const EdgeInsets.fromLTRB(
+              AppSpacing.lg, AppSpacing.md, AppSpacing.lg, 0),
           child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+            padding: const EdgeInsets.all(AppSpacing.lg),
             child: Column(
               children: children,
             ),

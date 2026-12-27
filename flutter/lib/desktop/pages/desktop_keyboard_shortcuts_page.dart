@@ -22,6 +22,7 @@ import 'package:get/get.dart';
 
 import '../../common.dart';
 import '../../common/widgets/brand_icon.dart';
+import '../../common/widgets/app_design.dart';
 import '../../common/widgets/keyboard_shortcuts/page_body.dart';
 
 class DesktopKeyboardShortcutsPage extends StatefulWidget {
@@ -40,19 +41,16 @@ class _DesktopKeyboardShortcutsPageState
   Widget build(BuildContext context) {
     final foregroundColor = Theme.of(context).colorScheme.onSurface;
     return Scaffold(
+      backgroundColor: AppColors.workspace(context),
       appBar: AppBar(
-        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+        backgroundColor: AppColors.surface(context),
         foregroundColor: Theme.of(context).colorScheme.onSurface,
         elevation: 0,
         titleTextStyle: Theme.of(context).textTheme.titleLarge,
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(1),
           child: Divider(
-              height: 1,
-              thickness: 1,
-              color: Theme.of(context).brightness == Brightness.dark
-                  ? const Color(0xFF383A44)
-                  : const Color(0xFFE8E8EC)),
+              height: 1, thickness: 1, color: AppColors.separator(context)),
         ),
         title: Text(translate('Keyboard shortcuts')),
         actions: [
@@ -62,7 +60,7 @@ class _DesktopKeyboardShortcutsPageState
                 _bodyKey.currentState?.resetToDefaultsWithConfirm(),
             icon: const ZZDeskIcon(ZZDeskGlyph.refresh, size: 20),
             label: Text(translate('Reset to defaults')),
-          ).marginOnly(right: 12),
+          ).marginOnly(right: AppSpacing.md),
         ],
       ),
       body: KeyboardShortcutsPageBody(

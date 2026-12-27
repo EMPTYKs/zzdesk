@@ -89,9 +89,18 @@ void main() {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1280, 800);
     addTearDown(tester.view.reset);
+    final qaDir = Platform.environment['ZZDESK_VISUAL_QA_DIR'];
     final reviewPath =
-        const String.fromEnvironment('ZZDESK_DESKTOP_UTILITY_REVIEW_PNG');
-    final reviewFont = const String.fromEnvironment('ZZDESK_UI_REVIEW_FONT');
+        const String.fromEnvironment('ZZDESK_DESKTOP_UTILITY_REVIEW_PNG')
+                .isNotEmpty
+            ? const String.fromEnvironment('ZZDESK_DESKTOP_UTILITY_REVIEW_PNG')
+            : qaDir == null
+                ? ''
+                : '$qaDir/native-file-panes-light-1280.png';
+    final reviewFont =
+        const String.fromEnvironment('ZZDESK_UI_REVIEW_FONT').isNotEmpty
+            ? const String.fromEnvironment('ZZDESK_UI_REVIEW_FONT')
+            : Platform.environment['ZZDESK_VISUAL_QA_FONT'] ?? '';
     var theme = MyTheme.lightTheme;
     if (reviewPath.isNotEmpty && reviewFont.isNotEmpty) {
       final font = File(reviewFont);
@@ -111,21 +120,27 @@ void main() {
     }
 
     const key = ValueKey('desktop-file-utility-review');
-    await tester.pumpWidget(MaterialApp(
-      theme: theme,
-      darkTheme: MyTheme.darkTheme,
-      home: RepaintBoundary(
-        key: key,
-        child: Scaffold(
-          body: Row(
-            children: [
-              Expanded(child: FileManagerView(local, gFFI, focus)),
-              Expanded(child: FileManagerView(remote, gFFI, focus)),
-            ],
+    Widget panes({bool dark = false}) => MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: theme,
+          darkTheme: MyTheme.darkTheme.copyWith(
+            textTheme: MyTheme.darkTheme.textTheme
+                .apply(fontFamily: theme.textTheme.bodyMedium?.fontFamily),
           ),
-        ),
-      ),
-    ));
+          themeMode: dark ? ThemeMode.dark : ThemeMode.light,
+          home: RepaintBoundary(
+            key: key,
+            child: Scaffold(
+              body: Row(
+                children: [
+                  Expanded(child: FileManagerView(local, gFFI, focus)),
+                  Expanded(child: FileManagerView(remote, gFFI, focus)),
+                ],
+              ),
+            ),
+          ),
+        );
+    await tester.pumpWidget(panes());
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.text('Demo-notes.txt'), findsNWidgets(2));
@@ -159,7 +174,8 @@ void main() {
     expect(local.selectedItems.items.single.name, 'Demo-notes.txt');
     expect(tester.takeException(), isNull);
 
-    if (reviewPath.isNotEmpty) {
+    Future<void> capture(String path) async {
+      if (path.isEmpty) return;
       final boundary =
           tester.renderObject<RenderRepaintBoundary>(find.byKey(key));
       await tester.runAsync(() async {
@@ -167,7 +183,7 @@ void main() {
         try {
           final png = await image.toByteData(format: ui.ImageByteFormat.png);
           if (png != null) {
-            await File(reviewPath).writeAsBytes(png.buffer.asUint8List(
+            await File(path).writeAsBytes(png.buffer.asUint8List(
               png.offsetInBytes,
               png.lengthInBytes,
             ));
@@ -177,10 +193,18 @@ void main() {
         }
       });
     }
+
+    await capture(reviewPath);
     tester.view.physicalSize = const Size(1024, 640);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.text('Demo-notes.txt'), findsNWidgets(2));
+    await tester.pumpWidget(panes(dark: true));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Demo-notes.txt'), findsNWidgets(2));
+    expect(local.selectedItems.items.single.name, 'Demo-notes.txt');
+    if (qaDir != null) await capture('$qaDir/native-file-panes-dark-1024.png');
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });

@@ -15,11 +15,8 @@ use tokio_socks::{IntoTargetAddr, TargetAddr};
 #[inline]
 pub fn check_port<T: std::string::ToString>(host: T, port: i32) -> String {
     let host = host.to_string();
-    if crate::is_ipv6_str(&host) {
-        if host.starts_with('[') {
-            return host;
-        }
-        return format!("[{host}]:{port}");
+    if let Ok(ip) = host.trim_start_matches('[').trim_end_matches(']').parse::<std::net::Ipv6Addr>() {
+        return format!("[{ip}]:{port}");
     }
     if !host.contains(':') {
         return format!("{host}:{port}");
@@ -30,7 +27,7 @@ pub fn check_port<T: std::string::ToString>(host: T, port: i32) -> String {
 #[inline]
 pub fn increase_port<T: std::string::ToString>(host: T, offset: i32) -> String {
     let host = host.to_string();
-    if crate::is_ipv6_str(&host) {
+    if host.parse::<std::net::SocketAddrV6>().is_ok() {
         if host.starts_with('[') {
             let tmp: Vec<&str> = host.split("]:").collect();
             if tmp.len() == 2 {
@@ -54,7 +51,7 @@ pub fn increase_port<T: std::string::ToString>(host: T, offset: i32) -> String {
 
 pub fn split_host_port<T: std::string::ToString>(host: T) -> Option<(String, i32)> {
     let host = host.to_string();
-    if crate::is_ipv6_str(&host) {
+    if host.parse::<std::net::SocketAddrV6>().is_ok() {
         if host.starts_with('[') {
             let tmp: Vec<&str> = host.split("]:").collect();
             if tmp.len() == 2 {
@@ -188,12 +185,50 @@ pub fn auto_ip_wss_url(
     Some(format!("wss://{addr}{path}"))
 }
 
+/// DNS override alternative is restricted to the exact selected default name.
+fn auto_default_dns_wss_url(
+    requested: bool,
+    configured: &str,
+    configured_relay: &str,
+    target: &str,
+    relay: bool,
+    https_port: u16,
+) -> Option<String> {
+    use crate::config::{RELAY_PORT, RENDEZVOUS_PORT};
+    if !requested || https_port == 0 || (relay && !configured_relay.is_empty()) {
+        return None;
+    }
+    let (host, id_port) = split_host_port(configured)?;
+    let (target_host, target_port) = split_host_port(target)?;
+    let canonical = crate::config::normalize_default_server_host(&host).ok()?;
+    if !matches!(url::Host::parse(&canonical), Ok(url::Host::Domain(_)))
+        || crate::config::normalize_default_server_host(&target_host).ok()? != canonical {
+        return None;
+    }
+    let allowed = if relay {
+        target_port == id_port + 1 || target_port == RELAY_PORT
+    } else {
+        target_port == id_port || target_port == id_port - 1
+    };
+    if !allowed { return None; }
+    let path = if relay { "/ws/relay" } else { "/ws/id" };
+    Some(format!("wss://{host}:{https_port}{path}"))
+}
+
 pub fn requested_auto_ip_wss(target: &str, relay: bool) -> Option<String> {
     let port = Config::get_option(crate::config::keys::OPTION_WEBSOCKET_PORT)
         .parse::<u16>().ok().filter(|p| *p > 0).unwrap_or(443);
-    auto_ip_wss_url(crate::config::websocket_requested(),
-        &Config::get_rendezvous_server(),
-        &Config::get_option(crate::config::keys::OPTION_RELAY_SERVER), target, relay, port)
+    let requested = crate::config::websocket_requested();
+    let configured = Config::get_rendezvous_server();
+    let configured_relay = Config::get_option(crate::config::keys::OPTION_RELAY_SERVER);
+    auto_ip_wss_url(requested, &configured, &configured_relay, target, relay, port)
+        .or_else(|| {
+            if Config::is_using_default_server_override() {
+                auto_default_dns_wss_url(requested, &configured, &configured_relay, target, relay, port)
+            } else {
+                None
+            }
+        })
 }
 
 /// An automatic route is opportunistic, but its TLS+WS handshake is strict.
@@ -236,6 +271,24 @@ pub async fn connect_relay_with_auto_ws(target: &str, native_target: String, ms_
 #[cfg(test)]
 mod auto_wss_tests {
     use super::*;
+    #[test]
+    fn auto_default_dns_wss_scope_and_ipv6_ports() {
+        let route = |requested, target, relay| auto_default_dns_wss_url(requested, "remote.example:31116", "", target, relay, 443);
+        assert_eq!(route(true, "REMOTE.example:31116", false).as_deref(), Some("wss://remote.example:443/ws/id"));
+        assert_eq!(route(true, "remote.example:31115", false).as_deref(), Some("wss://remote.example:443/ws/id"));
+        assert_eq!(route(true, "remote.example:31117", true).as_deref(), Some("wss://remote.example:443/ws/relay"));
+        assert!(route(false, "remote.example:31117", true).is_none());
+        assert!(route(true, "remote.example.evil.test:31117", true).is_none());
+        assert!(route(true, "192.0.2.1:31117", true).is_none());
+        assert!(route(true, "remote.example:31118", true).is_none());
+        assert!(route(true, "wss://remote.example/ws/id", false).is_none());
+        assert!(auto_default_dns_wss_url(true, "remote.example:31116", "custom.example:31117", "remote.example:31117", true, 443).is_none());
+        assert_eq!(check_port("[2001:db8::]", 31116), "[2001:db8::]:31116");
+        assert_eq!(check_port("2001:db8::", 31116), "[2001:db8::]:31116");
+        assert_eq!(increase_port("[2001:db8::]:31116", 1), "[2001:db8::]:31117");
+        assert_eq!(split_host_port("[2001:db8::]:31116"), Some(("[2001:db8::]".to_owned(), 31116)));
+    }
+
     #[test]
     fn auto_ip_wss_scope_and_policy() {
         let route = |requested, target, relay| auto_ip_wss_url(requested, "192.0.2.10:31116", "", target, relay, 443);

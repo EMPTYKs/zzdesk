@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
+import 'dart:ui' show FontFeature;
 
 import 'package:auto_size_text/auto_size_text.dart';
 import 'package:flutter/material.dart';
@@ -8,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:zzdesk/common.dart';
 import 'package:zzdesk/common/widgets/animated_rotation_widget.dart';
 import 'package:zzdesk/common/widgets/brand_icon.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
 import 'package:zzdesk/common/widgets/custom_password.dart';
 import 'package:zzdesk/consts.dart';
 import 'package:zzdesk/desktop/pages/connection_page.dart';
@@ -27,7 +29,12 @@ import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
 
 class DesktopHomePage extends StatefulWidget {
-  const DesktopHomePage({Key? key}) : super(key: key);
+  const DesktopHomePage(
+      {Key? key, this.workspaceNavigation = false, this.serviceStopped})
+      : super(key: key);
+
+  final bool workspaceNavigation;
+  final RxBool? serviceStopped;
 
   @override
   State<DesktopHomePage> createState() => _DesktopHomePageState();
@@ -43,7 +50,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   bool get wantKeepAlive => true;
   var systemError = '';
   StreamSubscription? _uniLinksSubscription;
-  var svcStopped = false.obs;
+  late final RxBool svcStopped = widget.serviceStopped ?? false.obs;
   var watchIsCanScreenRecording = false;
   var watchIsProcessTrust = false;
   var watchIsInputMonitoring = false;
@@ -67,39 +74,41 @@ class _DesktopHomePageState extends State<DesktopHomePage>
               children: [buildLeftPane(context)],
             )
           : ConnectionPage(
+              showStatus: !widget.workspaceNavigation,
               beforeConnection: Column(
                 children: [
                   // Compatible mode can hide the single-tab bar. Preserve the
                   // original settings access in that case, but never duplicate
                   // a visible title-bar settings button.
-                  Obx(() {
-                    final titleBarHidden = !stateGlobal.showTabBar.isTrue ||
-                        (kUseCompatibleUiMode &&
-                            Get.isRegistered<DesktopTabController>() &&
-                            Get.find<DesktopTabController>()
-                                    .state
-                                    .value
-                                    .tabs
-                                    .length ==
-                                1);
-                    if (!titleBarHidden) return const SizedBox.shrink();
-                    return Row(
-                      children: [
-                        loadIcon(28),
-                        const SizedBox(width: 9),
-                        Text('ZZDesk',
-                            style: Theme.of(context).textTheme.titleMedium),
-                        const Spacer(),
-                        if (!bind.isDisableSettings())
-                          IconButton(
-                            tooltip: translate('Settings'),
-                            onPressed: DesktopTabPage.onAddSetting,
-                            icon: const ZZDeskIcon(ZZDeskGlyph.settings,
-                                size: 19),
-                          ),
-                      ],
-                    ).marginOnly(bottom: 16);
-                  }),
+                  if (!widget.workspaceNavigation)
+                    Obx(() {
+                      final titleBarHidden = !stateGlobal.showTabBar.isTrue ||
+                          (kUseCompatibleUiMode &&
+                              Get.isRegistered<DesktopTabController>() &&
+                              Get.find<DesktopTabController>()
+                                      .state
+                                      .value
+                                      .tabs
+                                      .length ==
+                                  1);
+                      if (!titleBarHidden) return const SizedBox.shrink();
+                      return Row(
+                        children: [
+                          loadIcon(28),
+                          const SizedBox(width: 9),
+                          Text('ZZDesk',
+                              style: Theme.of(context).textTheme.titleMedium),
+                          const Spacer(),
+                          if (!bind.isDisableSettings())
+                            IconButton(
+                              tooltip: translate('Settings'),
+                              onPressed: DesktopTabPage.onAddSetting,
+                              icon: const ZZDeskIcon(ZZDeskGlyph.settings,
+                                  size: 19),
+                            ),
+                        ],
+                      ).marginOnly(bottom: 16);
+                    }),
                   if (bind.isCustomClient()) ...[
                     loadPowered(context),
                     loadLogo(),
@@ -277,8 +286,13 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(translate(label), style: theme.textTheme.bodySmall),
-                      const SizedBox(height: 3),
+                      Text(translate(label),
+                          style: TextStyle(
+                            color: AppColors.secondaryText(context),
+                            fontSize: AppTypography.caption,
+                            fontWeight: AppTypography.regular,
+                          )),
+                      const SizedBox(height: AppSpacing.xs),
                       GestureDetector(
                         onDoubleTap: onCopy,
                         child: TextFormField(
@@ -293,7 +307,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                             focusedBorder: InputBorder.none,
                             contentPadding: EdgeInsets.zero,
                           ),
-                          style: const TextStyle(fontSize: 18),
+                          style: const TextStyle(
+                              fontSize: 18,
+                              fontFeatures: [FontFeature.tabularFigures()]),
                         ).workaroundFreezeLinuxMint(),
                       ),
                     ],
@@ -347,14 +363,11 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           showOneTime ? () => copy(model.serverPasswd) : null,
         );
 
-        final light = theme.brightness == Brightness.light;
         return Container(
           constraints: const BoxConstraints(minHeight: 80),
           decoration: BoxDecoration(
-            color: light ? const Color(0xFFF7F7F9) : theme.colorScheme.surface,
-            border: Border.all(
-                color: light ? const Color(0xFFE2E3E8) : theme.dividerColor),
-            borderRadius: BorderRadius.circular(10),
+            color: AppColors.sidebar(context),
+            borderRadius: BorderRadius.circular(AppRadius.panel),
           ),
           child: LayoutBuilder(builder: (context, constraints) {
             if (constraints.maxWidth < 520) {
@@ -370,10 +383,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
               children: [
                 Expanded(child: id),
                 Container(
-                    width: 1,
-                    height: 44,
-                    color:
-                        light ? const Color(0xFFE2E3E8) : theme.dividerColor),
+                    width: 1, height: 44, color: MyTheme.separator(context)),
                 Expanded(child: password),
               ],
             );

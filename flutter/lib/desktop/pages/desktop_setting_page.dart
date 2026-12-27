@@ -9,6 +9,8 @@ import 'package:zzdesk/common.dart';
 import 'package:zzdesk/common/relay_fallback_delay.dart';
 import 'package:zzdesk/common/widgets/audio_input.dart';
 import 'package:zzdesk/common/widgets/brand_icon.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
+import 'package:zzdesk/common/widgets/default_server_override.dart';
 import 'package:zzdesk/common/widgets/setting_widgets.dart';
 import 'package:zzdesk/consts.dart';
 import 'package:zzdesk/desktop/pages/desktop_home_page.dart';
@@ -29,8 +31,7 @@ import 'package:url_launcher/url_launcher_string.dart';
 
 import '../../common/widgets/dialog.dart';
 
-const double _kTabWidth = 200;
-const double _kTabHeight = 44;
+const double _kTabWidth = 176;
 const double _kCardFixedWidth = 720;
 const double _kCardLeftMargin = 24;
 const double _kContentHMargin = 15;
@@ -118,6 +119,8 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   late PageController controller;
   late Rx<SettingsTabKey> selectedTab;
   final _railScrollController = ScrollController();
+  final _compactRailScrollController = ScrollController();
+  SettingsTabKey? _lastCompactSelection;
   final _pageViewKey = GlobalKey();
 
   @override
@@ -180,6 +183,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
     // Get.delete does not dispose a plain ChangeNotifier.
     controller.dispose();
     _railScrollController.dispose();
+    _compactRailScrollController.dispose();
     super.dispose();
   }
 
@@ -241,13 +245,15 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 22, 24, 2),
+                  padding: const EdgeInsets.fromLTRB(AppSpacing.xl,
+                      AppSpacing.xl, AppSpacing.xl, AppSpacing.sm),
                   child: Semantics(
                       header: true,
                       child: Text(
                         translate(tabs[i].label),
                         style: const TextStyle(
-                            fontSize: 21, fontWeight: FontWeight.w400),
+                            fontSize: AppTypography.title,
+                            fontWeight: AppTypography.medium),
                       )),
                 ),
                 Expanded(child: children[i]),
@@ -282,11 +288,11 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   Widget build(BuildContext context) {
     super.build(context);
     return Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.surface,
+      backgroundColor: AppColors.workspace(context),
       body: LayoutBuilder(builder: (context, constraints) {
         final tabs = _settingTabs();
         final page = Container(
-          color: Theme.of(context).scaffoldBackgroundColor,
+          color: AppColors.workspace(context),
           child: PageView(
             key: _pageViewKey,
             controller: controller,
@@ -294,34 +300,30 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
             children: _children(),
           ),
         );
-        final compact = constraints.maxWidth < 620;
+        final compact = constraints.maxWidth < AppBreakpoints.medium;
+        if (!compact) _lastCompactSelection = null;
         final body = compact
             ? Column(children: [
-                _header(context),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  child: Wrap(
-                    children: [
-                      for (final tab in tabs)
-                        SizedBox(
-                          width: (constraints.maxWidth - 12) / 2,
-                          child: _listItem(tab: tab),
-                        ),
-                    ],
-                  ),
-                ),
-                const Divider(height: 1),
+                if (isWeb) _header(context),
+                _compactList(tabs),
+                Divider(height: 1, color: AppColors.separator(context)),
                 Expanded(child: page),
               ])
             : Row(children: [
                 SizedBox(
                   width: _kTabWidth,
-                  child: Column(children: [
-                    _header(context),
-                    Flexible(child: _listView(tabs: tabs)),
-                  ]),
+                  child: ColoredBox(
+                    color: AppColors.sidebar(context),
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+                      child: Column(children: [
+                        _header(context),
+                        Flexible(child: _listView(tabs: tabs)),
+                      ]),
+                    ),
+                  ),
                 ),
-                const VerticalDivider(width: 1),
+                VerticalDivider(width: 1, color: AppColors.separator(context)),
                 Expanded(child: page),
               ]);
         return _buildBlock(child: body);
@@ -330,43 +332,82 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   }
 
   Widget _header(BuildContext context) {
-    final settingsText = Text(
-      translate('Settings'),
-      textAlign: TextAlign.left,
-      style: TextStyle(
-        color: Theme.of(context).colorScheme.onSurface,
-        fontSize: 20,
-        fontWeight: FontWeight.w400,
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+          AppSpacing.lg, AppSpacing.lg, AppSpacing.md, AppSpacing.md),
+      child: Row(
+        children: [
+          if (isWeb)
+            IconButton(
+              onPressed: () {
+                if (Navigator.canPop(context)) Navigator.pop(context);
+              },
+              icon: const ZZDeskIcon(ZZDeskGlyph.chevronLeft, size: 19),
+            ),
+          Expanded(
+              child: Text(translate('Settings'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      color: AppColors.secondaryText(context),
+                      fontSize: AppTypography.caption,
+                      fontWeight: AppTypography.medium))),
+        ],
       ),
     );
-    return Row(
-      children: [
-        if (isWeb)
-          IconButton(
-            onPressed: () {
-              if (Navigator.canPop(context)) {
-                Navigator.pop(context);
-              }
-            },
-            icon: const ZZDeskIcon(ZZDeskGlyph.chevronLeft, size: 19),
-          ).marginOnly(left: 5),
-        if (isWeb)
-          SizedBox(
-            height: 62,
-            child: Align(
-              alignment: Alignment.center,
-              child: settingsText,
-            ),
-          ).marginOnly(left: 20),
-        if (!isWeb)
-          SizedBox(
-            height: 62,
-            child: Align(alignment: Alignment.centerLeft, child: settingsText),
-          ).marginOnly(left: 20, top: 6),
-        const Spacer(),
-      ],
-    );
   }
+
+  Widget _compactList(List<_TabInfo> tabs) => Obx(() {
+        final current = selectedTab.value;
+        const itemWidth = 154.0;
+        if (_lastCompactSelection != current) {
+          _lastCompactSelection = current;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || !_compactRailScrollController.hasClients) return;
+            final position = _compactRailScrollController.position;
+            final index = tabs.indexWhere((tab) => tab.key == current);
+            if (index < 0) return;
+            final start = index * itemWidth;
+            final end = start + itemWidth;
+            final offset = position.pixels;
+            final next = start < offset
+                ? start
+                : end > offset + position.viewportDimension
+                    ? end - position.viewportDimension
+                    : offset;
+            _compactRailScrollController.jumpTo(next
+                .clamp(position.minScrollExtent, position.maxScrollExtent)
+                .toDouble());
+          });
+        }
+        return ColoredBox(
+          color: AppColors.sidebar(context),
+          child: SizedBox(
+            height: 54,
+            child: Scrollbar(
+              controller: _compactRailScrollController,
+              thumbVisibility: true,
+              thickness: 3,
+              radius: const Radius.circular(AppRadius.indicator),
+              child: ScrollConfiguration(
+                behavior:
+                    ScrollConfiguration.of(context).copyWith(scrollbars: false),
+                child: SingleChildScrollView(
+                  key: const ValueKey('desktop-settings-compact-categories'),
+                  controller: _compactRailScrollController,
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.only(
+                      bottom: AppSpacing.xs, top: AppSpacing.xs),
+                  child: Row(children: [
+                    for (final tab in tabs)
+                      SizedBox(width: itemWidth, child: _listItem(tab: tab)),
+                  ]),
+                ),
+              ),
+            ),
+          ),
+        );
+      });
 
   Widget _listView({required List<_TabInfo> tabs}) {
     return ListView(
@@ -376,55 +417,30 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   }
 
   Widget _listItem({required _TabInfo tab}) {
-    return Obx(() {
-      bool selected = tab.key == selectedTab.value;
-      final theme = Theme.of(context);
-      return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+    return Obx(() => Padding(
+          padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.sm, vertical: 1),
           child: SizedBox(
-              width: _kTabWidth,
-              height: _kTabHeight,
-              child: Material(
-                color: selected
-                    ? MyTheme.accent.withOpacity(0.09)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(8),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: () {
-                    if (selectedTab.value != tab.key) {
-                      int index = DesktopSettingPage.tabKeys.indexOf(tab.key);
-                      if (index == -1) {
-                        return;
-                      }
-                      controller.jumpToPage(index);
-                    }
-                    selectedTab.value = tab.key;
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: Row(children: [
-                      ZZDeskIcon(tab.glyph,
-                          size: 19,
-                          color: selected
-                              ? MyTheme.brandAction
-                              : theme.colorScheme.onSurfaceVariant),
-                      const SizedBox(width: 11),
-                      Expanded(
-                          child: Text(
-                        translate(tab.label),
-                        style: TextStyle(
-                            color: selected
-                                ? MyTheme.brandAction
-                                : theme.colorScheme.onSurface,
-                            fontWeight: FontWeight.w400,
-                            fontSize: _kContentFontSize),
-                      )),
-                    ]),
-                  ),
-                ),
-              )));
-    });
+            width: _kTabWidth,
+            child: DesktopNavigationItem(
+              navigationKey: 'desktop-settings-category-${tab.key.name}',
+              glyph: tab.glyph,
+              iconSize: 19,
+              label: translate(tab.label),
+              selected: tab.key == selectedTab.value,
+              strongerText: true,
+              allowHover: true,
+              onPressed: () {
+                if (selectedTab.value != tab.key) {
+                  int index = DesktopSettingPage.tabKeys.indexOf(tab.key);
+                  if (index == -1) return;
+                  controller.jumpToPage(index);
+                }
+                selectedTab.value = tab.key;
+              },
+            ),
+          ),
+        ));
   }
 }
 
@@ -1326,9 +1342,8 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
               _OptionCheckBox(context, 'Enable blocking user input',
                   kOptionEnableBlockInput,
                   enabled: enabled, fakeValue: fakeValue),
-            if (bind.mainSupportedPrivacyModeImpls() != '[]')
-              _OptionCheckBox(
-                  context, 'Enable privacy mode', kOptionEnablePrivacyMode,
+            if (!isWeb)
+              DesktopPrivacyPermissionSetting(
                   enabled: enabled, fakeValue: fakeValue),
             _OptionCheckBox(context, 'Enable remote configuration modification',
                 kOptionAllowRemoteConfigModification,
@@ -2080,6 +2095,252 @@ bool shouldShowKeyboardModeSetting() {
   }
 }
 
+// Capability probing may touch the Windows service and display driver.
+// Keep it off the Flutter UI isolate and out of parent rebuilds.
+Future<List<List<String>>> loadDesktopPrivacyModes() async {
+  final decoded = jsonDecode(
+      await bind.mainGetCommon(key: 'supported-privacy-mode-impls'));
+  if (decoded is! List) {
+    throw const FormatException('Invalid privacy mode capabilities');
+  }
+  return decoded.map<List<String>>((mode) {
+    if (mode is! List || mode.length != 2 ||
+        mode[0] is! String || mode[1] is! String ||
+        (mode[0] as String).isEmpty || (mode[1] as String).isEmpty) {
+      throw const FormatException('Invalid privacy mode capability');
+    }
+    return [mode[0] as String, mode[1] as String];
+  }).toList(growable: false);
+}
+
+Widget _privacyProgress() => const Padding(
+    padding: EdgeInsets.symmetric(horizontal: _kContentHMargin, vertical: 8),
+    child: LinearProgressIndicator(minHeight: 2));
+
+Widget _privacyError(VoidCallback retry) => Row(children: [
+      Expanded(child: Text(translate('Failed'))),
+      TextButton(onPressed: retry, child: Text(translate('Retry'))),
+    ]).marginOnly(left: _kContentHMargin);
+
+/// Local preference only; does not start privacy mode in a session.
+class DesktopPrivacyModeSettings extends StatefulWidget {
+  const DesktopPrivacyModeSettings({super.key});
+
+  @override
+  State<DesktopPrivacyModeSettings> createState() =>
+      _DesktopPrivacyModeSettingsState();
+}
+
+class _DesktopPrivacyModeSettingsState
+    extends State<DesktopPrivacyModeSettings> {
+  static const _option = 'privacy-mode-impl-key';
+  List<List<String>>? _modes;
+  String _selected = '';
+  bool _loading = true;
+  bool _saving = false;
+  bool _loadFailed = false;
+  bool _saveFailed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  String _effective(String value, List<List<String>> modes) =>
+      value.isEmpty && modes.isNotEmpty ? modes.first.first : value;
+
+  Future<void> _load() async {
+    try {
+      final modes = await loadDesktopPrivacyModes();
+      final preference = modes.length >= 2
+          ? await bind.mainGetOption(key: _option) : '';
+      if (!mounted) return;
+      setState(() {
+        _modes = modes;
+        _selected = _effective(preference, modes);
+        _loading = false;
+        _loadFailed = false;
+      });
+    } catch (e) {
+      debugPrint('Failed to load privacy mode settings: $e');
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _loadFailed = true;
+      });
+    }
+  }
+
+  void _retryLoad() {
+    if (_loading || _saving) return;
+    setState(() {
+      _loading = true;
+      _loadFailed = false;
+      _saveFailed = false;
+    });
+    _load();
+  }
+
+  Future<void> _save(String value) async {
+    final modes = _modes;
+    if (_saving || _loading || _saveFailed || modes == null ||
+        value == _selected || !modes.any((mode) => mode.first == value)) return;
+    setState(() {
+      _saving = true;
+      _saveFailed = false;
+    });
+    try {
+      await bind.mainSetOption(key: _option, value: value);
+      final actual = _effective(await bind.mainGetOption(key: _option), modes);
+      if (!mounted) return;
+      setState(() {
+        _selected = actual;
+        _saving = false;
+        _saveFailed = actual != value;
+      });
+    } catch (e) {
+      debugPrint('Failed to save privacy mode setting: $e');
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _saveFailed = true;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) return _Card(title: 'Privacy mode', children: [_privacyProgress()]);
+    if (_loadFailed) return _Card(title: 'Privacy mode', children: [_privacyError(_retryLoad)]);
+    final modes = _modes!;
+    if (modes.length == 1) return const Offstage();
+    if (modes.isEmpty) {
+      return _Card(title: 'Privacy mode', children: [
+        Text(translate('Unsupported privacy mode.')).marginOnly(left: _kContentHMargin),
+        TextButton(onPressed: _retryLoad, child: Text(translate('Retry'))),
+      ]);
+    }
+    return _Card(title: 'Privacy mode', children: [
+      ...modes.map((mode) => _Radio(context,
+          value: mode.first, groupValue: _selected, label: mode[1],
+          onChanged: _saving || _saveFailed ? null : _save)),
+      if (_saving) _privacyProgress(),
+      if (_saveFailed) _privacyError(_retryLoad),
+    ]);
+  }
+}
+
+/// Local permission option, retaining access-mode and locked policy.
+class DesktopPrivacyPermissionSetting extends StatefulWidget {
+  const DesktopPrivacyPermissionSetting(
+      {super.key, required this.enabled, this.fakeValue});
+
+  final bool enabled;
+  final bool? fakeValue;
+
+  @override
+  State<DesktopPrivacyPermissionSetting> createState() =>
+      _DesktopPrivacyPermissionSettingState();
+}
+
+class _DesktopPrivacyPermissionSettingState
+    extends State<DesktopPrivacyPermissionSetting> {
+  bool? _supported;
+  bool _value = false;
+  bool _fixed = false;
+  bool _loading = true;
+  bool _saving = false;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final supported = (await loadDesktopPrivacyModes()).isNotEmpty;
+      final value = supported
+          ? await mainGetBoolOption(kOptionEnablePrivacyMode) : false;
+      final fixed = supported && isOptionFixed(kOptionEnablePrivacyMode);
+      if (!mounted) return;
+      setState(() {
+        _supported = supported;
+        _value = value;
+        _fixed = fixed;
+        _loading = false;
+        _failed = false;
+      });
+    } catch (e) {
+      debugPrint('Failed to load privacy mode permission: $e');
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _failed = true;
+      });
+    }
+  }
+
+  bool get _canChange => widget.enabled && widget.fakeValue == null &&
+      !_fixed && !_loading && !_saving && !_failed && _supported == true;
+
+  Future<void> _save(bool value) async {
+    if (!_canChange || value == _value) return;
+    setState(() => _saving = true);
+    try {
+      await mainSetBoolOption(kOptionEnablePrivacyMode, value);
+      final actual = await mainGetBoolOption(kOptionEnablePrivacyMode);
+      if (!mounted) return;
+      setState(() {
+        _value = actual;
+        _saving = false;
+        _failed = actual != value;
+      });
+    } catch (e) {
+      debugPrint('Failed to save privacy mode permission: $e');
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _failed = true;
+      });
+    }
+  }
+
+  void _retry() {
+    if (_loading || _saving) return;
+    setState(() {
+      _loading = true;
+      _failed = false;
+    });
+    _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_supported == false && !_loading && !_failed) return const Offstage();
+    return Column(children: [
+      GestureDetector(
+        onTap: _canChange ? () => _save(!_value) : null,
+        child: Row(children: [
+          Checkbox(value: widget.fakeValue ?? _value,
+            onChanged: _canChange ? (value) {
+              if (value != null) _save(value);
+            } : null,
+          ).marginOnly(right: 5),
+          Expanded(child: Text(translate('Enable privacy mode'),
+              style: TextStyle(color: disabledTextColor(context, _canChange)))),
+          if (_loading || _saving)
+            const SizedBox(width: 16, height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2)),
+        ]),
+      ).marginOnly(left: _kCheckBoxLeftMargin),
+      if (_failed) _privacyError(_retry),
+    ]);
+  }
+}
+
 class _Display extends StatefulWidget {
   const _Display({Key? key}) : super(key: key);
 
@@ -2313,41 +2574,8 @@ class _DisplayState extends State<_Display> {
     ]);
   }
 
-  Widget privacyModeImpl(BuildContext context) {
-    final supportedPrivacyModeImpls = bind.mainSupportedPrivacyModeImpls();
-    late final List<dynamic> privacyModeImpls;
-    try {
-      privacyModeImpls = jsonDecode(supportedPrivacyModeImpls);
-    } catch (e) {
-      debugPrint('failed to parse supported privacy mode impls, err=$e');
-      return Offstage();
-    }
-    if (privacyModeImpls.length < 2) {
-      return Offstage();
-    }
-
-    final key = 'privacy-mode-impl-key';
-    onChanged(String value) async {
-      await bind.mainSetOption(key: key, value: value);
-      setState(() {});
-    }
-
-    String groupValue = bind.mainGetOptionSync(key: key);
-    if (groupValue.isEmpty) {
-      groupValue = bind.mainDefaultPrivacyModeImpl();
-    }
-    return _Card(
-      title: 'Privacy mode',
-      children: privacyModeImpls.map((impl) {
-        final d = impl as List<dynamic>;
-        return _Radio(context,
-            value: d[0] as String,
-            groupValue: groupValue,
-            label: d[1] as String,
-            onChanged: onChanged);
-      }).toList(),
-    );
-  }
+  Widget privacyModeImpl(BuildContext context) =>
+      const DesktopPrivacyModeSettings();
 
   Widget otherRow(String label, String key) {
     final value = getOtherDefaultSettingOption(key) == 'Y';
@@ -2634,9 +2862,13 @@ class _AboutState extends State<DesktopAboutSettingsView> {
               const SizedBox(
                 height: 8.0,
               ),
-              SelectionArea(
-                  child: Text('${translate('Version')}: $version')
-                      .marginSymmetric(vertical: 4.0)),
+              DefaultServerVersionTapTarget(
+                key: const ValueKey('default-server-version-trigger'),
+                enabled: !isWeb && !bind.isDisableSettings(),
+                child: SelectionArea(
+                    child: Text('${translate('Version')}: $version')
+                        .marginSymmetric(vertical: 4.0)),
+              ),
               SelectionArea(
                   child: Text('${translate('Build Date')}: $buildDate')
                       .marginSymmetric(vertical: 4.0)),
@@ -2651,11 +2883,8 @@ class _AboutState extends State<DesktopAboutSettingsView> {
                 decoration: BoxDecoration(
                   color:
                       Theme.of(context).colorScheme.onSurface.withOpacity(.035),
-                  border: Border.all(
-                      color: (Theme.of(context).brightness == Brightness.dark
-                          ? const Color(0xFF383A44)
-                          : const Color(0xFFE8E8EC))),
-                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppColors.separator(context)),
+                  borderRadius: BorderRadius.circular(AppRadius.control),
                 ),
                 padding:
                     const EdgeInsets.symmetric(vertical: 18, horizontal: 14),
@@ -2699,9 +2928,9 @@ Widget _Card(
       child: SizedBox(
         width: _kCardFixedWidth,
         child: Builder(builder: (context) {
-          final theme = Theme.of(context);
           return Padding(
-            padding: const EdgeInsets.fromLTRB(_kCardLeftMargin, 16, 24, 0),
+            padding: const EdgeInsets.fromLTRB(
+                _kCardLeftMargin, AppSpacing.lg, AppSpacing.xl, 0),
             child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -2714,26 +2943,23 @@ Widget _Card(
                           Expanded(
                               child: Text(title == null ? '' : translate(title),
                                   style: const TextStyle(
-                                      fontSize: _kTitleFontSize))),
+                                      fontSize: AppTypography.section))),
                           ...?title_suffix,
                         ],
                       ),
                     ),
-                  Card(
-                    elevation: 0,
-                    color: theme.colorScheme.surface,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      side: BorderSide(
-                          color: (theme.brightness == Brightness.dark
-                              ? const Color(0xFF383A44)
-                              : const Color(0xFFE8E8EC))),
-                    ),
-                    margin: EdgeInsets.zero,
+                  Divider(
+                    height: 1,
+                    thickness: 1,
+                    color: AppColors.separator(context),
+                  ),
+                  Padding(
+                    padding:
+                        const EdgeInsets.symmetric(vertical: AppSpacing.sm),
                     child: Column(children: [
-                      ...children.map(
-                          (e) => e.marginOnly(top: 4, right: _kContentHMargin)),
-                    ]).marginSymmetric(vertical: 10),
+                      ...children.map((e) => e.marginOnly(
+                          top: AppSpacing.xs, right: _kContentHMargin)),
+                    ]),
                   ),
                 ]),
           );
@@ -3157,13 +3383,13 @@ class SettingsUnlockButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final base = dark ? const Color(0xFF25272E) : const Color(0xFFF7F8FA);
-    final hover = dark ? const Color(0xFF283343) : const Color(0xFFF0F5FC);
-    final pressed = dark ? const Color(0xFF293B52) : const Color(0xFFE7F0FD);
-    final line = dark ? const Color(0xFF383A44) : const Color(0xFFE1E5EA);
-    final focus = dark ? const Color(0xFF77ACFF) : MyTheme.brandAction;
-    final muted = theme.colorScheme.onSurface;
+    final base = AppColors.surface(context);
+    final hover = AppColors.activeTint(context);
+    final pressed = Color.alphaBlend(
+        AppColors.navigationInk(context).withOpacity(.06), hover);
+    final line = AppColors.separator(context);
+    final focus = AppColors.accentText(context);
+    final muted = AppColors.navigationInk(context);
     final disabled = theme.disabledColor;
     bool emphasized(Set<WidgetState> states) =>
         states.contains(WidgetState.hovered) ||
@@ -3183,26 +3409,24 @@ class SettingsUnlockButton extends StatelessWidget {
         }),
         foregroundColor: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.disabled)) return disabled;
-          return emphasized(states) ? focus : muted;
+          return muted;
         }),
         side: WidgetStateProperty.resolveWith((states) => BorderSide(
-              color:
-                  !states.contains(WidgetState.disabled) && emphasized(states)
-                      ? focus
-                      : line,
+              color: !states.contains(WidgetState.disabled) &&
+                      states.contains(WidgetState.focused)
+                  ? focus
+                  : line,
               width: 1,
             )),
         shape: WidgetStatePropertyAll(RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(AppRadius.control),
         )),
         minimumSize: const WidgetStatePropertyAll(Size(0, 44)),
         padding: const WidgetStatePropertyAll(
             EdgeInsets.symmetric(vertical: 10, horizontal: 14)),
         tapTargetSize: MaterialTapTargetSize.padded,
         visualDensity: VisualDensity.standard,
-        animationDuration: MediaQuery.disableAnimationsOf(context)
-            ? Duration.zero
-            : const Duration(milliseconds: 100),
+        animationDuration: AppAnimation.duration(context),
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,

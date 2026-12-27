@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart'
+    show CupertinoAlertDialog, CupertinoDialogAction;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,7 +13,10 @@ import 'package:settings_ui/settings_ui.dart';
 import 'package:uuid/uuid.dart';
 import 'package:zzdesk/common.dart';
 import 'package:zzdesk/common/widgets/brand_icon.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
 import 'package:zzdesk/common/widgets/dialog.dart';
+import 'package:zzdesk/common/widgets/custom_password.dart' as password;
+import 'package:password_strength/password_strength.dart';
 import 'package:zzdesk/common/widgets/setting_widgets.dart';
 import 'package:zzdesk/mobile/pages/settings_page.dart';
 import 'package:zzdesk/consts.dart';
@@ -20,10 +26,27 @@ import 'package:zzdesk/mobile/widgets/relay_fallback_delay_tile.dart';
 import 'package:zzdesk/models/platform_model.dart';
 
 class _Binding extends Fake implements ZzdeskImpl {
+  Completer<String>? botVerification;
+  @override
+  bool mainHasValidBotSync({dynamic hint}) => false;
+  @override
+  Future<String> mainVerifyBot({required String token, dynamic hint}) =>
+      botVerification!.future;
+  @override
+  bool mainHasValid2FaSync({dynamic hint}) => false;
+  @override
+  Future<String> mainGenerate2Fa({dynamic hint}) async =>
+      'otpauth://totp/LayoutDemo?secret=JBSWY3DPEHPK3PXP';
+
   @override
   String translate(
           {required String name, required String locale, dynamic hint}) =>
       const {
+        'enable-bot-desc':
+            'Enter your example bot token to authorize its connection. No value is sent during this fixture.',
+        'enable-2fa-title': 'Two-factor authentication',
+        'enable-2fa-desc':
+            'Scan this example test QR code and enter its verification code.',
         'still_click_uac_tip':
             'Still requires the remote user to click OK on the UAC window of running ZZDesk.',
         'elevation_username_tip': r'Input username or domain\username',
@@ -93,14 +116,24 @@ void main() {
     }
   }
 
+  final fixtureBinding = _Binding();
   setUpAll(() async {
     isTest = true;
-    platformFFI.setBindingForTesting(_Binding());
+    platformFFI.setBindingForTesting(fixtureBinding);
     await initGlobalFFI();
     if (captureDir.isNotEmpty && captureFont.isNotEmpty) {
       final font = FontLoader('ZZDeskReviewSystemFont');
       font.addFont(File(captureFont).readAsBytes().then(ByteData.sublistView));
       await font.load();
+      // Windows widget captures have no Apple system font; use the supplied
+      // local review font under the Cupertino aliases for readable fixtures.
+      // No production font asset or Apple font copy is involved.
+      for (final family in ['CupertinoSystemText', 'CupertinoSystemDisplay']) {
+        final system = FontLoader(family);
+        system.addFont(
+            File(captureFont).readAsBytes().then(ByteData.sublistView));
+        await system.load();
+      }
       captureFontLoaded = true;
     }
   });
@@ -454,6 +487,19 @@ void main() {
         expect(tester.widget<TextField>(first).controller!.text,
             'long-server-address.example.invalid:21116');
         await capture(tester, 'scaled-server-${width.toInt()}-$scale-keyboard');
+        if (scale >= 1.5) {
+          // With keyboard and large text the dialog scrolls instead of
+          // crushing the fields. The final input remains reachable/editable.
+          final last = find.byType(TextField).last;
+          await tester.ensureVisible(last);
+          await tester.pumpAndSettle();
+          await tester.enterText(last, 'demo-edited-key');
+          expect(tester.widget<TextField>(last).controller!.text,
+              'demo-edited-key');
+          expect(tester.takeException(), isNull);
+          await capture(tester,
+              'scaled-server-${width.toInt()}-$scale-keyboard-scrolled');
+        }
         tester.view.resetViewInsets();
         await tester.pumpAndSettle();
         await tester.tap(find.text('Cancel'));
@@ -603,6 +649,231 @@ void main() {
       });
     }
   }
+
+  testWidgets(
+      'native Telegram and 2FA use actual modal entry and loading state',
+      (tester) async {
+    await mount(tester, const Size(320, 640), ThemeMode.dark, scale: 1.5);
+    var complete = 0;
+    fixtureBinding.botVerification = Completer<String>();
+    changeBot(callback: () => complete++);
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'layout-only-test-token');
+    final previousWidth = tester.getRect(find.byType(CustomAlertDialog)).width;
+    await tester.tap(find.text('OK'));
+    await tester.pump();
+    expect(find.byType(AppLoading), findsOneWidget);
+    expect(find.text('OK'), findsNothing);
+    expect(tester.getRect(find.byType(CustomAlertDialog)).width, previousWidth);
+    fixtureBinding.botVerification!.complete('Example verification error');
+    await tester.pumpAndSettle();
+    expect(find.byType(AppLoading), findsNothing);
+    expect(find.text('Example verification error'), findsOneWidget);
+    expect(complete, 0);
+    await capture(tester, 'native-bot-error-320-dark');
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    change2fa(callback: () => complete++);
+    await tester.pumpAndSettle();
+    expect(find.text('Two-factor authentication'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    final editing = find.byType(TextField);
+    expect(editing, findsOneWidget);
+    expect(tester.getSize(editing).height, greaterThanOrEqualTo(44));
+    await capture(tester, 'native-2fa-320-dark');
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(complete, 0);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final width in [320.0, 390.0, 1280.0]) {
+    for (final mode in [ThemeMode.light, ThemeMode.dark]) {
+      testWidgets(
+          'native password strength segments preserve status $width $mode',
+          (tester) async {
+        final value = ''.obs;
+        await mount(tester, Size(width, 844), mode,
+            scale: width == 320 ? 2 : 1,
+            body: CustomAlertDialog(
+              title: const Text('Password strength'),
+              content: SizedBox(
+                  width: 260,
+                  child: password.PasswordStrengthIndicator(password: value)),
+            ));
+        final bars = find.byWidgetPredicate((w) =>
+            w is Container &&
+            w.constraints?.minHeight == 6 &&
+            w.decoration is BoxDecoration);
+        expect(bars, findsNWidgets(3));
+        expect(find.text('Weak'), findsNothing);
+        for (final sample in [
+          'a',
+          'Example-42-abcdef!',
+          'a7&Zk92qp!G55#v3Qx'
+        ]) {
+          value.value = sample;
+          await tester.pumpAndSettle();
+          final score = estimatePasswordStrength(sample);
+          final label = score < .33
+              ? 'Weak'
+              : score < .67
+                  ? 'Medium'
+                  : 'Strong';
+          expect(find.text(label), findsOneWidget);
+          expect(tester.takeException(), isNull);
+          final text = tester.widget<Text>(find.text(label));
+          final background =
+              mode == ThemeMode.dark ? const Color(0xFF232429) : Colors.white;
+          double contrast(Color a, Color b) {
+            final x = a.computeLuminance(), y = b.computeLuminance();
+            return ((x > y ? x : y) + .05) / ((x > y ? y : x) + .05);
+          }
+
+          expect(contrast(text.style!.color!, background),
+              greaterThanOrEqualTo(4.5));
+        }
+        await capture(tester, 'native-strength-${width.toInt()}-${mode.name}');
+        value.value = '';
+        await tester.pumpAndSettle();
+        expect(find.text('Strong'), findsNothing);
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+
+  for (final platform in [
+    TargetPlatform.iOS,
+    TargetPlatform.android,
+    TargetPlatform.windows
+  ]) {
+    for (final scale in [1.0, 2.0]) {
+      testWidgets('local device deletion native confirmation $platform $scale',
+          (tester) async {
+        final width = platform == TargetPlatform.windows
+            ? 1280.0
+            : (scale == 2 ? 320.0 : 390.0);
+        await mount(tester, Size(width, 844), ThemeMode.dark,
+            platform: platform,
+            scale: platform == TargetPlatform.windows ? 1 : scale);
+        var confirms = 0;
+        const title = '确认删除选中的本地设备记录吗？Confirm local device removal.';
+        deleteConfirmDialog(() async => confirms++, title);
+        await tester.pumpAndSettle();
+        final apple = platform == TargetPlatform.iOS;
+        expect(find.byType(CupertinoAlertDialog),
+            apple ? findsOneWidget : findsNothing);
+        expect(find.byType(AlertDialog), apple ? findsNothing : findsOneWidget);
+        if (apple) {
+          final actions = find.byType(CupertinoDialogAction);
+          expect(actions, findsNWidgets(2));
+          expect(
+              tester
+                  .widget<CupertinoDialogAction>(actions.first)
+                  .isDefaultAction,
+              isTrue);
+          expect(
+              tester
+                  .widget<CupertinoDialogAction>(actions.last)
+                  .isDestructiveAction,
+              isTrue);
+          final cancel = tester.getRect(actions.first);
+          final ok = tester.getRect(actions.last);
+          expect(cancel.height, greaterThanOrEqualTo(44));
+          expect(ok.height, greaterThanOrEqualTo(44));
+        }
+        // The original overlay is modal: tapping outside cannot delete or dismiss.
+        await tester.tapAt(const Offset(2, 2));
+        await tester.pumpAndSettle();
+        expect(find.text(title), findsOneWidget);
+        expect(confirms, 0);
+        await capture(
+            tester, 'apple-confirm-${platform.name}-${width.toInt()}-$scale');
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+        expect(confirms, 0);
+        expect(find.text(title), findsNothing);
+        deleteConfirmDialog(() async => confirms++, title);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+        expect(confirms, 1);
+        expect(find.text(title), findsNothing);
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+
+  for (final mode in [ThemeMode.light, ThemeMode.dark]) {
+    testWidgets('neutral ordinary dialog headings and text actions $mode',
+        (tester) async {
+      await mount(tester, const Size(390, 844), mode,
+          platform: TargetPlatform.android);
+      var cancelled = 0;
+      var submitted = 0;
+      renameDialog(
+          oldName: 'Illustrative local device name',
+          onSubmit: (_) => submitted++,
+          onCancel: () => cancelled++);
+      await tester.pumpAndSettle();
+      final icon = find.byWidgetPredicate(
+          (w) => w is ZZDeskIcon && w.glyph == ZZDeskGlyph.edit);
+      expect(icon, findsOneWidget);
+      final glyph = tester.widget<ZZDeskIcon>(icon);
+      expect(glyph.color,
+          mode == ThemeMode.dark ? AppColors.darkText : AppColors.lightText);
+      final actions = find.byType(AppButton);
+      expect(actions, findsNWidgets(2));
+      for (final item in actions.evaluate()) {
+        final action = item.widget as AppButton;
+        expect(action.icon, isNull,
+            reason: 'Ordinary text labels need no redundant glyphs');
+      }
+      final field = find.byType(TextField);
+      verifySingleLine(tester, field);
+      expect(tester.getSize(field).width, greaterThanOrEqualTo(320));
+      await capture(tester, 'chatgpt-neutral-rename-${mode.name}');
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(cancelled, 1);
+      expect(submitted, 0);
+      expect(tester.takeException(), isNull);
+
+      deleteConfirmDialog(
+          () async => submitted++, 'Confirm local record removal?');
+      await tester.pumpAndSettle();
+      final trash = find.byWidgetPredicate(
+          (w) => w is ZZDeskIcon && w.glyph == ZZDeskGlyph.trash);
+      expect(trash, findsOneWidget);
+      expect(tester.widget<ZZDeskIcon>(trash).color,
+          mode == ThemeMode.dark ? AppColors.darkError : AppColors.lightError);
+      await capture(tester, 'chatgpt-neutral-delete-${mode.name}');
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(submitted, 0);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('security confirmation keeps original non-Cupertino shell on iOS',
+      (tester) async {
+    await mount(tester, const Size(390, 844), ThemeMode.light,
+        platform: TargetPlatform.iOS, scale: 1.3);
+    var confirms = 0;
+    CommonConfirmDialog(gFFI.dialogManager,
+        'Confirm security configuration change?', () => confirms++);
+    await tester.pumpAndSettle();
+    expect(find.byType(CupertinoAlertDialog), findsNothing);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    await tester.tapAt(const Offset(2, 2));
+    await tester.pumpAndSettle();
+    expect(find.text('Confirm security configuration change?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(confirms, 0);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
       'trusted device table retains readable size and selection on mobile',

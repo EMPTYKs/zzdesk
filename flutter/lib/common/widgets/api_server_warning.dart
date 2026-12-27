@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:zzdesk/common/widgets/brand_icon.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
 import 'package:zzdesk/models/platform_model.dart';
 
 String _resolveApiServer({required String api, required String custom}) {
@@ -59,12 +61,22 @@ class ApiServerWarning extends StatelessWidget {
         if (!shouldWarnApiServer(effectiveApiServer)) {
           return const SizedBox.shrink();
         }
-        return Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: Text(
-            controller.text.trim().isEmpty ? emptyMessage : message,
-            style: TextStyle(color: Colors.orange.shade700),
-          ),
+        final warningColor = AppColors.warning(context);
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: ZZDeskIcon(ZZDeskGlyph.warning,
+                  size: 16, color: warningColor),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+                child: Text(
+              controller.text.trim().isEmpty ? emptyMessage : message,
+              style: TextStyle(color: warningColor),
+            )),
+          ],
         );
       },
     );

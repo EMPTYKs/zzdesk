@@ -10,6 +10,7 @@ import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:zzdesk/common/widgets/brand_icon.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_breadcrumb/flutter_breadcrumb.dart';
 import 'package:zzdesk/desktop/widgets/list_search_action_listener.dart';
@@ -180,7 +181,7 @@ class _FileManagerPageState extends State<FileManagerPage>
     return Overlay(key: _overlayKeyState.key, initialEntries: [
       OverlayEntry(builder: (_) {
         return willPopScope(Scaffold(
-          backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+          backgroundColor: MyTheme.workspace(context),
           body: Row(
             children: [
               if (!isWeb)
@@ -214,14 +215,7 @@ class _FileManagerPageState extends State<FileManagerPage>
   }
 
   Widget generateCard(Widget child) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Theme.of(context).dividerColor),
-      ),
-      child: child,
-    );
+    return AppCard(child: child);
   }
 
   /// transfer status list
@@ -396,26 +390,10 @@ class _FileManagerPageState extends State<FileManagerPage>
             () => jobController.jobTable.isEmpty
                 ? generateCard(
                     Center(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          ZZDeskIcon(ZZDeskGlyph.swap,
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurfaceVariant,
-                                  size: 40)
-                              .paddingOnly(bottom: 10),
-                          Text(
-                            translate("No transfers in progress"),
-                            textAlign: TextAlign.center,
-                            textScaler: TextScaler.linear(1.20),
-                            style: TextStyle(
-                                color:
-                                    Theme.of(context).tabBarTheme.labelColor),
-                          ),
-                        ],
-                      ),
-                    ),
+                        child: AppEmptyState(
+                      message: translate("No transfers in progress"),
+                      icon: ZZDeskGlyph.swap,
+                    )),
                   )
                 : statusListView(jobController.jobTable),
           )),
@@ -500,14 +478,9 @@ class _FileManagerViewState extends State<FileManagerView> {
   @override
   Widget build(BuildContext context) {
     _handleColumnPorportions();
-    return Container(
+    return AppCard(
       margin: const EdgeInsets.all(10),
       padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Theme.of(context).dividerColor),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -615,10 +588,14 @@ class _FileManagerViewState extends State<FileManagerView> {
                                   );
                                 }
                               })),
-                      Text(isLocal
-                              ? translate("Local Computer")
-                              : translate("Remote Computer"))
-                          .marginOnly(left: 8.0)
+                      Flexible(
+                        child: Text(
+                                isLocal
+                                    ? translate("Local Computer")
+                                    : translate("Remote Computer"),
+                                style: Theme.of(context).textTheme.titleSmall)
+                            .marginOnly(left: 10.0),
+                      )
                     ],
                   ),
                   preferredSize: Size(double.infinity, 48))
@@ -663,10 +640,9 @@ class _FileManagerViewState extends State<FileManagerView> {
                   padding: const EdgeInsets.symmetric(horizontal: 3.0),
                   child: Container(
                     decoration: BoxDecoration(
-                      color: Theme.of(context).cardColor,
-                      borderRadius: BorderRadius.all(
-                        Radius.circular(8.0),
-                      ),
+                      color: MyTheme.workspace(context),
+                      borderRadius: BorderRadius.circular(AppRadius.control),
+                      border: Border.all(color: MyTheme.separator(context)),
                     ),
                     child: Padding(
                       padding: EdgeInsets.symmetric(vertical: 2.5),
@@ -1036,7 +1012,12 @@ class _FileManagerViewState extends State<FileManagerView> {
               )
               .expand((i) => i)
               .toList(),
-          elevation: 8,
+          elevation: 3,
+          color: MyTheme.surface(context),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadius.control),
+            side: BorderSide(color: MyTheme.separator(context)),
+          ),
         ),
         child: _FileToolIcon(ZZDeskGlyph.more,
             color: Theme.of(context).tabBarTheme.labelColor),
@@ -1165,9 +1146,8 @@ class _FileManagerViewState extends State<FileManagerView> {
             child: Obx(() => Container(
                 decoration: BoxDecoration(
                   color: selectedItems.items.contains(entry)
-                      ? Color.alphaBlend(MyTheme.accent.withOpacity(0.12),
-                          Theme.of(context).colorScheme.surface)
-                      : Theme.of(context).colorScheme.surface,
+                      ? MyTheme.activeTint(context)
+                      : MyTheme.surface(context),
                   borderRadius: BorderRadius.circular(8),
                   border: rightClickEntry.value == entry
                       ? Border.all(
@@ -1300,7 +1280,7 @@ class _FileManagerViewState extends State<FileManagerView> {
                                     sizeStr,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                        fontSize: 10,
+                                        fontSize: 12,
                                         color:
                                             selectedItems.items.contains(entry)
                                                 ? Theme.of(context)
@@ -1733,7 +1713,13 @@ class _FileManagerViewState extends State<FileManagerView> {
                     mod_menu.showMenu(
                         context: context,
                         position: RelativeRect.fromLTRB(x, y, x, y),
-                        elevation: 4,
+                        elevation: 3,
+                        color: MyTheme.surface(context),
+                        shape: RoundedRectangleBorder(
+                          borderRadius:
+                              BorderRadius.circular(AppRadius.control),
+                          side: BorderSide(color: MyTheme.separator(context)),
+                        ),
                         items: menuItems
                             .map((e) => e.build(
                                 context,

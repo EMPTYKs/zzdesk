@@ -1,5 +1,7 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
+import 'package:zzdesk/common/widgets/brand_icon.dart';
 import 'package:zzdesk/mobile/pages/server_page.dart';
 import 'package:zzdesk/mobile/pages/settings_page.dart';
 import 'package:zzdesk/web/settings_page.dart';
@@ -57,7 +59,10 @@ class HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     final current = _pages.elementAt(_selectedIndex);
     return MobileHomeShell(
-      title: appTitle(),
+      title: MobileHomeBrandTitle(
+          name: current is ConnectionPage
+              ? translate('Control Remote Desktop')
+              : current.title),
       appBarActions: current.appBarActions,
       navigationKey: navigationBarKey,
       items: _pages
@@ -67,17 +72,17 @@ class HomePageState extends State<HomePage> {
       currentIndex: _selectedIndex,
       onSelect: (index) => setState(() => _selectedIndex = index),
       isSettings: current is SettingsPage,
+      ownsIosLargeTitle: current is SettingsPage,
+      isConnection: current is ConnectionPage,
       body: current,
     );
   }
-
-  Widget appTitle() => MobileHomeBrandTitle(name: bind.mainGetAppNameSync());
 }
 
 /// The ordinary mobile Home shell, separate from page-specific FFI.
 /// Selection ownership remains with HomePageState. Only the first tab can
 /// leave Home with system Back; other tabs return to the first tab instead.
-class MobileHomeShell extends StatelessWidget {
+class MobileHomeShell extends StatefulWidget {
   const MobileHomeShell({
     super.key,
     required this.title,
@@ -88,6 +93,8 @@ class MobileHomeShell extends StatelessWidget {
     required this.body,
     this.appBarActions,
     this.navigationKey,
+    this.ownsIosLargeTitle = false,
+    this.isConnection = false,
   });
 
   final Widget title;
@@ -95,63 +102,421 @@ class MobileHomeShell extends StatelessWidget {
   final int currentIndex;
   final ValueChanged<int> onSelect;
   final bool isSettings;
+  final bool ownsIosLargeTitle;
+  final bool isConnection;
   final Widget body;
   final List<Widget>? appBarActions;
   final Key? navigationKey;
 
   @override
+  State<MobileHomeShell> createState() => _MobileHomeShellState();
+}
+
+class _MobileHomeShellState extends State<MobileHomeShell> {
+  bool expanded = false;
+
+  @override
   Widget build(BuildContext context) {
-    return PopScope<Object?>(
-      canPop: currentIndex == 0,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && currentIndex != 0) onSelect(0);
-      },
-      child: Scaffold(
-        appBar:
-            mobileBrandAppBar(context, title: title, actions: appBarActions),
-        bottomNavigationBar: items.length < 2
-            ? null
-            : MobileHomeNavigation(
-                navigationKey: navigationKey,
-                items: items,
-                currentIndex: currentIndex,
-                onTap: onSelect,
+    return LayoutBuilder(builder: (context, constraints) {
+      final width = constraints.maxWidth;
+      final height = constraints.maxHeight;
+      final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+      // Never hide labels or compress the active page to fit a sidebar.
+      final rail = widget.items.length > 1 &&
+          textScale <= 1.3 &&
+          height >= 400 &&
+          (width >= AppBreakpoints.medium || (width >= 720 && width > height));
+      final canExpand = width >= 760;
+      final wideRail = rail && canExpand && expanded;
+      return PopScope<Object?>(
+        canPop: widget.currentIndex == 0,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop && widget.currentIndex != 0) widget.onSelect(0);
+        },
+        child: Scaffold(
+          backgroundColor: AppColors.workspace(context),
+          appBar:
+              widget.ownsIosLargeTitle && mobileIosLargeTitleEnabled(context)
+                  ? null
+                  : widget.isConnection
+                      ? mobileConnectionAppBar(context,
+                          title: widget.title, actions: widget.appBarActions)
+                      : mobileBrandAppBar(context,
+                          title: widget.title, actions: widget.appBarActions),
+          bottomNavigationBar: widget.items.length < 2 || rail
+              ? null
+              : MobileHomeNavigation(
+                  navigationKey: widget.navigationKey,
+                  items: widget.items,
+                  currentIndex: widget.currentIndex,
+                  onTap: widget.onSelect,
+                ),
+          body: Row(children: [
+            rail
+                ? MobileHomeRail(
+                    key: widget.navigationKey,
+                    items: widget.items,
+                    currentIndex: widget.currentIndex,
+                    onSelect: widget.onSelect,
+                    expanded: wideRail,
+                    onExpand: canExpand
+                        ? () => setState(() => expanded = !expanded)
+                        : null,
+                  )
+                : const SizedBox.shrink(),
+            Expanded(child: LayoutBuilder(builder: (context, constraints) {
+              // Keep settings readable within the content column. All device
+              // and sharing views retain the full remaining layout width.
+              return Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                      maxWidth: widget.isSettings ? 720 : constraints.maxWidth),
+                  child: SizedBox(
+                      width: double.infinity,
+                      height: double.infinity,
+                      child: MobileHomeLayout(
+                          compact: !rail,
+                          child: Semantics(
+                            container: widget.isConnection,
+                            explicitChildNodes: widget.isConnection,
+                            label: widget.isConnection &&
+                                    widget.title is MobileHomeBrandTitle
+                                ? (widget.title as MobileHomeBrandTitle).name
+                                : null,
+                            child: widget.body,
+                          ))),
+                ),
+              );
+            })),
+          ]),
+        ),
+      );
+    });
+  }
+}
+
+/// Keep responsive chrome decisions in one place, including where the existing
+/// connection-page search is presented. The body stays in the same subtree.
+class MobileHomeLayout extends InheritedWidget {
+  const MobileHomeLayout(
+      {super.key, required this.compact, required super.child});
+  final bool compact;
+  static bool isCompact(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<MobileHomeLayout>()?.compact ??
+      true;
+  @override
+  bool updateShouldNotify(MobileHomeLayout oldWidget) =>
+      compact != oldWidget.compact;
+}
+
+/// A compact, accessible tablet sidebar without duplicating bottom navigation.
+/// The same real available page items and callbacks drive both presentations.
+class MobileHomeRail extends StatelessWidget {
+  const MobileHomeRail(
+      {super.key,
+      required this.items,
+      required this.currentIndex,
+      required this.onSelect,
+      required this.expanded,
+      this.onExpand});
+  final List<BottomNavigationBarItem> items;
+  final int currentIndex;
+  final ValueChanged<int> onSelect;
+  final bool expanded;
+  final VoidCallback? onExpand;
+
+  @override
+  Widget build(BuildContext context) {
+    final ink = AppColors.navigationInk(context);
+    final localizations = MaterialLocalizations.of(context);
+    return AnimatedContainer(
+      duration: AppAnimation.duration(context),
+      curve: AppAnimation.curve,
+      width: expanded ? 160 : 72,
+      clipBehavior: Clip.hardEdge,
+      decoration: BoxDecoration(
+        color: AppColors.surface(context),
+        border: BorderDirectional(
+            end: BorderSide(color: AppColors.separator(context))),
+      ),
+      child: SafeArea(
+        top: false,
+        bottom: true,
+        child: Material(
+          color: Colors.transparent,
+          child:
+              ListView(padding: const EdgeInsets.all(AppSpacing.sm), children: [
+            if (onExpand != null)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: IconButton(
+                  key: const ValueKey('mobile-home-rail-toggle'),
+                  onPressed: onExpand,
+                  tooltip: expanded
+                      ? localizations.expandedIconTapHint
+                      : localizations.collapsedIconTapHint,
+                  icon: AppIcons.glyph(
+                    expanded ==
+                            (Directionality.of(context) == TextDirection.ltr)
+                        ? ZZDeskGlyph.chevronLeft
+                        : ZZDeskGlyph.chevronRight,
+                    size: AppIcons.regular,
+                  ),
+                  color: AppColors.secondaryText(context),
+                ),
               ),
-        body: LayoutBuilder(builder: (context, constraints) {
-          // Keep settings readable on tablets; connection devices and sharing
-          // still use the full available width, and phones stay unchanged.
-          if (!isSettings || constraints.maxWidth < 768) return body;
-          return Align(
-            alignment: Alignment.topCenter,
-            child: SizedBox(width: 720, child: body),
-          );
-        }),
+            for (var i = 0; i < items.length; i++)
+              Padding(
+                  padding: const EdgeInsets.only(top: AppSpacing.xs),
+                  child: Semantics(
+                    selected: i == currentIndex,
+                    button: true,
+                    label: items[i].label,
+                    onTap: () => onSelect(i),
+                    child: ExcludeSemantics(
+                        child: Tooltip(
+                      message: items[i].label ?? '',
+                      child: InkWell(
+                        key: ValueKey('mobile-home-rail-item-$i'),
+                        borderRadius: BorderRadius.circular(AppRadius.control),
+                        onTap: () => onSelect(i),
+                        child: Ink(
+                          decoration: BoxDecoration(
+                            color: i == currentIndex
+                                ? AppColors.activeTint(context)
+                                : null,
+                            borderRadius:
+                                BorderRadius.circular(AppRadius.control),
+                          ),
+                          child: SizedBox(
+                            height: AppSpacing.touchAndroid,
+                            child:
+                                LayoutBuilder(builder: (context, constraints) {
+                              // During animation, don't lay out labels before enough room exists.
+                              final showLabel =
+                                  expanded && constraints.maxWidth >= 140;
+                              return Row(
+                                  mainAxisAlignment: showLabel
+                                      ? MainAxisAlignment.start
+                                      : MainAxisAlignment.center,
+                                  children: [
+                                    SizedBox(
+                                        width: 48,
+                                        child: IconTheme.merge(
+                                          data: IconThemeData(
+                                              size: AppIcons.large,
+                                              color: i == currentIndex
+                                                  ? ink
+                                                  : AppColors.secondaryText(
+                                                      context)),
+                                          child: Center(
+                                              child: i == currentIndex
+                                                  ? items[i].activeIcon
+                                                  : items[i].icon),
+                                        )),
+                                    if (showLabel)
+                                      Expanded(
+                                          child: Text(
+                                        items[i].label ?? '',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                            fontSize: AppTypography.body,
+                                            fontWeight: AppTypography.medium,
+                                            color: i == currentIndex
+                                                ? ink
+                                                : AppColors.secondaryText(
+                                                    context)),
+                                      )),
+                                  ]);
+                            }),
+                          ),
+                        ),
+                      ),
+                    )),
+                  )),
+          ]),
+        ),
       ),
     );
   }
 }
 
-/// Mobile-only review tokens; no effect on native desktop or remote canvas.
-Color mobileBrandSurface(BuildContext context) =>
-    Theme.of(context).brightness == Brightness.dark
-        ? const Color(0xFF18191E)
-        : Colors.white;
+/// Compact Android and iOS top-level pages use Apple's actual scroll-collapsing title.
+/// Very large accessibility text uses the readable existing header and body
+/// title instead of Cupertino's fixed-height large title bar.
+bool mobileIosLargeTitleEnabled(BuildContext context) =>
+    (Theme.of(context).platform == TargetPlatform.iOS ||
+        Theme.of(context).platform == TargetPlatform.android) &&
+    MediaQuery.sizeOf(context).width < AppBreakpoints.compact &&
+    MediaQuery.textScalerOf(context).scale(AppTypography.iosLargeTitle) <=
+        AppTypography.iosLargeTitle * 1.3;
 
-Color mobileBrandLine(BuildContext context) =>
-    Theme.of(context).brightness == Brightness.dark
-        ? const Color(0xFF363840)
-        : const Color(0xFFD6D8DE);
+/// A real Cupertino sliver, not a fixed oversized title. There is no second
+/// navigation route or duplicate scroll view, and the original action widgets
+/// stay mounted in the trailing area.
+class MobileIosLargeTitle extends StatelessWidget {
+  const MobileIosLargeTitle(
+      {super.key, required this.title, this.actions = const []});
+  final String title;
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    if (Theme.of(context).platform == TargetPlatform.android) {
+      final top = MediaQuery.paddingOf(context).top;
+      return SliverPersistentHeader(
+        pinned: true,
+        delegate: _AndroidLargeTitleHeader(title, actions, top),
+      );
+    }
+    return CupertinoSliverNavigationBar(
+      automaticallyImplyLeading: false,
+      transitionBetweenRoutes: false,
+      alwaysShowMiddle: false,
+      middle: Text(title,
+          key: const ValueKey('mobile-ios-inline-title'),
+          style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurface,
+              fontWeight: AppTypography.medium),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis),
+      largeTitle: Text(title,
+          key: const ValueKey('mobile-ios-expanded-title'),
+          style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurface,
+              fontSize: AppTypography.iosLargeTitle,
+              fontWeight: AppTypography.medium),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis),
+      trailing: actions.isEmpty
+          ? null
+          : Row(mainAxisSize: MainAxisSize.min, children: actions),
+      backgroundColor: AppColors.surface(context),
+      border: Border(
+          bottom: BorderSide(color: AppColors.separator(context), width: .5)),
+      brightness: Theme.of(context).brightness,
+      stretch: false,
+    );
+  }
+}
+
+/// Same uncluttered large-title rhythm, with a full Android 48dp action
+/// target and its own status-bar inset. No route or Back behavior is changed.
+class _AndroidLargeTitleHeader extends SliverPersistentHeaderDelegate {
+  const _AndroidLargeTitleHeader(this.title, this.actions, this.top);
+  final String title;
+  final List<Widget> actions;
+  final double top;
+  static const _extension = 52.0;
+
+  @override
+  double get minExtent => top + AppSpacing.touchAndroid;
+  @override
+  double get maxExtent => minExtent + _extension;
+
+  @override
+  Widget build(
+      BuildContext context, double shrinkOffset, bool overlapsContent) {
+    final collapsed = shrinkOffset >= _extension - 1;
+    final ink = Theme.of(context).colorScheme.onSurface;
+    final duration = AppAnimation.duration(context);
+    return Material(
+      color: AppColors.surface(context),
+      child: ClipRect(
+        child: Stack(children: [
+          Positioned(
+            top: actions.isEmpty ? top + AppSpacing.xl : minExtent,
+            left: AppSpacing.lg,
+            right: AppSpacing.lg,
+            height: _extension,
+            child: ExcludeSemantics(
+              excluding: collapsed,
+              child: AnimatedOpacity(
+                opacity: collapsed ? 0 : 1,
+                duration: duration,
+                child: Text(
+                  title,
+                  key: const ValueKey('mobile-ios-expanded-title'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: ink,
+                    fontSize: AppTypography.iosLargeTitle,
+                    fontWeight: AppTypography.medium,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            top: top,
+            left: 0,
+            right: 0,
+            height: AppSpacing.touchAndroid,
+            child: Stack(alignment: Alignment.center, children: [
+              Padding(
+                padding: EdgeInsets.symmetric(
+                    horizontal: actions.length * AppSpacing.touchAndroid + 8),
+                child: ExcludeSemantics(
+                  excluding: !collapsed,
+                  child: AnimatedOpacity(
+                    opacity: collapsed ? 1 : 0,
+                    duration: duration,
+                    child: Text(
+                      title,
+                      key: const ValueKey('mobile-ios-inline-title'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: ink,
+                        fontSize: AppTypography.iosInlineTitle,
+                        fontWeight: AppTypography.medium,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              if (actions.isNotEmpty)
+                Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: Row(mainAxisSize: MainAxisSize.min, children: actions),
+                ),
+            ]),
+          ),
+          if (collapsed || overlapsContent)
+            Positioned(
+                bottom: 0,
+                left: 0,
+                right: 0,
+                child: Divider(
+                    height: .5,
+                    thickness: .5,
+                    color: AppColors.separator(context))),
+        ]),
+      ),
+    );
+  }
+
+  @override
+  bool shouldRebuild(covariant _AndroidLargeTitleHeader oldDelegate) =>
+      oldDelegate.title != title ||
+      oldDelegate.top != top ||
+      oldDelegate.actions != actions;
+}
+
+/// Mobile-only review tokens; no effect on native desktop or remote canvas.
+Color mobileBrandSurface(BuildContext context) => AppColors.surface(context);
+
+Color mobileBrandLine(BuildContext context) => AppColors.separator(context);
 
 Color mobileBrandMuted(BuildContext context) =>
-    Theme.of(context).brightness == Brightness.dark
-        ? const Color(0xFFB0B5BF)
-        : const Color(0xFF70747D);
+    AppColors.secondaryText(context);
 
-/// Shared mobile action/selection ink; the original light/dark values are retained.
+/// Shared mobile action/selection ink, from the central design system.
 Color mobileBrandActionColor(BuildContext context) =>
-    Theme.of(context).brightness == Brightness.dark
-        ? const Color(0xFF72AFFF)
-        : MyTheme.brandAction;
+    AppColors.accentText(context);
 
 /// Restrained native feedback, limited to non-session mobile controls.
 ThemeData mobileBrandInteractionTheme(BuildContext context) {
@@ -165,13 +530,15 @@ ThemeData mobileBrandInteractionTheme(BuildContext context) {
     popupMenuTheme: theme.popupMenuTheme.copyWith(
       color: mobileBrandSurface(context),
       surfaceTintColor: Colors.transparent,
-      elevation: 3,
-      shadowColor: Colors.black.withOpacity(0.15),
+      elevation: AppElevation.overlay,
+      shadowColor: AppColors.isDark(context)
+          ? AppElevation.darkShadow
+          : AppElevation.lightShadow,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(AppRadius.menu),
         side: BorderSide(color: mobileBrandLine(context)),
       ),
-      menuPadding: const EdgeInsets.symmetric(vertical: 4),
+      menuPadding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
     ),
   );
 }
@@ -185,15 +552,19 @@ WidgetStateProperty<Color?> mobileBrandOverlay(Color color) =>
       return Colors.transparent;
     });
 ButtonStyle mobileBrandDangerButton(BuildContext context) {
-  final color = Theme.of(context).brightness == Brightness.dark
-      ? const Color(0xFFFFA0A0)
-      : const Color(0xFFB42318);
+  final color =
+      AppColors.isDark(context) ? AppColors.darkError : AppColors.lightError;
   return OutlinedButton.styleFrom(
     foregroundColor: color,
     side: BorderSide(color: color.withOpacity(0.40)),
-    minimumSize: const Size(0, 44),
-    padding: const EdgeInsets.symmetric(horizontal: 12),
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+    minimumSize: Size(
+        0,
+        Theme.of(context).platform == TargetPlatform.android
+            ? AppSpacing.touchAndroid
+            : AppSpacing.touchIOS),
+    padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
+    shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.control)),
   ).copyWith(overlayColor: mobileBrandOverlay(color));
 }
 
@@ -203,38 +574,47 @@ AppBar mobileBrandAppBar(
   List<Widget>? actions,
 }) =>
     AppBar(
-      toolbarHeight: 64,
+      toolbarHeight: 56,
       centerTitle: false,
-      titleSpacing: 20,
+      titleSpacing: AppSpacing.lg,
       backgroundColor: mobileBrandSurface(context),
       foregroundColor: Theme.of(context).colorScheme.onSurface,
-      elevation: 0,
+      elevation: AppElevation.surface,
       shape: Border(bottom: BorderSide(color: mobileBrandLine(context))),
       title: title,
       actions: actions,
     );
 
-/// Product logo and title; OS/session windows retain their own native titles.
+/// Native connection home is deliberately titleless. Without an actual
+/// toolbar action, the zero-height toolbar still owns the system status inset
+/// and overlay style, but reserves no empty row in the page.
+AppBar mobileConnectionAppBar(BuildContext context,
+        {required Widget title, List<Widget>? actions}) =>
+    AppBar(
+      key: const ValueKey('mobile-connection-header'),
+      automaticallyImplyLeading: false,
+      toolbarHeight: actions?.isNotEmpty == true ? AppSpacing.touchAndroid : 0,
+      backgroundColor: AppColors.workspace(context),
+      foregroundColor: Theme.of(context).colorScheme.onSurface,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      actions: actions,
+    );
+
+/// Plain page title; OS/session windows retain their own native titles.
 class MobileHomeBrandTitle extends StatelessWidget {
   const MobileHomeBrandTitle({super.key, required this.name});
   final String name;
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        SvgPicture.asset('assets/icon.svg', width: 32, height: 32),
-        const SizedBox(width: 8),
-        Flexible(
-          child: Text(
-            name,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-                fontSize: 19, color: Theme.of(context).colorScheme.onSurface),
-          ),
-        )
-      ],
+    return Text(
+      name,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+          fontSize: AppTypography.title,
+          fontWeight: AppTypography.medium,
+          color: Theme.of(context).colorScheme.onSurface),
     );
   }
 }
@@ -256,25 +636,165 @@ class MobileHomeNavigation extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      foregroundDecoration: BoxDecoration(
-        border: Border(top: BorderSide(color: mobileBrandLine(context))),
+    final theme = Theme.of(context);
+    final ink = AppColors.navigationInk(context);
+    if (theme.platform == TargetPlatform.iOS ||
+        theme.platform == TargetPlatform.android) {
+      return MobileFloatingTabBar(
+        key: navigationKey,
+        items: items,
+        currentIndex: currentIndex,
+        onTap: onTap,
+      );
+    }
+    return BottomNavigationBar(
+      key: navigationKey,
+      items: items,
+      currentIndex: currentIndex,
+      type: BottomNavigationBarType.fixed,
+      backgroundColor: mobileBrandSurface(context),
+      selectedItemColor: ink,
+      unselectedItemColor: mobileBrandMuted(context),
+      elevation: AppElevation.surface,
+      selectedFontSize: AppTypography.caption,
+      unselectedFontSize: AppTypography.caption,
+      onTap: onTap,
+    );
+  }
+}
+
+/// Compact mobile tabs are icon-only, with one animated neutral selection
+/// pill over the existing page surface. The labels remain in the semantics.
+/// No overlay covers scrolling content or the remote canvas.
+class MobileFloatingTabBar extends StatelessWidget {
+  const MobileFloatingTabBar(
+      {super.key,
+      required this.items,
+      required this.currentIndex,
+      required this.onTap});
+
+  final List<BottomNavigationBarItem> items;
+  final int currentIndex;
+  final ValueChanged<int> onTap;
+
+  Widget _icon(BottomNavigationBarItem item, bool selected) {
+    final icon = selected ? item.activeIcon : item.icon;
+    if (icon is! ZZDeskIcon) return icon;
+    final glyph = selected
+        ? switch (icon.glyph) {
+            ZZDeskGlyph.connection => ZZDeskGlyph.connectionActive,
+            ZZDeskGlyph.share => ZZDeskGlyph.shareActive,
+            ZZDeskGlyph.settings => ZZDeskGlyph.settingsActive,
+            _ => icon.glyph,
+          }
+        : icon.glyph;
+    return ZZDeskIcon(glyph, size: 24);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final minimum = Theme.of(context).platform == TargetPlatform.iOS
+        ? AppSpacing.touchIOS
+        : AppSpacing.touchAndroid;
+    final height = minimum < 48 ? 48.0 : minimum;
+    final duration = AppAnimation.duration(context, standardMotion: true);
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.lg, vertical: AppSpacing.xs),
+        child: Align(
+          alignment: Alignment.bottomCenter,
+          heightFactor: 1,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: items.length * 84.0),
+            child: SizedBox(
+              height: height,
+              child: Material(
+                key: const ValueKey('mobile-home-tab-capsule'),
+                color: AppColors.workspace(context),
+                child: LayoutBuilder(builder: (context, constraints) {
+                  final itemWidth = constraints.maxWidth / items.length;
+                  final indicatorWidth = itemWidth < 64 ? itemWidth : 64.0;
+                  return Stack(
+                    children: [
+                      AnimatedPositionedDirectional(
+                        duration: duration,
+                        curve: AppAnimation.curve,
+                        start: currentIndex * itemWidth +
+                            (itemWidth - indicatorWidth) / 2,
+                        top: (height - 40) / 2,
+                        width: indicatorWidth,
+                        height: 40,
+                        child: IgnorePointer(
+                          child: DecoratedBox(
+                            key: const ValueKey('mobile-home-tab-indicator'),
+                            decoration: ShapeDecoration(
+                              shape: const StadiumBorder(),
+                              color: AppColors.activeTint(context),
+                            ),
+                          ),
+                        ),
+                      ),
+                      Row(children: [
+                        for (var i = 0; i < items.length; i++)
+                          Expanded(
+                            child: Semantics(
+                              container: true,
+                              excludeSemantics: true,
+                              button: true,
+                              onTap: () => onTap(i),
+                              selected: i == currentIndex,
+                              label: items[i].label,
+                              child: InkWell(
+                                key: ValueKey('mobile-home-tab-item-$i'),
+                                excludeFromSemantics: true,
+                                customBorder: const StadiumBorder(),
+                                onTap: () => onTap(i),
+                                hoverColor: Colors.transparent,
+                                splashFactory: NoSplash.splashFactory,
+                                highlightColor: Colors.transparent,
+                                child: SizedBox.expand(
+                                  child: Center(
+                                    child: TweenAnimationBuilder<Color?>(
+                                      duration: duration,
+                                      curve: AppAnimation.curve,
+                                      tween: ColorTween(
+                                          end: i == currentIndex
+                                              ? AppColors.navigationInk(context)
+                                              : AppColors.secondaryText(
+                                                  context)),
+                                      builder: (context, color, child) =>
+                                          IconTheme(
+                                        data: IconThemeData(
+                                            size: AppIcons.regular,
+                                            color: color),
+                                        child: child!,
+                                      ),
+                                      child: SizedBox(
+                                        key:
+                                            ValueKey('mobile-home-tab-icon-$i'),
+                                        height: 24,
+                                        width: 24,
+                                        child: Center(
+                                            child: _icon(
+                                                items[i], i == currentIndex)),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ]),
+                    ],
+                  );
+                }),
+              ),
+            ),
+          ),
+        ),
       ),
-      child: Theme(
-          data: mobileBrandInteractionTheme(context),
-          child: BottomNavigationBar(
-            key: navigationKey,
-            items: items,
-            currentIndex: currentIndex,
-            type: BottomNavigationBarType.fixed,
-            backgroundColor: mobileBrandSurface(context),
-            selectedItemColor: mobileBrandActionColor(context),
-            unselectedItemColor: mobileBrandMuted(context),
-            elevation: 0,
-            selectedFontSize: 11,
-            unselectedFontSize: 11,
-            onTap: onTap,
-          )),
     );
   }
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -48,6 +49,27 @@ class RawKeyFocusScope extends StatelessWidget {
                 : (FocusNode node, KeyEvent event) =>
                     inputModel.handleKeyEvent(event),
             child: child));
+  }
+}
+
+/// Coalesce canvas orientation redraws without changing the existing 200ms
+/// settling time. Rebuilds while reconnecting must not queue multiple resets.
+class RemoteOrientationChange {
+  Orientation? _latest;
+  Timer? _timer;
+  void update(Orientation orientation, VoidCallback refresh) {
+    if (_latest == orientation) return;
+    _latest = orientation;
+    _timer?.cancel();
+    _timer = Timer(const Duration(milliseconds: 200), () {
+      _timer = null;
+      refresh();
+    });
+  }
+
+  void dispose() {
+    _timer?.cancel();
+    _timer = null;
   }
 }
 
@@ -518,18 +540,28 @@ class _RawTouchGestureDetectorRegionState
     }
   }
 
+  void onThreeFingerVerticalDragStart(DragStartDetails _) {
+    _mouseScrollIntegral = 0;
+  }
+
   get onThreeFingerVerticalDragUpdate => ffi.ffiModel.isPeerAndroid
       ? null
-      : (d) {
+      : (DragUpdateDetails d) {
+          if (!d.delta.dy.isFinite) return;
           _mouseScrollIntegral += d.delta.dy / 4;
-          if (_mouseScrollIntegral > 1) {
-            inputModel.scroll(1);
-            _mouseScrollIntegral = 0;
-          } else if (_mouseScrollIntegral < -1) {
-            inputModel.scroll(-1);
-            _mouseScrollIntegral = 0;
+          // Preserve the existing four-DP wheel sensitivity and direction.
+          // A fast move can contain several notches; sending only +/-1 and
+          // zeroing the remainder loses most of its real travel.
+          final notches = _mouseScrollIntegral.truncate();
+          if (notches != 0) {
+            _mouseScrollIntegral -= notches;
+            inputModel.scroll(notches);
           }
         };
+
+  void onThreeFingerVerticalDragEnd(DragEndDetails _) {
+    _mouseScrollIntegral = 0;
+  }
 
   makeGestures(BuildContext context) {
     return <Type, GestureRecognizerFactory>{
@@ -586,7 +618,9 @@ class _RawTouchGestureDetectorRegionState
           ..onTwoFingerScaleStart = onTwoFingerScaleStart
           ..onTwoFingerScaleUpdate = onTwoFingerScaleUpdate
           ..onTwoFingerScaleEnd = onTwoFingerScaleEnd
-          ..onThreeFingerVerticalDragUpdate = onThreeFingerVerticalDragUpdate;
+          ..onThreeFingerVerticalDragStart = onThreeFingerVerticalDragStart
+          ..onThreeFingerVerticalDragUpdate = onThreeFingerVerticalDragUpdate
+          ..onThreeFingerVerticalDragEnd = onThreeFingerVerticalDragEnd;
       }),
     };
   }

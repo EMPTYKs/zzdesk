@@ -33,6 +33,65 @@ use tokio_tungstenite::{
 };
 use tungstenite::client::IntoClientRequest;
 
+/// Only the newly configured default DNS name gets bounded dual-family dialing.
+fn default_dns_ws_target(request: &tungstenite::handshake::client::Request) -> Option<(String, u16)> {
+    if !Config::is_using_default_server_override() {
+        return None;
+    }
+    let uri = request.uri();
+    let host = crate::config::normalize_default_server_host(uri.host()?).ok()?;
+    let port = uri.port_u16().unwrap_or(443);
+    let configured_port = Config::get_option(OPTION_WEBSOCKET_PORT)
+        .parse::<u16>().ok().filter(|p| *p > 0).unwrap_or(443);
+    if uri.scheme_str() != Some("wss")
+        || !matches!(uri.path(), "/ws/id" | "/ws/relay" | "/ws/rtc")
+        || (uri.path() == "/ws/relay" && !Config::get_option(OPTION_RELAY_SERVER).is_empty())
+        || uri.query().is_some()
+        || port != configured_port
+        || host != Config::get_default_server_override()
+        || !matches!(url::Host::parse(&host), Ok(url::Host::Domain(_))) {
+        return None;
+    }
+    Some((host, port))
+}
+
+/// Stagger at most four TCP attempts to the same DNS name, with the other
+/// address family second when available. No loser sends TLS or application
+/// data, and the caller's original absolute TCP+TLS timeout bounds the race.
+async fn connect_default_dns_tcp(host: &str, port: u16) -> io::Result<TcpStream> {
+    let resolved = tokio::net::lookup_host((host, port)).await?;
+    let mut ips: Vec<SocketAddr> = Vec::new();
+    // Retain at most two unique addresses of either family.
+    for addr in resolved {
+        if !ips.contains(&addr) && ips.iter().filter(|a| a.is_ipv4() == addr.is_ipv4()).count() < 2 {
+            ips.push(addr);
+        }
+        if ips.len() == 4 { break; }
+    }
+    if let Some(first) = ips.first().copied() {
+        if let Some(other) = ips.iter().position(|addr| addr.is_ipv4() != first.is_ipv4()) {
+            ips.swap(1, other);
+        }
+    }
+    let mut attempts = futures::stream::FuturesUnordered::new();
+    for (index, addr) in ips.into_iter().enumerate() {
+        attempts.push(async move {
+            if index != 0 {
+                tokio::time::sleep(Duration::from_millis(120 * index as u64)).await;
+            }
+            TcpStream::connect(addr).await
+        });
+    }
+    let mut last_error = io::Error::new(ErrorKind::NotFound, "No default server addresses");
+    while let Some(result) = attempts.next().await {
+        match result {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
+}
+
 /// tungstenite's own defaults. `set_max_packet_length` clamps to these, so `usize::MAX` puts the
 /// transport back exactly where it started rather than above it.
 const DEFAULT_MAX_MESSAGE_SIZE: usize = 64 << 20;
@@ -197,6 +256,14 @@ impl WsFramedStream {
             })
             .await??
             .map(Either::Right)
+        } else if let Some((host, port)) = default_dns_ws_target(&request) {
+            timeout(Duration::from_millis(ms_timeout), async {
+                let socket = connect_default_dns_tcp(&host, port).await
+                    .map_err(tungstenite::Error::Io)?;
+                // Preserve the original DNS URL/SNI and strict certificate
+                // validation. The TCP race does not authenticate losers.
+                client_async_tls_with_config(request, socket, ws_config, connector).await
+            }).await?.map(|(stream, _)| Either::Left(stream))
         } else {
             let disable_nagle = false;
             timeout(

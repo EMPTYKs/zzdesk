@@ -3,6 +3,7 @@ import 'package:settings_ui/settings_ui.dart';
 
 import '../../common.dart' show MyTheme;
 import '../../common/relay_fallback_delay.dart';
+import '../../common/widgets/app_design.dart';
 
 SettingsTile relayFallbackDelayTile({
   required String title,
@@ -68,41 +69,28 @@ class _RelayFallbackDelayDialogState extends State<_RelayFallbackDelayDialog> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final media = MediaQuery.of(context);
-    final duration = media.disableAnimations
-        ? Duration.zero
-        : const Duration(milliseconds: 140);
     ButtonStyle actionStyle({required bool primary}) {
       final foreground = primary ? Colors.white : theme.colorScheme.onSurface;
-      return TextButton.styleFrom(
-        minimumSize: const Size(64, 44),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        alignment: Alignment.center,
-        textStyle: theme.textTheme.labelLarge?.copyWith(fontSize: 14),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-        backgroundColor: primary ? MyTheme.brandAction : Colors.transparent,
-        foregroundColor: foreground,
-        side: primary ? null : BorderSide(color: theme.dividerColor),
-        disabledBackgroundColor: primary
-            ? theme.colorScheme.onSurface.withOpacity(0.08)
-            : Colors.transparent,
-        disabledForegroundColor: theme.colorScheme.onSurface.withOpacity(0.38),
-      ).copyWith(
-        animationDuration: duration,
-        overlayColor: WidgetStateProperty.resolveWith<Color?>((states) {
-          if (states.contains(WidgetState.disabled)) {
-            return Colors.transparent;
-          }
-          if (states.contains(WidgetState.pressed)) {
-            return foreground.withOpacity(0.10);
-          }
-          if (states.contains(WidgetState.focused)) {
-            return foreground.withOpacity(0.08);
-          }
-          if (states.contains(WidgetState.hovered)) {
-            return foreground.withOpacity(0.045);
-          }
-          return Colors.transparent;
-        }),
+      return MyTheme.brandButtonStates(
+        TextButton.styleFrom(
+          minimumSize: const Size(64, 44),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          alignment: Alignment.center,
+          textStyle: theme.textTheme.labelLarge?.copyWith(fontSize: 14),
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(AppRadius.control)),
+          backgroundColor: primary ? AppColors.action : Colors.transparent,
+          foregroundColor: foreground,
+          side:
+              primary ? null : BorderSide(color: AppColors.separator(context)),
+          disabledBackgroundColor: primary
+              ? theme.colorScheme.onSurface.withOpacity(0.08)
+              : Colors.transparent,
+          disabledForegroundColor: theme.disabledColor,
+        ),
+        filled: primary,
+        dark: AppColors.isDark(context),
+        reduceMotion: media.disableAnimations,
       );
     }
 
@@ -122,22 +110,12 @@ class _RelayFallbackDelayDialogState extends State<_RelayFallbackDelayDialog> {
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
         inputFormatters: [relayFallbackDelayFormatter],
         onChanged: (_) => setState(() {}),
-        decoration: InputDecoration(
+        decoration: const InputDecoration(
           hintText: relayFallbackDelayDefault,
           isDense: true,
-          constraints: const BoxConstraints(minHeight: 44),
-          contentPadding:
-              const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(7)),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(7),
-            borderSide: BorderSide(color: Theme.of(context).dividerColor),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(7),
-            borderSide: const BorderSide(color: MyTheme.accent, width: 1.5),
-          ),
-        ),
+          constraints: BoxConstraints(minHeight: 44),
+          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        ).applyDefaults(AppInput.theme(context, theme.inputDecorationTheme)),
       ),
       actions: [
         TextButton(

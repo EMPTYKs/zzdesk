@@ -5062,11 +5062,24 @@ impl Connection<'_> {
         };
 
         let msg_out = if !privacy_mode::is_privacy_mode_supported() {
-            crate::common::make_privacy_mode_msg_with_details(
-                back_notification::PrivacyModeState::PrvNotSupported,
-                "Unsupported. 1 Multi-screen is not supported. 2 Please confirm the license is activated.".to_string(),
-                impl_key,
-            )
+            #[cfg(windows)]
+            {
+                // PrvNotSupported discards details on the controller. Use the
+                // existing failed-on state for a precise, sanitized reason.
+                crate::common::make_privacy_mode_msg_with_details(
+                    back_notification::PrivacyModeState::PrvOnFailed,
+                    privacy_mode::unavailable_reason(&impl_key).to_owned(),
+                    impl_key,
+                )
+            }
+            #[cfg(not(windows))]
+            {
+                crate::common::make_privacy_mode_msg_with_details(
+                    back_notification::PrivacyModeState::PrvNotSupported,
+                    "Unsupported. 1 Multi-screen is not supported. 2 Please confirm the license is activated.".to_string(),
+                    impl_key,
+                )
+            }
         } else {
             let is_pre_privacy_on = privacy_mode::is_in_privacy_mode();
             let pre_impl_key = privacy_mode::get_cur_impl_key();

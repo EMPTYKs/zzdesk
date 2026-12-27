@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:zzdesk/mobile/pages/connection_page.dart';
 
 void main() {
-  for (final width in [320.0, 390.0]) {
+  for (final width in [320.0, 390.0, 430.0]) {
     for (final dark in [false, true]) {
       for (final android in [false, true]) {
         testWidgets('inline ID clear $width dark=$dark android=$android',
@@ -19,7 +20,8 @@ void main() {
           var clears = 0;
           final layout = MobileConnectionControls(
             androidTouchTargets: android,
-            connectLabel: 'Connect to remote device',
+            connectLabel: 'Connect',
+            composerFocusNode: focus,
             onConnect: () => connects++,
             inputBuilder: (narrow) => MobileRemoteIdField(
               androidTouchTargets: android,
@@ -55,9 +57,21 @@ void main() {
               .first;
           final input = find.byType(TextField);
           final target = android ? 48.0 : 44.0;
-          expect(tester.getSize(connect),
-              Size(width == 320 ? 68 : 80, android ? 48 : 46));
-          expect(tester.getSize(paint).height, 46);
+          final composer =
+              find.byKey(const ValueKey('mobile-connection-composer'));
+          expect(composer, findsOneWidget);
+          expect(tester.getSize(connect).height, greaterThanOrEqualTo(target));
+          expect(tester.getSize(paint).height, 40);
+          expect(tester.getRect(composer).contains(tester.getCenter(connect)),
+              isTrue);
+          expect(tester.getRect(composer).contains(tester.getCenter(outline)),
+              isTrue);
+          expect(
+              (tester.widget<Container>(outline).decoration as BoxDecoration)
+                  .border,
+              isNull);
+          expect(tester.getRect(connect).left,
+              greaterThanOrEqualTo(tester.getRect(outline).right));
           expect(tester.getSize(outline).height, 46);
           expect(tester.getSize(slot), Size(target, target));
           expect(tester.getCenter(paint).dy, tester.getCenter(outline).dy);
@@ -123,6 +137,94 @@ void main() {
     }
   }
 
+  testWidgets(
+      'composer preserves actual RawAutocomplete, long remote address and keyboard submit',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final editor = TextEditingController();
+    final focus = FocusNode();
+    final empty = true.obs;
+    String submitted = '';
+    var selected = '';
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Padding(
+          padding: const EdgeInsets.all(16),
+          child: MobileConnectionControls(
+            androidTouchTargets: true,
+            composerFocusNode: focus,
+            connectLabel: 'Connect',
+            onConnect: () => submitted = editor.text,
+            inputBuilder: (narrow) => RawAutocomplete<String>(
+              focusNode: focus,
+              textEditingController: editor,
+              optionsBuilder: (value) =>
+                  value.text.startsWith('123') ? ['123 456 789'] : const [],
+              fieldViewBuilder: (context, controller, node, onSubmit) =>
+                  MobileRemoteIdField(
+                androidTouchTargets: true,
+                controller: controller,
+                focusNode: node,
+                narrow: narrow,
+                hintText: 'Remote ID',
+                idEmpty: empty,
+                clearLabel: 'Clear',
+                onClear: () => empty.value = true,
+                onChanged: (value) => empty.value = value.isEmpty,
+                onSubmitted: (value) => submitted = value,
+              ),
+              onSelected: (value) {
+                selected = value;
+                empty.value = value.isEmpty;
+                focus.unfocus();
+              },
+              optionsViewBuilder: (context, onSelected, options) => Align(
+                alignment: Alignment.topLeft,
+                child: Material(
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    for (final option in options)
+                      TextButton(
+                          onPressed: () => onSelected(option),
+                          child: Text('Suggested device: $option')),
+                  ]),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ));
+    final field = find.byType(TextField);
+    final button = find.byType(FilledButton);
+    final initialBounds = tester.getRect(button);
+    await tester.enterText(field, '123');
+    await tester.pumpAndSettle();
+    final option = find.text('Suggested device: 123 456 789');
+    expect(option, findsOneWidget);
+    await tester.tap(option);
+    await tester.pumpAndSettle();
+    expect(selected, '123 456 789');
+    expect(editor.text, selected);
+    expect(find.byKey(const ValueKey('mobile-id-clear')), findsOneWidget);
+    await tester.tap(button);
+    expect(submitted, selected);
+    const longAddress = '[2001:db8:1234:5678::1234]:31118';
+    await tester.enterText(field, longAddress);
+    await tester.pumpAndSettle();
+    expect(editor.text, longAddress);
+    expect(editor.selection.baseOffset, longAddress.length);
+    expect(tester.getRect(button), initialBounds);
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(submitted, longAddress);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    editor.dispose();
+    focus.dispose();
+  });
+
   for (final width in [320.0, 390.0]) {
     for (final scale in [1.3, 1.5, 2.0]) {
       for (final label in [
@@ -157,6 +259,7 @@ void main() {
                   child: MobileConnectionControls(
                     androidTouchTargets: true,
                     connectLabel: label,
+                    composerFocusNode: focus,
                     onConnect: () => connects++,
                     inputBuilder: (narrow) => MobileRemoteIdField(
                       androidTouchTargets: true,
@@ -187,6 +290,13 @@ void main() {
           final input = find.byType(TextField);
           final labelFinder = find.text(label);
           final clear = find.byKey(const ValueKey('mobile-id-clear'));
+          final editable =
+              tester.widget<EditableText>(find.byType(EditableText));
+          expect(editable.style.fontSize, 16);
+          expect(
+              MediaQuery.textScalerOf(tester.element(find.byType(EditableText)))
+                  .scale(16),
+              16 * scale);
           expect(tester.getSize(outline).height, greaterThan(46));
           expect(tester.getSize(paint).height, greaterThan(46));
           expect(tester.getSize(connect).height, greaterThanOrEqualTo(48));

@@ -214,7 +214,7 @@ void main() {
     expect(find.text('\u8bbe\u5907\u7532'), findsOneWidget);
     checkModels('\u8bbe\u5907\u7532');
 
-    await tester.tap(find.text('Favorites'));
+    await tester.tap(find.byKey(const ValueKey('peer-filter-item-1')));
     await tester.pumpAndSettle();
     expect(find.text('\u8bbe\u5907\u7532'), findsOneWidget);
     await rename('\u8bbe\u5907\u7532', 'Rename canceled', cancel: true);
@@ -223,7 +223,8 @@ void main() {
     expect(find.text('English alias'), findsOneWidget);
     checkModels('English alias');
 
-    await tester.tap(find.text('Discovered'));
+    expect(find.byKey(const ValueKey('peer-filter-item-2')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('peer-filter-item-2')));
     await tester.pumpAndSettle();
     expect(find.text('English alias'), findsOneWidget);
     await rename('English alias', 'Local LAN alias');
@@ -247,7 +248,7 @@ void main() {
         expectedToast: 'Name saved. Reopen the device list to refresh.');
     expect(binding.aliases[_RenameBinding.id], 'Saved name');
     binding.rejectFavoriteRefresh = false;
-    await tester.tap(find.text('Favorites'));
+    await tester.tap(find.byKey(const ValueKey('peer-filter-item-1')));
     await tester.pumpAndSettle();
     expect(find.text('Saved name'), findsOneWidget);
     checkModels('Saved name');

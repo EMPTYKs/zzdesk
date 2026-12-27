@@ -41,19 +41,21 @@ jobs:
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
 
-      - name: Download the source code
-        run: |
-          git clone https://github.com/rustdesk-org/ZZDeskTempTopMostWindow ZZDeskTempTopMostWindow
+      - name: Checkout ZZDesk build scripts
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
-      - name: Build the project
+      - name: Build official pinned privacy helper
+        shell: powershell
         run: |
-          cd ZZDeskTempTopMostWindow && git checkout ecd8d6a139eee76845ea66423fb739af450fda90
-          msbuild ${{ env.project_path }} -p:Configuration=${{ inputs.configuration }} -p:Platform=${{ inputs.platform }} /p:TargetVersion=${{ inputs.target_version }}
+          $arch = if ('${{ inputs.platform }}' -eq 'ARM64') { 'arm64' } else { 'x64' }
+          python .github/scripts/build_windows_privacy_helper.py --source "$env:RUNNER_TEMP/topmost-source" --output "$env:RUNNER_TEMP/topmost-artifact" --arch $arch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Internal dependency for the existing Windows jobs (including build/test).
       - name: Archive build artifacts
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: ${{ inputs.upload-artifact }}
         with:
-            name: topmostwindow-artifacts-${{ inputs.platform }}
-            path: |
-              ./${{ env.build_output_dir }}/WindowInjection.dll
+          name: topmostwindow-artifacts-${{ inputs.platform }}
+          path: ${{ runner.temp }}/topmost-artifact/
+          retention-days: 1
+          if-no-files-found: error

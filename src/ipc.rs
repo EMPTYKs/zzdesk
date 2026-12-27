@@ -1049,6 +1049,8 @@ async fn handle(data: Data, stream: &mut Connection) {
                     } else {
                         None
                     };
+                } else if name == hbb_common::config::DEFAULT_SERVER_OVERRIDE_OPTION {
+                    value = serde_json::to_string(&Config::get_default_server_profile()).ok();
                 } else if name == "enable-webrtc-listener" {
                     value = Some(Config::get_option(&name));
                 } else if name == "voice-call-input" {
@@ -1113,6 +1115,26 @@ async fn handle(data: Data, stream: &mut Connection) {
                         );
                         return;
                     }
+                } else if name == hbb_common::config::DEFAULT_SERVER_OVERRIDE_OPTION {
+                    let _chk = CheckIfRestart::new();
+                    let before = Config::get_rendezvous_servers();
+                    let result = crate::trusted_devices::config::update(move || {
+                        Config::set_default_server_override(&value)
+                    }).await;
+                    match result {
+                        Ok(profile) => {
+                            if before != Config::get_rendezvous_servers() {
+                                Config::reset_online();
+                                crate::common::test_nat_type();
+                            }
+                            let payload = serde_json::to_string(&profile).unwrap_or_default();
+                            allow_err!(stream.send(&Data::Config((name.clone(), Some(payload)))).await);
+                        }
+                        Err(error) => {
+                            allow_err!(stream.send(&Data::SecurityConfigError(error.to_string())).await);
+                        }
+                    }
+                    return;
                 } else if name == "enable-webrtc-listener" {
                     // Mirror only the explicitly requested UI setting. No other
                     // option map or authentication settings are modified.
@@ -1532,9 +1554,27 @@ where
     Ok(())
 }
 
+/// Mark only a missing endpoint at the transport-open boundary. The original
+/// IO error stays in the chain; authorization failures and timeouts never gain
+/// this marker and cannot be mistaken for a portable instance with no daemon.
+#[derive(Debug)]
+struct MissingIpcEndpoint;
+impl std::fmt::Display for MissingIpcEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("IPC endpoint does not exist")
+    }
+}
+
+fn tag_endpoint_open_error(error: std::io::Error) -> hbb_common::anyhow::Error {
+    let missing = error.kind() == std::io::ErrorKind::NotFound;
+    let error = hbb_common::anyhow::Error::new(error);
+    if missing { error.context(MissingIpcEndpoint) } else { error }
+}
+
 #[inline]
 async fn connect_with_path(ms_timeout: u64, path: &str) -> ResultType<ConnectionTmpl<ConnClient>> {
-    let client = timeout(ms_timeout, Endpoint::connect(path)).await??;
+    let client = timeout(ms_timeout, Endpoint::connect(path)).await?
+        .map_err(tag_endpoint_open_error)?;
     Ok(ConnectionTmpl::new(client))
 }
 
@@ -1904,6 +1944,135 @@ pub async fn set_config(name: &str, value: String) -> ResultType<()> {
     set_config_async(name, value).await
 }
 
+/// Read the same authenticated host protocol as the write path, but require
+/// an explicit valid acknowledgement instead of treating any missing reply
+/// as an empty profile. Revision zero with the empty host is a valid builtin.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+async fn request_default_server_profile<T>(
+    connection: &mut ConnectionTmpl<T>, ms_timeout: u64,
+) -> ResultType<hbb_common::config::DefaultServerProfile>
+where T: AsyncRead + AsyncWrite + Unpin {
+    let key = hbb_common::config::DEFAULT_SERVER_OVERRIDE_OPTION;
+    connection.send(&Data::Config((key.to_owned(), None))).await?;
+    match connection.next_timeout(ms_timeout).await? {
+        Some(Data::Config((name, Some(payload)))) if name == key =>
+            serde_json::from_str::<hbb_common::config::DefaultServerProfile>(&payload)?.validated(),
+        Some(Data::SecurityConfigError(error)) => bail!(error),
+        _ => bail!("Host did not acknowledge the default server profile"),
+    }
+}
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+thread_local! {
+    // Isolated APP_NAME fixture can exercise installed semantics without
+    // ever registering a service or touching the user's actual settings.
+    static DEFAULT_SERVER_SERVICE_PRESENT_TEST: std::cell::Cell<Option<bool>> =
+        std::cell::Cell::new(None);
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn default_server_service_present() -> bool {
+    #[cfg(test)]
+    if let Some(present) = DEFAULT_SERVER_SERVICE_PRESENT_TEST.with(|v| v.get()) {
+        return present;
+    }
+    if crate::platform::is_installed() { return true; }
+    #[cfg(windows)]
+    if crate::platform::is_installed_daemon() { return true; }
+    #[cfg(target_os = "macos")]
+    if crate::platform::is_installed_daemon(false) { return true; }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        // Even a differently located binary may have a host daemon. A
+        // present or inaccessible service socket is not proof of its absence.
+        match std::fs::symlink_metadata(Config::ipc_path(crate::POSTFIX_SERVICE)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            _ => return true,
+        }
+    }
+    false
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn can_use_local_default_server(error: &hbb_common::anyhow::Error) -> bool {
+    error.downcast_ref::<MissingIpcEndpoint>().is_some() && !default_server_service_present()
+}
+
+/// Fetch the separately stored public profile from the current desktop host.
+/// Only a truly portable instance with no IPC endpoint/installed daemon may
+/// read its local profile. An incompatible or unavailable host is an error.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[tokio::main(flavor = "current_thread")]
+pub async fn get_default_server_override() -> ResultType<String> {
+    const TIMEOUT_MS: u64 = 1000;
+    let mut connection = match connect(TIMEOUT_MS, "").await {
+        Ok(connection) => connection,
+        Err(error) => {
+            if can_use_local_default_server(&error) {
+                return Ok(Config::get_default_server_override());
+            }
+            return Err(error);
+        }
+    };
+    let profile = request_default_server_profile(&mut connection, TIMEOUT_MS).await?;
+    Config::sync_default_server_profile(profile.clone())?;
+    if Config::get_default_server_profile() != profile {
+        bail!("Host default server profile differs from the local configuration; retry");
+    }
+    Ok(profile.host)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[tokio::main(flavor = "current_thread")]
+pub async fn set_default_server_override(input: String) -> ResultType<()> {
+    let input = hbb_common::config::normalize_default_server_host(&input)?;
+    if hbb_common::config::is_disable_settings() { bail!("Settings are disabled by policy"); }
+    let key = hbb_common::config::DEFAULT_SERVER_OVERRIDE_OPTION;
+    let mut connection = match connect(1000, "").await {
+        Ok(c) => c,
+        Err(error) => {
+            // Only unequivocally absent IPC in a truly portable instance
+            // permits a local write. Never bypass an existing host's failed
+            // authentication, permissions, timeout or installed service.
+            if !can_use_local_default_server(&error) { return Err(error); }
+            let before = Config::get_rendezvous_servers();
+            Config::set_default_server_override(&input)?;
+            if before != Config::get_rendezvous_servers() {
+                Config::reset_online();
+                crate::common::test_nat_type();
+            }
+            return Ok(());
+        }
+    };
+    let request = Data::Config((key.to_owned(), Some(input.clone())));
+    #[cfg(target_os = "macos")]
+    {
+        if unsafe { hbb_common::libc::geteuid() } != 0 && crate::platform::is_installed() {
+            connection.send_after_main_listener_ready(&request, 1000).await?;
+        } else {
+            connection.send(&request).await?;
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    connection.send(&request).await?;
+    match connection.next_timeout(1000).await? {
+        Some(Data::Config((name, Some(payload)))) if name == key => {
+            let profile = serde_json::from_str::<hbb_common::config::DefaultServerProfile>(&payload)?.validated()?;
+            let expected = if input == hbb_common::config::RENDEZVOUS_SERVERS[0] { String::new() } else { input };
+            if profile.revision == 0 || profile.host != expected {
+                bail!("Host did not acknowledge the requested default server");
+            }
+            Config::sync_default_server_profile(profile.clone())?;
+            if Config::get_default_server_profile() != profile {
+                bail!("Host default was saved but local configuration differs; retry");
+            }
+            Ok(())
+        }
+        Some(Data::SecurityConfigError(error)) => bail!(error),
+        _ => bail!("Host did not acknowledge the default server update"),
+    }
+}
+
 pub fn update_temporary_password() -> ResultType<()> {
     set_config("temporary-password", "".to_owned())
 }
@@ -2117,6 +2286,13 @@ pub fn get_id() -> String {
 
 pub async fn get_rendezvous_server(ms_timeout: u64) -> (String, Vec<String>) {
     if let Ok(Some(v)) = get_config_async("rendezvous_server", ms_timeout).await {
+        // A different UI process may have changed the host's default. Mirror
+        // only the public profile so identity/WSS checks select the same route.
+        if let Ok(Some(payload)) = get_config_async(hbb_common::config::DEFAULT_SERVER_OVERRIDE_OPTION, ms_timeout).await {
+            if let Ok(profile) = serde_json::from_str::<hbb_common::config::DefaultServerProfile>(&payload) {
+                allow_err!(Config::sync_default_server_profile(profile));
+            }
+        }
         let mut urls = v.split(",");
         let a = urls.next().unwrap_or_default().to_owned();
         let b: Vec<String> = urls.map(|x| x.to_owned()).collect();

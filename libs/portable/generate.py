@@ -142,6 +142,18 @@ if __name__ == '__main__':
     if not in_source_folder:
         print("The executable must locate in source folder")
         exit(-1)
+    # A real Windows Flutter payload must include the complete exact stock
+    # printer driver + adapter before creating any installer/blob. Small test
+    # fixtures without libzzdesk.dll are not Windows releases.
+    native_dll = os.path.join(folder_path, 'libzzdesk.dll')
+    if os.path.isfile(native_dll):
+        from pathlib import Path
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / '.github' / 'scripts'))
+        from prepare_windows_printer_payload import verify_payload
+        verify_payload(Path(folder_path))
+        from prepare_windows_privacy_payload import check_payload
+        check_payload(Path(folder_path))
     exe = '.' + exe[len(folder_path):]
     print("Executable path: " + exe)
     print("Compression level: " + str(options.level))

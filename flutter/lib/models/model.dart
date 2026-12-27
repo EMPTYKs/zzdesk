@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:zzdesk/common/widgets/peers_view.dart';
+import 'package:zzdesk/common/widgets/failure_details.dart';
 import 'package:zzdesk/consts.dart';
 import 'package:zzdesk/models/session_ui_model.dart';
 import 'package:zzdesk/models/cm_file_model.dart';
@@ -1047,8 +1048,9 @@ class FfiModel with ChangeNotifier {
   /// Show a message box with [type], [title] and [text].
   showMsgBox(SessionID sessionId, String type, String title, String text,
       String link, bool hasRetry, OverlayDialogManager dialogManager,
-      {bool? hasCancel}) async {
+      {bool? hasCancel, Widget? presentation}) async {
     msgBox(sessionId, type, title, text, link, dialogManager,
+        presentation: presentation,
         hasCancel: hasCancel,
         reconnect: hasRetry ? reconnect : null,
         reconnectTimeout: hasRetry ? _reconnects : null);
@@ -1082,10 +1084,20 @@ class FfiModel with ChangeNotifier {
     _cancelPendingMonitorRestore();
     bind.sessionReconnect(sessionId: sessionId, forceRelay: forceRelay);
     clearPermissions();
+    final stableProgress = _usesStableMobileProgress;
+    final tag = mobileConnectionProgressTag(sessionId);
+    if (stableProgress && dialogManager.isOnlyDialog(tag)) return;
+    // Only repeated, sole connection progress is kept. Other dialogs retain
+    // the original reconnect dismissal/handling path, including auth/errors.
     dialogManager.dismissAll();
     dialogManager.showLoading(translate('Connecting...'),
-        onCancel: closeConnection);
+        onCancel: closeConnection, tag: stableProgress ? tag : null);
   }
+
+  bool get _usesStableMobileProgress =>
+      isMobile &&
+      (parent.target?.connType == ConnType.defaultConn ||
+          parent.target?.connType == ConnType.viewCamera);
 
   Future<void> showRelayHintDialog(
       SessionID sessionId,
@@ -1138,8 +1150,19 @@ class FfiModel with ChangeNotifier {
     }
 
     if (waitForFirstImage.isFalse) return;
+    // On mobile, only replace the connecting progress with the next real phase.
+    // Repeated wait events keep the mounted overlay and its original wait timer;
+    // explicit authentication/error overlays are never removed by this query.
+    if (_usesStableMobileProgress) {
+      dialogManager.dismissByTag(mobileConnectionProgressTag(sessionId));
+      if (dialogManager.hasDialogTag('$sessionId-waiting-for-image')) {
+        bind.sessionOnWaitingForImageDialogShow(sessionId: sessionId);
+        return;
+      }
+    }
     // A second show under the same tag would orphan the first overlay: no dismiss can reach it.
     clearWaitingForImage(dialogManager, sessionId);
+    waitForImageTimer?.cancel();
     dialogManager.show(
       (setState, close, context) => CustomAlertDialog(
           title: null,
@@ -1171,7 +1194,10 @@ class FfiModel with ChangeNotifier {
     // which will cause some messages to refresh the canvas and dismiss dialogs.
     // So we add a delay here to ensure the dialog is displayed.
     Future.delayed(Duration(milliseconds: 3000), () {
-      showMsgBox(sessionId, type, title, text, link, hasRetry, dialogManager);
+      showMsgBox(sessionId, type, title, text, link, hasRetry, dialogManager,
+          presentation: type.contains('error')
+              ? FailureDetailsContent.privacy(text)
+              : null);
     });
   }
 
@@ -4521,6 +4547,9 @@ Future<void> initializeCursorAndCanvas(FFI ffi) async {
       ffi.ffiModel.rect?.top ?? 0, xCursor, yCursor);
   ffi.canvasModel.update(xCanvas, yCanvas, scale);
 }
+
+String mobileConnectionProgressTag(SessionID sessionId) =>
+    '$sessionId-mobile-connecting';
 
 clearWaitingForImage(OverlayDialogManager? dialogManager, SessionID sessionId) {
   dialogManager?.dismissByTag('$sessionId-waiting-for-image');

@@ -4,9 +4,11 @@ import 'dart:io' show InternetAddress;
 
 import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart' show CupertinoDialogAction;
 import 'package:flutter/services.dart';
 import 'package:zzdesk/common/shared_state.dart';
 import 'package:zzdesk/common/widgets/brand_icon.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
 import 'package:zzdesk/common/widgets/setting_widgets.dart';
 import 'package:zzdesk/consts.dart';
 import 'package:get/get.dart';
@@ -29,7 +31,9 @@ const _singleLineAdornmentConstraints =
 // their destination, with a flexible label for narrow windows and translation.
 Widget _dialogHeading(BuildContext context, String title, ZZDeskGlyph glyph,
     {Color? color}) {
-  final tint = color ?? MyTheme.accent;
+  // Ordinary dialog headings are neutral; semantic warning/error colours
+  // and actual interactive selections keep their explicit treatment.
+  final tint = color ?? AppColors.navigationInk(context);
   return Row(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
@@ -37,8 +41,10 @@ Widget _dialogHeading(BuildContext context, String title, ZZDeskGlyph glyph,
         width: 28,
         height: 28,
         decoration: BoxDecoration(
-          color: tint.withOpacity(0.075),
-          borderRadius: BorderRadius.circular(8),
+          color: color == null
+              ? AppColors.activeTint(context)
+              : tint.withOpacity(0.08),
+          borderRadius: BorderRadius.circular(AppRadius.control),
         ),
         child: Center(child: ZZDeskIcon(glyph, size: 18, color: tint)),
       ),
@@ -168,7 +174,8 @@ void changeIdDialog() {
                 labelText: translate('Your new ID'),
                 errorText: msg.isEmpty ? null : translate(msg),
                 suffixText: '${rxId.value.length}/16',
-                suffixStyle: const TextStyle(fontSize: 12, color: Colors.grey)),
+                suffixStyle: TextStyle(
+                    fontSize: 12, color: AppColors.secondaryText(context))),
             inputFormatters: [
               LengthLimitingTextInputFormatter(16),
               // FilteringTextInputFormatter(RegExp(r"[a-zA-z][a-zA-z0-9\_]*"), allow: true)
@@ -198,9 +205,7 @@ void changeIdDialog() {
                           e.name,
                           style: TextStyle(
                             color: checked
-                                ? (dark
-                                    ? const Color(0xFFA8E8C2)
-                                    : const Color(0xFF17643C))
+                                ? AppColors.success(context)
                                 : Theme.of(context)
                                     .colorScheme
                                     .onErrorContainer,
@@ -212,7 +217,9 @@ void changeIdDialog() {
                                 : const Color(0xFFEAF5EE))
                             : Theme.of(context).colorScheme.errorContainer,
                         shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(7)),
+                            borderRadius:
+                                BorderRadius.circular(AppRadius.control)),
+                        side: BorderSide.none,
                       );
                     }).toList(),
                   )).marginOnly(bottom: 8)
@@ -1246,13 +1253,11 @@ _connectDialog(
       actions: [
         dialogButton(
           'Cancel',
-          icon: const ZZDeskIcon(ZZDeskGlyph.close, size: 18),
           onPressed: cancel,
           isOutline: true,
         ),
         dialogButton(
           'OK',
-          icon: const ZZDeskIcon(ZZDeskGlyph.check, size: 18),
           onPressed: submit,
         ),
       ],
@@ -1273,7 +1278,6 @@ void showWaitUacDialog(
             actions: [
               dialogButton(
                 'OK',
-                icon: const ZZDeskIcon(ZZDeskGlyph.check, size: 18),
                 onPressed: close,
               ),
             ],
@@ -1302,10 +1306,10 @@ void showRequestElevationDialog(
     return Builder(builder: (context) {
       final tint = Theme.of(context).colorScheme.onSurface;
       return InkWell(
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(AppRadius.control),
         hoverColor: tint.withOpacity(0.035),
         highlightColor: tint.withOpacity(0.07),
-        focusColor: MyTheme.accent.withOpacity(0.08),
+        focusColor: AppColors.accentText(context).withOpacity(0.08),
         onTap: onTap,
         child: Text(label),
       );
@@ -1378,15 +1382,14 @@ void showRequestElevationDialog(
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: theme.colorScheme.onSurface.withOpacity(0.045),
-        borderRadius: BorderRadius.circular(8),
-        border:
-            Border.all(color: theme.colorScheme.onSurface.withOpacity(0.065)),
+        color: AppColors.workspace(context),
+        borderRadius: BorderRadius.circular(AppRadius.control),
+        border: Border.all(color: AppColors.separator(context)),
       ),
       child: Row(
         children: [
           ZZDeskIcon(ZZDeskGlyph.info,
-                  size: 18, color: theme.colorScheme.onSurfaceVariant)
+                  size: 18, color: AppColors.secondaryText(context))
               .marginOnly(right: 8),
           Expanded(
             child: Text(
@@ -1470,13 +1473,11 @@ void showRequestElevationDialog(
       actions: [
         dialogButton(
           'Cancel',
-          icon: const ZZDeskIcon(ZZDeskGlyph.close, size: 18),
           onPressed: close,
           isOutline: true,
         ),
         dialogButton(
           'OK',
-          icon: const ZZDeskIcon(ZZDeskGlyph.check, size: 18),
           onPressed: submit,
         )
       ],
@@ -1571,13 +1572,11 @@ void showRestartRemoteDevice(PeerInfo pi, String id, SessionID sessionId,
             actions: [
               dialogButton(
                 "Cancel",
-                icon: const ZZDeskIcon(ZZDeskGlyph.close, size: 18),
                 onPressed: close,
                 isOutline: true,
               ),
               dialogButton(
                 "OK",
-                icon: const ZZDeskIcon(ZZDeskGlyph.check, size: 18),
                 onPressed: () => close(true),
               ),
             ],
@@ -1648,13 +1647,11 @@ showSetOSPassword(
       actions: [
         dialogButton(
           "Cancel",
-          icon: const ZZDeskIcon(ZZDeskGlyph.close, size: 18),
           onPressed: closeWithCallback,
           isOutline: true,
         ),
         dialogButton(
           "OK",
-          icon: const ZZDeskIcon(ZZDeskGlyph.check, size: 18),
           onPressed: submit,
         ),
       ],
@@ -1799,13 +1796,11 @@ List<Widget> _trackpadSpeedDialogActions({
   return [
     dialogButton(
       'Cancel',
-      icon: const ZZDeskIcon(ZZDeskGlyph.close, size: 18),
       onPressed: isSubmitting ? null : close,
       isOutline: true,
     ),
     dialogButton(
       'OK',
-      icon: const ZZDeskIcon(ZZDeskGlyph.check, size: 18),
       onPressed: isSubmitting ? null : submit,
     ),
   ];
@@ -1868,24 +1863,39 @@ void deleteConfirmDialog(Function onSubmit, String title) async {
         close();
       }
 
+      final apple = Theme.of(context).platform == TargetPlatform.iOS;
       return CustomAlertDialog(
-        title: _dialogHeading(context, title, ZZDeskGlyph.trash,
-            color: Theme.of(context).colorScheme.error),
+        appleCompact: apple,
+        title: apple
+            ? Text(title, textAlign: TextAlign.center)
+            : _dialogHeading(context, title, ZZDeskGlyph.trash,
+                color: Theme.of(context).colorScheme.error),
         content: const SizedBox.shrink(),
         contentPadding: 0,
-        actions: [
-          dialogButton(
-            "Cancel",
-            icon: const ZZDeskIcon(ZZDeskGlyph.close, size: 18),
-            onPressed: close,
-            isOutline: true,
-          ),
-          dialogButton(
-            "OK",
-            icon: const ZZDeskIcon(ZZDeskGlyph.check, size: 18),
-            onPressed: submit,
-          ),
-        ],
+        actions: apple
+            ? [
+                CupertinoDialogAction(
+                  isDefaultAction: true,
+                  onPressed: close,
+                  child: Text(translate("Cancel")),
+                ),
+                CupertinoDialogAction(
+                  isDestructiveAction: true,
+                  onPressed: submit,
+                  child: Text(translate("OK")),
+                ),
+              ]
+            : [
+                dialogButton(
+                  "Cancel",
+                  onPressed: close,
+                  isOutline: true,
+                ),
+                dialogButton(
+                  "OK",
+                  onPressed: submit,
+                ),
+              ],
         onSubmit: submit,
         onCancel: close,
       );
@@ -1954,13 +1964,11 @@ void renameDialog(
       actions: [
         dialogButton(
           "Cancel",
-          icon: const ZZDeskIcon(ZZDeskGlyph.close, size: 18),
           onPressed: cancel,
           isOutline: true,
         ),
         dialogButton(
           "OK",
-          icon: const ZZDeskIcon(ZZDeskGlyph.check, size: 18),
           onPressed: submit,
         ),
       ],
@@ -2018,18 +2026,27 @@ void changeBot({Function()? callback}) async {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SelectableText(translate("enable-bot-desc"),
-                  style: TextStyle(fontSize: 12))
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodySmall
+                      ?.copyWith(color: AppColors.secondaryText(context)))
               .marginOnly(bottom: 12),
           Row(children: [Expanded(child: codeField)]),
           if (errorText != '')
-            Text(errorText, style: TextStyle(color: Colors.red))
+            Text(errorText,
+                    style:
+                        TextStyle(color: Theme.of(context).colorScheme.error))
                 .marginOnly(top: 12),
         ],
       ),
       actions: [
         dialogButton("Cancel", onPressed: close, isOutline: true),
         loading
-            ? CircularProgressIndicator()
+            ? SizedBox(
+                width: (isDesktop || isWebDesktop) ? 76 : 64,
+                height: (isDesktop || isWebDesktop) ? 40 : 44,
+                child: const Center(child: AppLoading()),
+              )
             : dialogButton("OK", onPressed: onVerify),
       ],
       onCancel: close,
@@ -2082,7 +2099,10 @@ void change2fa({Function()? callback}) async {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SelectableText(translate("enable-2fa-desc"),
-                  style: TextStyle(fontSize: 12))
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodySmall
+                      ?.copyWith(color: AppColors.secondaryText(context)))
               .marginOnly(bottom: 12),
           SizedBox(
               width: 160,
@@ -2094,7 +2114,11 @@ void change2fa({Function()? callback}) async {
                 size: 160,
                 gapless: false,
               )).marginOnly(bottom: 6),
-          SelectableText(secret ?? '', style: TextStyle(fontSize: 12))
+          SelectableText(secret ?? '',
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodySmall
+                      ?.copyWith(color: AppColors.secondaryText(context)))
               .marginOnly(bottom: 12),
           Row(children: [Expanded(child: codeField)]),
         ],

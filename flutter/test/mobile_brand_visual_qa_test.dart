@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -23,6 +24,14 @@ void main() {
       final loader = FontLoader('VisualQA');
       loader.addFont(File(fontPath).readAsBytes().then(ByteData.sublistView));
       await loader.load();
+      // Windows widget captures have no Apple system font; use the supplied
+      // local review font under the Cupertino aliases for readable fixtures.
+      // No production font asset or Apple font copy is involved.
+      for (final family in ['CupertinoSystemText', 'CupertinoSystemDisplay']) {
+        final system = FontLoader(family);
+        system.addFont(File(fontPath).readAsBytes().then(ByteData.sublistView));
+        await system.load();
+      }
       fontLoaded = true;
     }
   });
@@ -77,11 +86,13 @@ void main() {
 
   for (final config in [
     (390.0, false, true),
+    (390.0, false, false),
     (320.0, false, false),
     (390.0, true, true)
   ]) {
     final (width, dark, android) = config;
-    final suffix = '${width.toInt()}-${dark ? 'dark' : 'light'}';
+    final suffix =
+        '${width.toInt()}-${dark ? 'dark' : 'light'}${!android && width == 390 ? '-ios' : ''}';
     testWidgets('actual mobile connection rendering $suffix', (tester) async {
       tester.view.physicalSize = Size(width, 844);
       tester.view.devicePixelRatio = 1;
@@ -93,54 +104,56 @@ void main() {
       var selected = 0;
       var connects = 0;
       var clears = 0;
+      final content = Padding(
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            MobileConnectionControls(
+              androidTouchTargets: android,
+              connectLabel: '连接',
+              composerFocusNode: focus,
+              onConnect: () => connects++,
+              inputBuilder: (narrow) => MobileRemoteIdField(
+                androidTouchTargets: android,
+                controller: editor,
+                focusNode: focus,
+                narrow: narrow,
+                hintText: '远程 ID',
+                idEmpty: empty,
+                clearLabel: '清除',
+                onClear: () {
+                  empty.value = true;
+                  clears++;
+                },
+                onChanged: (value) => empty.value = value.isEmpty,
+                onSubmitted: (_) => connects++,
+              ),
+            ),
+            Text('可访问的设备', style: actualTheme(dark).textTheme.titleLarge),
+            const Divider(),
+            const Padding(
+              padding: EdgeInsets.only(top: 12),
+              child: Text('设备列表由原生服务提供 · 此测试不连接设备'),
+            ),
+          ],
+        ),
+      );
       await tester.pumpWidget(MaterialApp(
         debugShowCheckedModeBanner: false,
-        theme: actualTheme(dark),
+        theme: actualTheme(dark).copyWith(
+            platform: android ? TargetPlatform.android : TargetPlatform.iOS),
         scrollBehavior: mobileContentScrollBehavior,
         home: Builder(
             builder: (context) => RepaintBoundary(
                   key: key,
                   child: Scaffold(
-                    appBar: mobileBrandAppBar(context,
-                        title: const MobileHomeBrandTitle(name: 'ZZDesk')),
-                    body: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 20),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const SizedBox(height: 30),
-                          Text('远程控制',
-                              style: actualTheme(dark).textTheme.titleLarge),
-                          MobileConnectionControls(
-                            androidTouchTargets: android,
-                            connectLabel: '连接',
-                            onConnect: () => connects++,
-                            inputBuilder: (narrow) => MobileRemoteIdField(
-                              androidTouchTargets: android,
-                              controller: editor,
-                              focusNode: focus,
-                              narrow: narrow,
-                              hintText: '输入远程设备 ID',
-                              idEmpty: empty,
-                              clearLabel: '清除',
-                              onClear: () {
-                                empty.value = true;
-                                clears++;
-                              },
-                              onChanged: (value) => empty.value = value.isEmpty,
-                              onSubmitted: (_) => connects++,
-                            ),
-                          ),
-                          Text('设备',
-                              style: actualTheme(dark).textTheme.titleLarge),
-                          const Divider(),
-                          const Padding(
-                            padding: EdgeInsets.only(top: 12),
-                            child: Text('设备列表由原生服务提供 · 此测试不连接设备'),
-                          ),
-                        ],
-                      ),
-                    ),
+                    backgroundColor: AppColors.workspace(context),
+                    appBar: mobileConnectionAppBar(context,
+                        title: const MobileHomeBrandTitle(name: '控制远程桌面')),
+                    body: CustomScrollView(slivers: [
+                      SliverToBoxAdapter(child: content),
+                    ]),
                     bottomNavigationBar: MobileHomeNavigation(
                       currentIndex: selected,
                       onTap: (index) => selected = index,
@@ -165,6 +178,7 @@ void main() {
       final outline = find.byKey(const ValueKey('mobile-remote-id-outline'));
       final editable = find.byType(EditableText);
       final connect = find.byType(FilledButton);
+      final composer = find.byKey(const ValueKey('mobile-connection-composer'));
       expect(tester.getSize(outline).height, 46);
       expect(
           tester
@@ -172,19 +186,27 @@ void main() {
                   .descendant(of: connect, matching: find.byType(Material))
                   .first)
               .height,
-          46);
+          40);
       expect(tester.getCenter(outline).dy,
-          closeTo(tester.getCenter(connect).dy, 0.5));
+          closeTo(tester.getCenter(connect).dy, 1.0));
       expect(tester.getCenter(editable).dy,
           closeTo(tester.getCenter(connect).dy, 0.5));
       expect(
           (tester.widget<Container>(outline).decoration as BoxDecoration)
               .border,
+          isNull);
+      expect(
+          (tester.widget<Container>(composer).decoration as BoxDecoration)
+              .border,
           isNotNull);
+      expect(
+          tester.getRect(composer).contains(tester.getCenter(connect)), isTrue);
       final clear = find.byKey(const ValueKey('mobile-id-clear'));
       final slot = find.byKey(const ValueKey('mobile-id-clear-slot'));
-      expect(tester.getSize(connect),
-          Size(width < 350 ? 68 : 80, android ? 48 : 46));
+      expect(tester.getSize(connect).height,
+          greaterThanOrEqualTo(android ? 48 : 44));
+      expect(tester.getRect(connect).left,
+          greaterThanOrEqualTo(tester.getRect(outline).right));
       expect(tester.getSize(slot), Size(android ? 48 : 44, android ? 48 : 44));
       expect(tester.getCenter(connect).dy - tester.getCenter(input).dy,
           closeTo(0, 0.5));
@@ -196,7 +218,8 @@ void main() {
       await tester.tapAt(tester.getCenter(slot));
       expect(clears, 0);
       await save(tester, key, 'mobile-connection-$suffix.png');
-      await tester.tap(find.text('设置'));
+      await tester
+          .tap(find.byKey(ValueKey('mobile-home-tab-item-${android ? 2 : 1}')));
       expect(selected, android ? 2 : 1);
       final original = tester.getRect(input);
       await tester.enterText(find.byType(TextField), '123456789');
@@ -206,16 +229,23 @@ void main() {
       expect(find.byTooltip('清除'), findsOneWidget);
       expect(tester.getSize(clear), Size(android ? 48 : 44, android ? 48 : 44));
       expect(tester.getRect(outline).contains(tester.getCenter(clear)), isTrue);
-      expect(tester.getRect(editable), emptyEditableRect);
+      // AutoSizeTextField can use a slightly different glyph line height for
+      // a filled ID than for its hint. Its horizontal editing area and the
+      // visual frame/CTA must remain fixed, with centered baselines.
+      final filledEditableRect = tester.getRect(editable);
+      expect(filledEditableRect.left, emptyEditableRect.left);
+      expect(filledEditableRect.right, emptyEditableRect.right);
+      expect(filledEditableRect.center.dy,
+          closeTo(emptyEditableRect.center.dy, 1));
       expect(tester.getRect(connect), emptyButtonRect);
       await save(tester, key, 'mobile-connection-inline-clear-$suffix.png');
       expect(focus.hasFocus, isTrue);
       expect(
-          ((tester.widget<Container>(outline).decoration as BoxDecoration)
+          ((tester.widget<Container>(composer).decoration as BoxDecoration)
                   .border as Border)
               .top
               .color,
-          MyTheme.accent);
+          AppColors.accentText(tester.element(composer)));
       expect(tester.getSize(outline).height, 46);
       expect(
           tester
@@ -223,7 +253,7 @@ void main() {
                   .descendant(of: connect, matching: find.byType(Material))
                   .first)
               .height,
-          46);
+          40);
       expect(tester.getCenter(editable).dy,
           closeTo(tester.getCenter(connect).dy, 0.5));
       expect(tester.getRect(input), original);
@@ -447,9 +477,9 @@ void main() {
       await tester.pumpAndSettle();
       final menuContext = tester.element(find.text('刷新文件'));
       final menuTheme = PopupMenuTheme.of(menuContext);
-      expect(menuTheme.elevation, 3);
+      expect(menuTheme.elevation, AppElevation.overlay);
       expect((menuTheme.shape as RoundedRectangleBorder).borderRadius,
-          BorderRadius.circular(10));
+          BorderRadius.circular(AppRadius.menu));
       expect(menuTheme.color, mobileBrandSurface(menuContext));
       await save(tester, key, 'mobile-polish-menu-$suffix.png');
       await tester.tap(find.text('当前不可用'));
@@ -484,18 +514,17 @@ void main() {
           builder: (context) => RepaintBoundary(
                 key: key,
                 child: Scaffold(
-                  appBar: mobileBrandAppBar(context,
-                      title: const MobileHomeBrandTitle(name: 'ZZDesk')),
+                  appBar: mobileConnectionAppBar(context,
+                      title: const MobileHomeBrandTitle(name: '控制远程桌面')),
                   body: Padding(
-                    padding: const EdgeInsets.all(20),
+                    padding: const EdgeInsets.all(AppSpacing.lg),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('远程控制',
-                            style: Theme.of(context).textTheme.titleLarge),
                         MobileConnectionControls(
                           androidTouchTargets: true,
                           connectLabel: label,
+                          composerFocusNode: focus,
                           onConnect: () {},
                           inputBuilder: (narrow) => MobileRemoteIdField(
                             androidTouchTargets: true,

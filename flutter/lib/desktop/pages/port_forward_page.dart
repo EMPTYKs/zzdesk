@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:zzdesk/common/widgets/brand_icon.dart';
+import 'package:zzdesk/common/widgets/app_design.dart';
 import 'package:flutter/services.dart';
 import 'package:zzdesk/common.dart';
 import 'package:zzdesk/desktop/widgets/tabbar_widget.dart';
@@ -97,35 +98,16 @@ class _PortForwardPageState extends State<PortForwardPage>
   Widget build(BuildContext context) {
     super.build(context);
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: MyTheme.workspace(context),
       body: FutureBuilder(future: () async {
         if (!widget.isRDP) {
           refreshTunnelConfig();
         }
       }(), builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.done) {
-          return Container(
-            decoration: BoxDecoration(
-                border: Border.all(
-                    width: 20,
-                    color: Theme.of(context).scaffoldBackgroundColor)),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                buildPrompt(context),
-                Flexible(
-                  child: Container(
-                    decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.surface,
-                        borderRadius: BorderRadius.circular(8),
-                        border:
-                            Border.all(color: Theme.of(context).dividerColor)),
-                    child:
-                        widget.isRDP ? buildRdp(context) : buildTunnel(context),
-                  ),
-                ),
-              ],
-            ),
+          return PortForwardSurface(
+            notice: buildPrompt(context),
+            child: widget.isRDP ? buildRdp(context) : buildTunnel(context),
           );
         }
         return const Offstage();
@@ -136,30 +118,10 @@ class _PortForwardPageState extends State<PortForwardPage>
   buildPrompt(BuildContext context) {
     return Obx(() => Offstage(
           offstage: pfs.isEmpty && !widget.isRDP,
-          child: Container(
-              height: 45,
-              decoration: BoxDecoration(
-                color: Color.alphaBlend(MyTheme.accent.withOpacity(0.08),
-                    Theme.of(context).colorScheme.surface),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Theme.of(context).dividerColor),
-              ),
-              child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text(
-                      translate('Listening ...'),
-                      style: const TextStyle(
-                          fontSize: 14, fontWeight: FontWeight.normal),
-                    ),
-                    Text(
-                      translate('not_close_tcp_tip'),
-                      style: TextStyle(
-                          fontSize: 11,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                          height: 1.2),
-                    )
-                  ])).marginOnly(bottom: 8),
+          child: PortForwardNotice(
+            title: translate('Listening ...'),
+            message: translate('not_close_tcp_tip'),
+          ),
         ));
   }
 
@@ -177,8 +139,9 @@ class _PortForwardPageState extends State<PortForwardPage>
           itemBuilder: ((context, index) {
             if (index == 0) {
               return Container(
-                height: 30,
-                color: Theme.of(context).cardColor,
+                constraints: const BoxConstraints(minHeight: 36),
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                color: MyTheme.workspace(context),
                 child: Row(children: [
                   text('Local Port'),
                   const SizedBox(width: _kColumn1Width),
@@ -272,15 +235,15 @@ class _PortForwardPageState extends State<PortForwardPage>
 
   Widget buildTunnelDataRow(BuildContext context, _PortForward pf, int index) {
     text(String label) => Expanded(
-        child: Text(label, style: const TextStyle(fontSize: 14))
+        child: Text(label, style: Theme.of(context).textTheme.bodyMedium)
             .marginOnly(left: _kTextLeftMargin));
 
     return Container(
       height: _kRowHeight,
       decoration: BoxDecoration(
           color: index % 2 == 0
-              ? Theme.of(context).cardColor
-              : Theme.of(context).colorScheme.surface),
+              ? MyTheme.workspace(context)
+              : MyTheme.surface(context)),
       child: Row(children: [
         text(pf.localPort.toString()),
         const SizedBox(width: _kColumn1Width),
@@ -329,8 +292,9 @@ class _PortForwardPageState extends State<PortForwardPage>
           itemBuilder: ((context, index) {
             if (index == 0) {
               return Container(
-                height: 30,
-                color: Theme.of(context).cardColor,
+                constraints: const BoxConstraints(minHeight: 36),
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                color: MyTheme.workspace(context),
                 child: Row(children: [
                   text1('Local Port'),
                   const SizedBox(width: _kColumn1Width),
@@ -373,4 +337,89 @@ class _PortForwardPageState extends State<PortForwardPage>
 
   @override
   bool get wantKeepAlive => true;
+}
+
+/// Native tunnel/RDP layout only. The actual listener and session callbacks
+/// remain owned by the page. Keep table controls usable in a compact window.
+class PortForwardSurface extends StatelessWidget {
+  const PortForwardSurface(
+      {super.key, required this.notice, required this.child});
+  final Widget notice;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, constraints) => Padding(
+          padding: EdgeInsets.all(
+              constraints.maxWidth < AppBreakpoints.compact ? 12 : 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              notice,
+              Expanded(
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: MyTheme.surface(context),
+                    borderRadius: BorderRadius.circular(AppRadius.panel),
+                    border: Border.all(color: MyTheme.separator(context)),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: LayoutBuilder(
+                    builder: (context, pane) => pane.maxWidth >= 560
+                        ? child
+                        : SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: SizedBox(
+                              width: 560,
+                              height: pane.maxHeight,
+                              child: child,
+                            ),
+                          ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+}
+
+class PortForwardNotice extends StatelessWidget {
+  const PortForwardNotice(
+      {super.key, required this.title, required this.message});
+  final String title;
+  final String message;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        margin: const EdgeInsets.only(bottom: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: MyTheme.activeTint(context),
+          borderRadius: BorderRadius.circular(AppRadius.panel),
+          border: Border.all(color: MyTheme.separator(context)),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            ZZDeskIcon(ZZDeskGlyph.network,
+                size: 20, color: Theme.of(context).colorScheme.primary),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(title, style: Theme.of(context).textTheme.titleSmall),
+                  const SizedBox(height: 3),
+                  Text(message,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: MyTheme.secondaryText(context),
+                          )),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
 }

@@ -255,8 +255,12 @@ def sign_files(dir_path, only_ext=None):
             if not only_ext[i].startswith("."):
                 only_ext[i] = "." + only_ext[i]
     for root, dirs, files in os.walk(dir_path):
-        is_signed_dir = "ZZDeskPrinterDriver" in root or "usbmmidd_v2" in root
+        is_signed_dir = "RustDeskPrinterDriver" in root or "usbmmidd_v2" in root
         for file in files:
+            # Preserve the exact SHA-pinned upstream user-mode adapter.
+            # It is not an Authenticode-signed kernel driver.
+            if file.lower() == "printer_driver_adapter.dll":
+                continue
             file_path = os.path.join(root, file)
             _, ext = os.path.splitext(file_path)
             # only sign the exe files in signed dirs
