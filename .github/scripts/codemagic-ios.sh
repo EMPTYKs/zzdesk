@@ -15,6 +15,31 @@ export CARGO_BUILD_JOBS=4
 export COCOAPODS_DISABLE_STATS=true
 mkdir -p "$root/tools/bin" "$root/vcpkg-archives" "$VCPKG_DOWNLOADS"
 
+# Detect the actual Mach-O platform, not merely the ARM64 architecture.
+# CMake can otherwise emit native macOS objects on Apple Silicon even with
+# the iOS triplet. Check target static archives before the costly Rust phase.
+verify_ios_archive() {
+    local archive="$1"
+    xcrun lipo -archs "$archive" | grep -Fx arm64
+    xcrun otool -l "$archive" | awk -v archive="$archive" '
+        $1 == "cmd" && $2 == "LC_VERSION_MIN_IPHONEOS" { ios++ }
+        $1 == "cmd" && $2 ~ /^LC_VERSION_MIN_/ && $2 != "LC_VERSION_MIN_IPHONEOS" {
+            print archive ": unexpected " $2 > "/dev/stderr"; bad++
+        }
+        $1 == "platform" {
+            platform = toupper($2)
+            if (platform == "2" || platform == "IOS" || platform == "PLATFORM_IOS") ios++
+            else { print archive ": unexpected Mach-O platform " $2 > "/dev/stderr"; bad++ }
+        }
+        END {
+            if (bad || !ios) {
+                print archive ": failed iOS device platform check" > "/dev/stderr"
+                exit 1
+            }
+        }'
+    echo "Verified iOS ARM64 archive: $archive"
+}
+
 case "${1:-}" in
 prepare)
     test "$(uname -s)" = Darwin
@@ -63,7 +88,17 @@ prepare)
     test "$(git -C "$VCPKG_ROOT" rev-parse HEAD)" = "$ZZDESK_VCPKG_COMMIT"
     "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
     export PATH="$root/python/bin:$PATH"
-    "$VCPKG_ROOT/vcpkg" install --triplet arm64-ios --x-install-root="$VCPKG_ROOT/installed"
+    # Keep host tooling (macOS) separate from the iOS device archives.
+    # The checked-in triplet explicitly pins iphoneos rather than relying
+    # on the pinned vcpkg iOS toolchain's unspecified arm64 SDK default.
+    "$VCPKG_ROOT/vcpkg" install --triplet arm64-ios --host-triplet arm64-osx \
+        --x-install-root="$VCPKG_ROOT/installed"
+    ios_libs="$VCPKG_ROOT/installed/arm64-ios/lib"
+    test -s "$ios_libs/libaom.a"
+    for archive in "$ios_libs"/*.a; do
+        test -s "$archive"
+        verify_ios_archive "$archive"
+    done
     ;;
 bridge)
     # The project's upstream bridge pipeline uses Flutter 3.22.3 plus a
