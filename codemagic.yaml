@@ -1,0 +1,36 @@
+# Manual-only Apple Silicon build. No store upload or paid machine types.
+workflows:
+  zzdesk-ios-unsigned:
+    name: ZZDesk iOS (unsigned IPA)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      flutter: 3.24.5
+      xcode: "26.2"
+      cocoapods: default
+      vars:
+        ZZDESK_RUST: "1.75"
+        ZZDESK_VCPKG_COMMIT: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+        COCOAPODS_DISABLE_STATS: "true"
+    cache:
+      cache_paths:
+        - ~/.pub-cache
+        - ~/.cargo/registry
+        - ~/.cargo/git
+        - ~/.zzdesk-codemagic/tools
+        - ~/.zzdesk-codemagic/vcpkg-archives
+        - ~/.zzdesk-codemagic/vcpkg-downloads
+    scripts:
+      - name: Validate toolchain and install native dependencies
+        script: bash .github/scripts/codemagic-ios.sh prepare
+      - name: Generate the Flutter/Rust bridge from this revision
+        script: bash .github/scripts/codemagic-ios.sh bridge
+      - name: Compile ARM64 native library
+        script: bash .github/scripts/codemagic-ios.sh native
+      - name: Build and verify unsigned IPA
+        script: bash .github/scripts/codemagic-ios.sh package
+    artifacts:
+      - dist/ZZDesk-ios-unsigned.ipa
+      - dist/SHA256SUMS.txt
+      - dist/SOURCE_COMMIT.txt
+      - /tmp/xcodebuild_logs/*.log
