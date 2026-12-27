@@ -34,3 +34,36 @@ workflows:
       - dist/SHA256SUMS.txt
       - dist/SOURCE_COMMIT.txt
       - /tmp/xcodebuild_logs/*.log
+
+  zzdesk-macos-arm64:
+    name: ZZDesk macOS ARM64 (unnotarized DMG)
+    instance_type: mac_mini_m2
+    max_build_duration: 100
+    environment:
+      flutter: 3.44.9
+      xcode: "26.2"
+      cocoapods: default
+      vars:
+        ZZDESK_RUST: "1.81"
+        ZZDESK_VCPKG_COMMIT: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+        COCOAPODS_DISABLE_STATS: "true"
+    cache:
+      cache_paths:
+        - ~/.pub-cache
+        - ~/.cargo/registry
+        - ~/.cargo/git
+        - ~/.zzdesk-codemagic/tools
+        - ~/.zzdesk-codemagic/vcpkg-archives
+        - ~/.zzdesk-codemagic/vcpkg-downloads
+    scripts:
+      - name: Validate toolchain and install macOS native dependencies
+        script: bash .github/scripts/codemagic-macos.sh prepare
+      - name: Generate Flutter 3.44 Rust bridge
+        script: bash .github/scripts/codemagic-macos.sh bridge
+      - name: Build and verify Apple Silicon DMG
+        script: bash .github/scripts/codemagic-macos.sh package
+    artifacts:
+      - dist/ZZDesk-macos-arm64-unnotarized.dmg
+      - dist/SHA256SUMS.txt
+      - dist/SOURCE_COMMIT.txt
+      - /tmp/xcodebuild_logs/*.log
