@@ -164,3 +164,46 @@ git-bash 中必须设置（路径按当前环境解析，勿写死）：
   `target/aarch64-linux-android/release/build/{libsodium-sys,sodiumoxide}` 后重试。
 - 验证 APK 签名：`apksigner.bat verify --print-certs <apk>`
   （需设置 `JAVA_HOME` 指向可用 JDK，如 Android Studio 自带 jbr）。
+
+## Build date metadata
+
+Before each formal native build, set ZZDESK_PACKAGE_BUILD_ID to a fresh unique
+value (for example, the current UTC timestamp and commit). Cargo then reruns
+the existing version generator; About displays the real local build time.
+On PowerShell use: $env:ZZDESK_PACKAGE_BUILD_ID = (Get-Date).ToUniversalTime().ToString("o")
+Build the Windows and Android native libraries sequentially because the original
+generator writes the shared ignored src/version.rs. Verify the actual timestamp
+in each compiled library before packaging. This does not change product version.
+
+## Private GitHub Release assets (manual, no CI)
+
+Use the existing private repository's Releases page to distribute authorized
+personal builds. Repository access controls apply to its Release assets; a
+private Release does not independently restrict an asset to one collaborator.
+Before attaching any Windows package containing printer or privacy components,
+verify the repository's actual readers and that private-use terms permit every
+recipient. Do not publish it publicly without resolving redistribution rights.
+
+1. Build and verify each intended platform from the same committed source.
+   If an older platform package is retained instead, identify its distinct
+   source revision explicitly; never label it as the new commit.
+2. Record the full source commit, version, architecture, filename, byte size,
+   SHA-256 digest, and signature/verification results. Add a SHA256SUMS.txt
+   and source manifest to the planned assets; do not include secrets.
+3. Confirm repository visibility/access, existing remote tags/Releases, and
+   workflow triggers before creating a new uniquely named draft Release.
+   Choose a tag like zzdesk-private-v1.0.1-YYYYMMDD-<short-commit>, targeting
+   the exact source commit. Do not overwrite an existing tag.
+4. Do not use a bare numeric version tag such as v1.0.1: flutter-tag.yml and
+   fdroid.yml automatically run on those tag patterns. The prefixed private
+   label is outside their current patterns. Current CI master pushes are
+   separate; re-check all workflow trigger definitions before every release.
+   Use the GitHub Release draft UI, not workflow dispatch or paid runners.
+5. Attach only the verified APK/EXE plus checksum and source metadata. Verify
+   asset names/sizes, access and target revision before publishing privately;
+   download each asset and compare its SHA-256 to the verified local package.
+   Release notes describe only actual changes and validation limits.
+
+No repository visibility changes, automatic release publication, permission
+grants or Actions runs are part of this process. Do not commit binary
+installers, drivers, signing material or build caches to source history.

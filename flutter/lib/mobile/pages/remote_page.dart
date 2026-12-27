@@ -1297,6 +1297,7 @@ void showOptions(
     }
   }
 
+  final privacySelection = MobilePrivacyMenuAction();
   dialogManager.show((setState, close, context) {
     var viewStyle =
         (viewStyleRadios.isNotEmpty ? viewStyleRadios[0].groupValue : '').obs;
@@ -1371,12 +1372,15 @@ void showOptions(
             contentPadding: EdgeInsets.zero,
             visualDensity: VisualDensity.compact,
             value: rxToggleValues[e.key].value,
-            onChanged: e.value.onChanged != null
-                ? (v) {
-                    e.value.onChanged?.call(v);
-                    if (v != null) rxToggleValues[e.key].value = v;
-                  }
-                : null,
+            onChanged: privacyModeList.length == 1 &&
+                    identical(e.value, privacyModeList.single)
+                ? privacySelection.onChanged(e.value, close)
+                : e.value.onChanged != null
+                    ? (v) {
+                        e.value.onChanged?.call(v);
+                        if (v != null) rxToggleValues[e.key].value = v;
+                      }
+                    : null,
             title: e.value.child)))
         .toList();
     final toggles = [
@@ -1391,8 +1395,8 @@ void showOptions(
         contentPadding: EdgeInsets.zero,
         visualDensity: VisualDensity.compact,
         title: Text(translate('Privacy mode')),
-        onTap: () => setPrivacyModeDialog(
-            dialogManager, privacyModeList, privacyModeState),
+        onTap: () => privacySelection.run(
+            close, () => setPrivacyModeDialog(dialogManager, privacyModeList)),
       );
     }
 

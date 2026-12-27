@@ -92,6 +92,9 @@ fn install_android_deps() {
 
 fn main() {
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
+    // A fresh packager build ID invalidates only this build script. The version
+    // generator still records the actual local clock, not the supplied ID.
+    println!("cargo:rerun-if-env-changed=ZZDESK_PACKAGE_BUILD_ID");
     hbb_common::gen_version();
     install_android_deps();
     #[cfg(all(windows, feature = "inline"))]

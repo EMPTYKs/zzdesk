@@ -242,12 +242,34 @@ TextFormField serverSettingsTextFormField({
   );
 }
 
+// One selection belongs to one mobile overlay. Close only that overlay
+// before dispatching: the existing callback may immediately show its own
+// authorization/error dialog, and a remote acknowledgement may take time.
+class MobilePrivacyMenuAction {
+  bool _handled = false;
+
+  void run(VoidCallback close, VoidCallback action) {
+    if (_handled) return;
+    _handled = true;
+    close();
+    action();
+  }
+
+  ValueChanged<bool?>? onChanged(TToggleMenu menu, VoidCallback close) {
+    final action = menu.onChanged;
+    if (action == null) return null;
+    return (value) {
+      if (value == null) return;
+      run(close, () => action(value));
+    };
+  }
+}
+
 void setPrivacyModeDialog(
   OverlayDialogManager dialogManager,
   List<TToggleMenu> privacyModeList,
-  RxString privacyModeState,
-) async {
-  dialogManager.dismissAll();
+) {
+  final selection = MobilePrivacyMenuAction();
   dialogManager.show((setState, close, context) {
     return CustomAlertDialog(
       title: Text(translate('Privacy mode')),
@@ -259,7 +281,7 @@ void setPrivacyModeDialog(
                     visualDensity: VisualDensity.standard,
                     title: value.child,
                     value: value.value,
-                    onChanged: value.onChanged,
+                    onChanged: selection.onChanged(value, close),
                   ))
               .toList()),
     );
