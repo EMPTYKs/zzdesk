@@ -39,6 +39,7 @@ readonly NO_MATCHES=0
 readonly SINGLE_MATCH=1
 readonly THEME_MATCHES=2
 readonly CONNECTION_PAGE=flutter/lib/desktop/pages/connection_page.dart
+readonly APP_DESIGN=flutter/lib/common/widgets/app_design.dart
 
 has_exact_count() {
   local -r expected_count="$1"
@@ -94,6 +95,10 @@ validate_patch_inputs() {
     echo "Flutter 3.44 source patch input is missing or unreadable: flutter/lib/common/widgets/dialog.dart" >&2
     return 1
   fi
+  if [[ ! -f "$APP_DESIGN" || ! -r "$APP_DESIGN" ]]; then
+    echo "Flutter 3.44 source patch input is missing or unreadable: $APP_DESIGN" >&2
+    return 1
+  fi
   if [[ ! -f "$CONNECTION_PAGE" || ! -r "$CONNECTION_PAGE" ]]; then
     echo "Flutter 3.44 source patch input is missing or unreadable: $CONNECTION_PAGE" >&2
     return 1
@@ -110,6 +115,12 @@ is_complete_patch_state() {
     has_exact_count "$THEME_MATCHES" 'tabBarTheme: const TabBarThemeData(' flutter/lib/common.dart &&
     has_exact_count "$NO_MATCHES" 'dialogBackgroundColor:' flutter/lib/common.dart &&
     has_exact_count "$THEME_MATCHES" 'appBarTheme: AppBarThemeData(' flutter/lib/common.dart &&
+    has_exact_count "$THEME_MATCHES" '? InputDecorationThemeData(' flutter/lib/common.dart &&
+    has_exact_count "$NO_MATCHES" '? InputDecorationTheme(' flutter/lib/common.dart &&
+    has_exact_count "$SINGLE_MATCH" 'static InputDecorationThemeData theme(' "$APP_DESIGN" &&
+    has_exact_count "$SINGLE_MATCH" 'BuildContext context, InputDecorationThemeData base)' "$APP_DESIGN" &&
+    has_exact_count "$NO_MATCHES" 'static InputDecorationTheme theme(' "$APP_DESIGN" &&
+    has_exact_count "$NO_MATCHES" 'BuildContext context, InputDecorationTheme base)' "$APP_DESIGN" &&
     has_exact_count "$SINGLE_MATCH" 'extended_text: 15.0.2' flutter/pubspec.yaml &&
     has_exact_count "$SINGLE_MATCH" 'google_fonts: ^8.1.0' flutter/pubspec.yaml &&
     has_exact_count "$NO_MATCHES" 'dialogTheme: DialogTheme(' flutter/lib/common.dart &&
@@ -130,6 +141,12 @@ is_complete_patch_state() {
 is_unpatched_state() {
   has_exact_count "$THEME_MATCHES" 'dialogTheme: DialogTheme(' flutter/lib/common.dart &&
     has_exact_count "$THEME_MATCHES" 'tabBarTheme: const TabBarTheme(' flutter/lib/common.dart &&
+    has_exact_count "$THEME_MATCHES" '? InputDecorationTheme(' flutter/lib/common.dart &&
+    has_exact_count "$NO_MATCHES" '? InputDecorationThemeData(' flutter/lib/common.dart &&
+    has_exact_count "$SINGLE_MATCH" 'static InputDecorationTheme theme(' "$APP_DESIGN" &&
+    has_exact_count "$SINGLE_MATCH" 'BuildContext context, InputDecorationTheme base)' "$APP_DESIGN" &&
+    has_exact_count "$NO_MATCHES" 'static InputDecorationThemeData theme(' "$APP_DESIGN" &&
+    has_exact_count "$NO_MATCHES" 'BuildContext context, InputDecorationThemeData base)' "$APP_DESIGN" &&
     has_exact_count "$SINGLE_MATCH" 'extended_text: 14.0.0' flutter/pubspec.yaml &&
     has_exact_count "$SINGLE_MATCH" 'google_fonts: ^6.2.1' flutter/pubspec.yaml &&
     has_exact_count "$NO_MATCHES" 'dialogTheme: DialogThemeData(' flutter/lib/common.dart &&
@@ -152,7 +169,7 @@ fi
 if is_complete_patch_state && has_lock_patch; then
   echo "Flutter 3.44 source patches already applied."
   git --no-pager diff -- flutter/lib/common.dart flutter/pubspec.yaml \
-    flutter/lib/common/widgets/dialog.dart "$CONNECTION_PAGE"
+    flutter/lib/common/widgets/dialog.dart "$CONNECTION_PAGE" "$APP_DESIGN"
   exit 0
 fi
 
@@ -169,6 +186,10 @@ sed 's/\r$//' .github/patches/flutter_3.44_pubspec.lock.diff | git apply
 # Preserve the current theme's actual dialog background rather than injecting old colors.
 sed -i '/^[[:space:]]*dialogBackgroundColor:/d' flutter/lib/common.dart
 sed -i 's/appBarTheme: AppBarTheme(/appBarTheme: AppBarThemeData(/g' flutter/lib/common.dart
+# Flutter 3.44 ThemeData.inputDecorationTheme returns InputDecorationThemeData.
+# Keep the shared helper strongly typed without changing Flutter 3.24 builds.
+sed -i 's/? InputDecorationTheme(/? InputDecorationThemeData(/g' flutter/lib/common.dart
+sed -i 's/static InputDecorationTheme theme(/static InputDecorationThemeData theme(/;s/BuildContext context, InputDecorationTheme base)/BuildContext context, InputDecorationThemeData base)/' "$APP_DESIGN"
 sed -i '/static ThemeData darkTheme = ThemeData(/,/scrollbarTheme: scrollbarThemeDark,/{/^[[:space:]]*backgroundColor: AppColors.darkSurface,/d;}' flutter/lib/common.dart
 sed -i 's/dialogTheme: DialogTheme(/dialogTheme: DialogThemeData(/g' flutter/lib/common.dart
 sed -i 's/tabBarTheme: const TabBarTheme(/tabBarTheme: const TabBarThemeData(/g' flutter/lib/common.dart
@@ -194,4 +215,4 @@ if ! is_complete_patch_state; then
 fi
 
 git --no-pager diff -- flutter/lib/common.dart flutter/pubspec.yaml \
-  flutter/lib/common/widgets/dialog.dart "$CONNECTION_PAGE"
+  flutter/lib/common/widgets/dialog.dart "$CONNECTION_PAGE" "$APP_DESIGN"
