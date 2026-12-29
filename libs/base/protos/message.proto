@@ -719,6 +719,8 @@ message PublicKey {
   // The key exchange version the controller picked, the highest both sides speak; absent,
   // i.e. 0, is the original scheme.
   uint32 kx_version = 3;
+  // Echo only an authenticated, supported handover framing capability.
+  uint32 zzlink_version = 4;
 }
 
 message SignedId { bytes id = 1; }
@@ -876,6 +878,8 @@ message Misc {
     // is rebuilt, and held again, the next time it is shown, before any connection names it
     // by id again, so the shape just selected is always there to give.
     uint64 request_cursor_data = 39;
+    // Encrypted, negotiated handover owner control; not a login or peer permission.
+    bytes zzlink_owner_control = 40;
   }
 }
 

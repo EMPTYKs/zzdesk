@@ -1058,8 +1058,12 @@ pub fn is_modifier(evt: &KeyEvent) -> bool {
     }
 }
 
+// The private release channel has no client-authorized version service yet.
+// Keep the verified updater intact, but suppress all remote update checks.
+pub(crate) const SOFTWARE_UPDATES_ENABLED: bool = false;
+
 pub fn check_software_update() {
-    if is_custom_client() {
+    if !SOFTWARE_UPDATES_ENABLED || is_custom_client() {
         return;
     }
     let opt = LocalConfig::get_option(keys::OPTION_ENABLE_CHECK_UPDATE);
@@ -1178,6 +1182,10 @@ fn process_software_update_check_response(bytes: Bytes) -> ResultType<()> {
 // Because the url is always `https://api.zzdesk.com/version/latest`.
 #[tokio::main(flavor = "current_thread")]
 pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
+    if !SOFTWARE_UPDATES_ENABLED {
+        clear_software_update_url();
+        return Ok(());
+    }
     let (request, url) =
         hbb_common::version_check_request(hbb_common::VER_TYPE_ZZDESK_CLIENT.to_string());
     let proxy_conf = Config::get_socks();
@@ -2444,11 +2452,16 @@ pub fn decode_id_pk_dtls(
     signed: &[u8],
     key: &sign::PublicKey,
 ) -> ResultType<(String, [u8; 32], String, u32)> {
+    let (id,pk,fingerprint,kx,_)=decode_id_pk_with_zzlink(signed,key)?;
+    Ok((id,pk,fingerprint,kx))
+}
+
+pub(crate) fn decode_id_pk_with_zzlink(signed:&[u8], key:&sign::PublicKey)->ResultType<(String,[u8;32],String,u32,u32)> {
     let res = IdPk::parse_from_bytes(
         &sign::verify(signed, key).map_err(|_| anyhow!("Signature mismatch"))?,
     )?;
     if let Some(pk) = get_pk(&res.pk) {
-        Ok((res.id, pk, res.dtls_fingerprint, res.kx_version))
+        Ok((res.id, pk, res.dtls_fingerprint, res.kx_version,res.zzlink_version))
     } else {
         bail!("Wrong their public length");
     }
@@ -2712,6 +2725,10 @@ pub fn get_hwid() -> Bytes {
 
 #[inline]
 pub fn get_builtin_option(key: &str) -> String {
+    // Read-only feature capability; a persisted or custom setting cannot enable it.
+    if key == "software-updates-enabled" {
+        return if SOFTWARE_UPDATES_ENABLED { "Y" } else { "N" }.to_owned();
+    }
     config::BUILTIN_SETTINGS
         .read()
         .unwrap()
@@ -2949,6 +2966,10 @@ pub async fn punch_udp(
     socket: Arc<UdpSocket>,
     listen: bool,
 ) -> ResultType<Option<bytes::BytesMut>> {
+    // Opt-in only; the original punch implementation remains the default.
+    if crate::zzlink::udp_enabled() {
+        return crate::zzlink::native_udp_probe(socket, listen).await;
+    }
     let tid = ((hbb_common::time_based_rand() as u64) << 32) | hbb_common::time_based_rand() as u64;
     let probe = punch_packet(&PUNCH_PROBE, tid);
     let mut data = [0u8; 1500];
@@ -3140,6 +3161,13 @@ mod tests {
         for uuid in ["", "\r\nPING\r\n", "a b", "a\0", too_long.as_str()] {
             assert!(check_relay_uuid(uuid).is_err(), "accepted {uuid:?}");
         }
+    }
+
+    #[test]
+    fn private_channel_disables_update_checks_and_ui_capability() {
+        assert!(!SOFTWARE_UPDATES_ENABLED);
+        assert_eq!(get_builtin_option("software-updates-enabled"), "N");
+        assert!(do_check_software_update().is_ok());
     }
 
     #[test]

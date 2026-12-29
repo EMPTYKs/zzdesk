@@ -68,6 +68,10 @@ use std::{
     },
 };
 
+#[cfg(any(test, target_os = "android", target_os = "ios"))]
+#[path = "mobile_transfer_checkpoint.rs"]
+mod mobile_transfer_checkpoint;
+
 pub struct Remote<T: InvokeUiSession> {
     handler: Session<T>,
     audio_sender: MediaSender,
@@ -76,6 +80,8 @@ pub struct Remote<T: InvokeUiSession> {
     voice_call_request_timestamp: Option<NonZeroI64>,
     read_jobs: Vec<fs::TransferJob>,
     write_jobs: Vec<fs::TransferJob>,
+    #[cfg(any(test, target_os = "android", target_os = "ios"))]
+    mobile_transfer_checkpoint: mobile_transfer_checkpoint::MobileTransferCheckpoint,
     remove_jobs: HashMap<i32, RemoveJob>,
     // Files left out because they could not be opened, by job: how many, and the name and
     // error of the first few. Reported when the job is done.
@@ -102,6 +108,9 @@ pub struct Remote<T: InvokeUiSession> {
     sent_close_reason: bool,
     cursor_dedupe: CursorDedupe,
     trusted_device: crate::trusted_devices::client::Session,
+    zzlink_bridge:Option<crate::zzlink::virtual_stream::BridgeHandle>,
+    zzlink_owner:Option<crate::zzlink::owner_control::ControllerOwner>,
+    zzlink_endpoint:Option<(String,String,String)>,
 }
 
 #[derive(Default)]
@@ -134,6 +143,8 @@ impl<T: InvokeUiSession> Remote<T> {
             sender,
             read_jobs: Vec::new(),
             write_jobs: Vec::new(),
+            #[cfg(any(test, target_os = "android", target_os = "ios"))]
+            mobile_transfer_checkpoint: Default::default(),
             remove_jobs: Default::default(),
             skipped_files: Default::default(),
             timer: crate::zzdesk_interval(time::interval(SEC30)),
@@ -156,10 +167,16 @@ impl<T: InvokeUiSession> Remote<T> {
             sent_close_reason: false,
             cursor_dedupe: Default::default(),
             trusted_device: Default::default(),
+            zzlink_bridge:None,
+            zzlink_owner:None,
+            zzlink_endpoint:None,
         }
     }
 
     pub async fn io_loop(&mut self, key: &str, token: &str, round: u32) {
+        self.zzlink_bridge.take();
+        self.zzlink_owner.take();
+        self.zzlink_endpoint.take();
         // A reconnect reuses the session, and desktop hosts announce keyboard permission only
         // when it is off: a revoke from the previous connection must not outlive it.
         *self.handler.server_keyboard_enabled.write().unwrap() = true;
@@ -205,7 +222,12 @@ impl<T: InvokeUiSession> Remote<T> {
         )
         .await
         {
-            Ok(((mut peer, direct, pk, kcp, stream_type), (feedback, rendezvous_server))) => {
+            Ok(((mut peer, direct, pk, kcp, stream_type,zzlink_bridge), (feedback, rendezvous_server))) => {
+                self.zzlink_bridge=zzlink_bridge;
+                log::info!("ZZLink migration: application bridge negotiated={}",self.zzlink_bridge.is_some());
+                if self.zzlink_bridge.is_some(){
+                    self.zzlink_endpoint=Some((rendezvous_server.clone(),config::effective_managed_default_pin(&rendezvous_server,key),self.handler.get_id()));
+                }
                 // RTC peers remain in the process cache until explicitly closed.
                 // Keep a guard across trust-policy failures, UI cancellation and
                 // normal loop exit; native stream variants are untouched.
@@ -288,6 +310,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 let mut status_timer =
                     crate::zzdesk_interval(time::interval(Duration::new(1, 0)));
                 let mut fps_instant = Instant::now();
+                let mut reported_direct=direct;
 
                 let _keep_it = client::hc_connection(feedback, rendezvous_server, token).await;
                 let mut last_recv_time = Instant::now();
@@ -355,6 +378,19 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         _ = status_timer.tick() => {
+                            if let Some(bridge)=self.zzlink_bridge.as_ref(){
+                                if let Ok(Some((route,ipv6)))=time::timeout(Duration::from_millis(100),bridge.confirmed_route_details()).await{
+                                    let now_direct=route==crate::zzlink::virtual_stream::Route::Direct;
+                                    if now_direct!=reported_direct{
+                                        reported_direct=now_direct;
+                                        log::info!("ZZLink migration: confirmed route={}",if now_direct{"WebRTC direct"}else{"relay fallback"});
+                                        self.handler.update_direct(Some(now_direct));
+                                        self.handler.update_connection_route(is_secured,now_direct,if now_direct{if ipv6{"WebRTC/IPv6"}else{"WebRTC"}}else{stream_type});
+                                    }
+                                }
+                            }
+                            #[cfg(any(target_os = "android", target_os = "ios"))]
+                            self.checkpoint_mobile_transfer_jobs(false);
                             if self.handler.is_restarting_remote_device()
                                 && last_recv_time.elapsed() >= RESTART_REMOTE_DEVICE_NO_DATA_TIMEOUT
                             {
@@ -896,8 +932,18 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                     }
                 }
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                self.checkpoint_mobile_transfer_jobs(false);
             }
             Data::AddJob((id, r#type, path, to, file_num, include_hidden, is_remote)) => {
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                self.mobile_transfer_checkpoint.restored(
+                    &path,
+                    &to,
+                    file_num,
+                    include_hidden,
+                    is_remote,
+                );
                 let od = can_enable_overwrite_detection(self.handler.lc.read().unwrap().version);
                 if is_remote {
                     log::debug!(
@@ -1391,6 +1437,10 @@ impl<T: InvokeUiSession> Remote<T> {
         let _ = fs::remove_job(id, &mut self.read_jobs);
         self.remove_jobs.remove(&id);
         self.skipped_files.remove(&id);
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        self.checkpoint_mobile_transfer_jobs(
+            self.read_jobs.is_empty() && self.write_jobs.is_empty()
+        );
     }
 
     // A resumed upload must keep the entry the host expects.
@@ -1407,8 +1457,56 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
+    #[cfg(any(test, target_os = "android", target_os = "ios"))]
+    fn checkpoint_mobile_transfer_jobs(&mut self, force: bool) {
+        if !self.is_connected || !self.handler.is_file_transfer() {
+            return;
+        }
+        let is_empty = self.read_jobs.is_empty() && self.write_jobs.is_empty();
+        // Do not repeatedly read or rewrite the peer config for an idle
+        // session. First real job can be checkpointed without waiting 5s.
+        let was_empty = self.mobile_transfer_checkpoint.matches_stored(&TransferSerde::default());
+        if is_empty && was_empty {
+            return;
+        }
+        if !self.mobile_transfer_checkpoint.measure(
+            Instant::now(), force || (was_empty && !is_empty)
+        ) {
+            return;
+        }
+        let mut transfer = TransferSerde::default();
+        for job in self.read_jobs.iter() {
+            let Ok(meta) = serde_json::to_string(&job.gen_meta()) else { return };
+            transfer.read_jobs.push(meta);
+        }
+        for job in self.write_jobs.iter() {
+            let Ok(meta) = serde_json::to_string(&job.gen_meta()) else { return };
+            transfer.write_jobs.push(meta);
+        }
+        if !self.mobile_transfer_checkpoint.changed(&transfer) {
+            return;
+        }
+        // Keep the same storage format and hold the existing handler lock
+        // for the read/write pair. If another round wrote different transfer
+        // metadata, defer instead of overwriting it. No path logs on ticks.
+        let mut handler = self.handler.lc.write().unwrap();
+        let mut config = handler.load_config();
+        if !self.mobile_transfer_checkpoint.matches_stored(&config.transfer) {
+            return;
+        }
+        config.transfer = transfer.clone();
+        handler.save_config(config);
+        self.mobile_transfer_checkpoint.mark_saved(transfer);
+    }
+
     pub async fn sync_jobs_status_to_local(&mut self) -> bool {
         if !self.is_connected {
+            return false;
+        }
+        // Do not discard unprocessed saved tasks if the user closes the
+        // mobile session before all async AddJob events have been handled.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if self.handler.is_file_transfer() && !self.mobile_transfer_checkpoint.ready() {
             return false;
         }
         let mut config: PeerConfig = self.handler.load_config();
@@ -1750,10 +1848,26 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
 
                         if self.handler.is_file_transfer() {
+                            #[cfg(any(target_os = "android", target_os = "ios"))]
+                            if !self.is_connected {
+                                self.mobile_transfer_checkpoint.begin(
+                                    self.handler.load_config().transfer
+                                );
+                            }
                             self.handler.load_last_jobs();
                         }
 
                         self.is_connected = true;
+                        if self.zzlink_owner.is_none() && self.zzlink_bridge.is_some()
+                            && self.handler.is_default() && peer.is_secured()
+                            && crate::zzlink::bootstrap::controller_available()
+                        {
+                            let (owner,hello)=crate::zzlink::owner_control::ControllerOwner::begin();
+                            if peer.send(&hello).await.is_ok(){
+                                log::info!("ZZLink migration: owner hello sent after authorization");
+                                self.zzlink_owner=Some(owner);
+                            }
+                        }
                     }
                     _ => {}
                 },
@@ -2215,6 +2329,21 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
                 Some(message::Union::Misc(misc)) => match misc.union {
+                    Some(misc::Union::ZzlinkOwnerControl(data))=>{
+                        if self.is_connected && peer.is_secured() && self.zzlink_bridge.is_some() {
+                            if let Some(owner)=self.zzlink_owner.as_mut(){
+                                if owner.welcome(&data).is_ok(){
+                                    if let (Some((host,key,target)),Some(bridge))=(self.zzlink_endpoint.clone(),self.zzlink_bridge.clone()){
+                                        let duration=crate::rtc_signaling::requested_attempt_ms(false,Client::relay_fallback_delay_ms());
+                                        log::info!("ZZLink migration: owner welcome accepted; scheduling persistent rate-limited background candidates");
+                                        if owner.start_candidate(host,key,target,bridge,duration).is_err(){
+                                            log::info!("ZZLink migration: background candidate could not be started");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Some(misc::Union::AudioFormat(f)) => {
                         self.audio_sender.send(MediaData::AudioFormat(f)).ok();
                     }

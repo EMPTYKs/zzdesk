@@ -9,6 +9,7 @@ const incoming_only_width = 180;
 const outgoing_only = handler.is_outgoing_only();
 const incoming_only = handler.is_incoming_only();
 const disable_installation = handler.is_disable_installation();
+const software_updates_enabled = handler.get_builtin_option("software-updates-enabled") == "Y";
 const disable_account = handler.is_disable_account();
 const disable_settings = handler.is_disable_settings();
 const is_custom_client = handler.is_custom_client();
@@ -547,7 +548,7 @@ class MyIdMenu: Reactor.Component {
                 <div .separator />
                 <li #allow-darktheme><span>{svg_checkmark}</span>{translate('Dark Theme')}</li>
                 <Languages />
-                {disable_installation ? "" : <li #allow-auto-update><span>{svg_checkmark}</span>{translate('Auto update')}</li>} 
+                {!software_updates_enabled || disable_installation ? "" : <li #allow-auto-update><span>{svg_checkmark}</span>{translate('Auto update')}</li>}
                 <li #about>{translate('About')} {" "}{handler.get_app_name()}</li>
             </menu>
         </popup>;
@@ -729,7 +730,7 @@ class App: Reactor.Component
                         {!outgoing_only && <PasswordArea />}
                     </div>
                     {(!is_win || handler.is_installed() || disable_installation) ? "" : <InstallMe />}
-                    {software_update_url && !disable_installation && !show_install_daemon ? <UpdateMe /> : ""}
+                    {software_updates_enabled && software_update_url && !disable_installation && !show_install_daemon ? <UpdateMe /> : ""}
                     {!show_install_daemon && is_win && handler.is_installed() && !software_update_url && handler.is_installed_lower_version() && !disable_installation ? <UpgradeMe /> : ""}
                     {is_can_screen_recording ? "": <CanScreenRecording />}
                     {is_can_screen_recording && !handler.is_process_trusted(false) ? <TrustMe /> : ""}
@@ -1447,10 +1448,12 @@ function checkConnectStatus() {
             system_error = tmp;
             app.update();
         }
-        tmp = handler.get_software_update_url();
-        if (tmp != software_update_url) {
-            software_update_url = tmp;
-            app.update();
+        if (software_updates_enabled) {
+            tmp = handler.get_software_update_url();
+            if (tmp != software_update_url) {
+                software_update_url = tmp;
+                app.update();
+            }
         }
         if (handler.recent_sessions_updated()) {
             stdout.println("recent sessions updated");

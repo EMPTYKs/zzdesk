@@ -659,7 +659,8 @@ class FileController {
 
   /// sendFiles from current side (FileController.isLocal) to other side (SelectedItems).
   Future<void> sendFiles(
-      SelectedItems items, DirectoryData otherSideData) async {
+      SelectedItems items, DirectoryData otherSideData,
+      {bool waitForDispatch = false}) async {
     /// ignore wrong items side status
     if (items.isLocal != isLocal) {
       return;
@@ -686,12 +687,33 @@ class FileController {
         });
         continue;
       }
+      // Retrying a file is an explicit new send through the same path and
+      // conflict handling, not a guessed resume offset. Folder retry is not
+      // offered: its empty-directory handling depends on the old pane state.
+      if (jobController.mobileTransferTasks && from.isFile) {
+        final originalSession = sessionId;
+        final snapshot = Entry()
+          ..entryType = from.entryType
+          ..modifiedTime = from.modifiedTime
+          ..name = from.name
+          ..path = from.path
+          ..size = from.size;
+        final destination = DirectoryData(
+            FileDirectory()..path = toPath,
+            DirectoryOptions(isWindows: isWindows, showHidden: showHidden));
+        jobController.setMobileRetry(jobID, () async {
+          if (sessionId != originalSession) return false;
+          final retryItems = SelectedItems(isLocal: isLocal)..add(snapshot);
+          await sendFiles(retryItems, destination, waitForDispatch: true);
+          return true;
+        });
+      }
       transferJobs.add((from, jobID));
       transferJobIds.add(jobID);
     }
     jobController.registerTransferConflictBatch(transferJobIds);
     for (final (from, jobID) in transferJobs) {
-      bind.sessionSendFiles(
+      final dispatch = bind.sessionSendFiles(
           sessionId: sessionId,
           actId: jobID,
           path: from.path,
@@ -700,6 +722,17 @@ class FileController {
           includeHidden: showHidden,
           isRemote: isRemoteToLocal,
           isDir: from.isDirectory);
+      if (waitForDispatch) {
+        try {
+          await dispatch;
+        } catch (error) {
+          jobController.jobError({
+            'id': '$jobID',
+            'file_num': '-1',
+            'err': '$error',
+          });
+        }
+      }
       debugPrint(
           "path: ${from.path}, toPath: $toPath, to: ${PathUtil.join(toPath, from.name, isWindows)}");
     }
@@ -1090,7 +1123,14 @@ class JobController {
   OverlayDialogManager? get alogManager => getDialogManager();
   int _lastTimeShowMsgbox = DateTime.now().millisecondsSinceEpoch;
 
-  JobController(this.getSessionID, this.getDialogManager);
+  // The native backend persists resumable jobs per peer. Mobile exposes them
+  // using the same AddJob/ResumeJob API; desktop behavior remains unchanged.
+  final bool mobileTransferTasks;
+
+  JobController(this.getSessionID, this.getDialogManager,
+      {bool? mobileTransferTasks})
+      : mobileTransferTasks =
+            mobileTransferTasks ?? (!isWeb && (isAndroid || isIOS));
 
   int getJob(int id) {
     return jobTable.indexWhere((element) => element.id == id);
@@ -1398,6 +1438,19 @@ class JobController {
       currJobId = JobController.jobID.next();
     }
 
+    if (mobileTransferTasks) {
+      await _restoreMobileTransferJob(
+        id: currJobId,
+        remote: remote,
+        to: to,
+        showHidden: showHidden,
+        fileNum: fileNum,
+        isRemote: isRemote,
+        autoStart: isAutoStart,
+      );
+      return;
+    }
+
     if (!isAutoStart) {
       if (!(isDesktop || isWebDesktop)) {
         // Don't add to job table if not auto start on mobile.
@@ -1434,6 +1487,123 @@ class JobController {
     if (isAutoStart) {
       await bind.sessionResumeJob(
           sessionId: sessionId, actId: currJobId, isRemote: isRemote);
+    }
+  }
+
+  Future<void> _restoreMobileTransferJob({
+    required int id,
+    required String remote,
+    required String to,
+    required bool showHidden,
+    required int fileNum,
+    required bool isRemote,
+    required bool autoStart,
+  }) async {
+    final existing = getJob(id);
+    final job = existing >= 0 ? jobTable[existing] : JobProgress()
+      ..type = JobType.transfer
+      ..id = id
+      ..fileName = (isRemote ? remote : to).replaceAll('\\', '/').split('/').last
+      ..jobName = isRemote ? remote : to
+      ..isRemoteToLocal = isRemote
+      ..fileNum = fileNum
+      ..remote = remote
+      ..to = to
+      ..showHidden = showHidden;
+    // A canceled transfer still persisted on a reconnect may be shown for
+    // manual resume, but never replayed automatically by this new UI.
+    final shouldStart = autoStart && !job.mobileCancelRequested;
+    job.state = JobState.paused;
+    job.mobileCancelRequested = false;
+    job.mobileActionPending = true;
+    job.err = '';
+    job.speed = 0;
+    job.recvJobRes = false;
+    if (existing < 0) jobTable.add(job);
+    jobTable.refresh();
+
+    final activeSession = sessionId;
+    registerTransferConflictBatch([id]);
+    try {
+      await bind.sessionAddJob(
+        sessionId: activeSession,
+        isRemote: isRemote,
+        includeHidden: showHidden,
+        actId: id,
+        path: isRemote ? remote : to,
+        to: isRemote ? to : remote,
+        fileNum: fileNum,
+      );
+      if (sessionId != activeSession || getJob(id) < 0) return;
+      if (shouldStart && job.state == JobState.paused) {
+        await bind.sessionResumeJob(
+            sessionId: activeSession, actId: id, isRemote: isRemote);
+        if (job.state == JobState.paused) job.state = JobState.inProgress;
+      }
+    } catch (error) {
+      if (sessionId == activeSession && getJob(id) >= 0) {
+        jobError({'id': '$id', 'err': '$error', 'file_num': '$fileNum'});
+      }
+    } finally {
+      job.mobileActionPending = false;
+      jobTable.refresh();
+    }
+  }
+
+  void setMobileRetry(int id, Future<bool> Function() action) {
+    final i = getJob(id);
+    if (i >= 0 && mobileTransferTasks) jobTable[i].mobileRetry = action;
+  }
+
+  Future<bool> retryMobileTransfer(int id) async {
+    final i = getJob(id);
+    if (i < 0 || !jobTable[i].canRetryMobile) return false;
+    final job = jobTable[i];
+    job.mobileActionPending = true;
+    jobTable.refresh();
+    try {
+      final dispatched = await job.mobileRetry!();
+      // The new job has a fresh ID; its own backend events report its result.
+      if (dispatched) job.mobileRetry = null;
+      return dispatched;
+    } finally {
+      job.mobileActionPending = false;
+      jobTable.refresh();
+    }
+  }
+
+  Future<bool> resumeMobileTransfer(int id) async {
+    final i = getJob(id);
+    if (i < 0 || !jobTable[i].canResumeMobile) return false;
+    final job = jobTable[i];
+    job.mobileActionPending = true;
+    jobTable.refresh();
+    try {
+      await bind.sessionResumeJob(
+          sessionId: sessionId, actId: id, isRemote: job.isRemoteToLocal);
+      if (job.state == JobState.paused) job.state = JobState.inProgress;
+      return true;
+    } finally {
+      job.mobileActionPending = false;
+      jobTable.refresh();
+    }
+  }
+
+  Future<bool> cancelMobileTransfer(int id) async {
+    final i = getJob(id);
+    if (i < 0 || !jobTable[i].canCancelMobile) return false;
+    final job = jobTable[i];
+    job.mobileActionPending = true;
+    jobTable.refresh();
+    try {
+      await cancelJob(id);
+      // Rust's cancel API dispatches a request and does not emit a terminal
+      // acknowledgment. Never mark the job "finished" just for dispatch.
+      job.mobileCancelRequested = true;
+      return true;
+    } finally {
+      job.mobileActionPending = false;
+      jobTable.refresh();
     }
   }
 
@@ -1882,6 +2052,28 @@ class JobProgress {
   var showHidden = false;
   var err = "";
   int lastTransferredSize = 0;
+
+  // UI bookkeeping only. These flags do not invent remote transfer state.
+  bool mobileActionPending = false;
+  bool mobileCancelRequested = false;
+  Future<bool> Function()? mobileRetry;
+
+  bool get canRetryMobile =>
+      type == JobType.transfer &&
+      state == JobState.error &&
+      mobileRetry != null &&
+      !mobileActionPending &&
+      !mobileCancelRequested;
+  bool get canResumeMobile =>
+      type == JobType.transfer &&
+      state == JobState.paused &&
+      !mobileActionPending &&
+      !mobileCancelRequested;
+  bool get canCancelMobile =>
+      type == JobType.transfer &&
+      (state == JobState.inProgress || state == JobState.paused) &&
+      !mobileActionPending &&
+      !mobileCancelRequested;
 
   double get percent =>
       totalSize > 0 ? (finishedSize.toDouble() / totalSize) : 0.0;

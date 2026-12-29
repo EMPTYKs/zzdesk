@@ -63,3 +63,6 @@ flutter/web/
 # Local git worktrees
 .worktrees/
 flutter/*.sh
+
+# Local Android release installers (publish through private Releases, not Git)
+/zzdesk-*.apk

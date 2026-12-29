@@ -317,6 +317,10 @@ fn percentile_f64(values: &[f64], p: f64) -> f64 {
 }
 
 pub fn run(sc: &Scenario) -> Report {
+    run_with_profile(sc, false)
+}
+
+pub fn run_with_profile(sc: &Scenario, responsive: bool) -> Report {
     let mut network_rng = Rng::new(sc.seed);
     let mut probe_rng = Rng::new(sc.seed ^ 0x5052_4F42_45);
     let mut encoder = Encoder {
@@ -337,6 +341,7 @@ pub fn run(sc: &Scenario) -> Report {
 
     let mut qos = super::smoke::session(sc.limit, sc.quality);
     qos.abr_config = sc.abr;
+    qos.responsive_qos = responsive;
     if sc.abr {
         qos.new_display("sim".to_owned());
         qos.set_support_changing_quality("sim", true);

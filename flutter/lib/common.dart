@@ -4294,8 +4294,12 @@ void earlyAssert() {
   assert('\1' == '1');
 }
 
+// Fail closed if the native capability is missing (including older clients).
+bool get softwareUpdatesEnabled =>
+    !isWeb && bind.mainGetBuildinOption(key: "software-updates-enabled") == "Y";
+
 void checkUpdate() {
-  if (!isWeb) {
+  if (softwareUpdatesEnabled) {
     if (!bind.isCustomClient()) {
       platformFFI.registerEventHandler(
           kCheckSoftwareUpdateFinish, kCheckSoftwareUpdateFinish,

@@ -70,6 +70,8 @@ pub const OPTION_WINDOWS_SERVICE_VIDEO_SAVE_DIRECTORY: &str =
     "windows-service-video-save-directory";
 pub const OPTION_VIDEO_SAVE_DIRECTORY: &str = "video-save-directory";
 pub const OPTION_ENABLE_ABR: &str = "enable-abr";
+pub const OPTION_ALLOW_ZZLINK_RESPONSIVE_QOS: &str = "allow-zzlink-responsive-qos";
+pub const OPTION_ALLOW_ZZLINK_MIGRATION: &str = "allow-zzlink-migration";
 pub const OPTION_ALLOW_REMOVE_WALLPAPER: &str = "allow-remove-wallpaper";
 pub const OPTION_ALLOW_ALWAYS_SOFTWARE_RENDER: &str = "allow-always-software-render";
 pub const OPTION_ENABLE_HWCODEC: &str = "enable-hwcodec";
@@ -152,6 +154,7 @@ pub const OPTION_ENABLE_UDP_PUNCH: &str = "enable-udp-punch";
 pub const OPTION_ENABLE_IPV6_PUNCH: &str = "enable-ipv6-punch";
 pub const OPTION_ENABLE_PORT_FORWARD_MUX: &str = "enable-port-forward-mux";
 pub const OPTION_ENABLE_WEBRTC: &str = "enable-webrtc";
+pub const OPTION_ALLOW_ZZLINK: &str = "allow-zzlink";
 pub const OPTION_RELAY_FALLBACK_DELAY: &str = "relay-fallback-delay";
 pub const OPTION_ALLOW_KCP_CC: &str = "allow-kcp-congestion-control";
 pub const OPTION_HIDE_USERNAME_ON_CARD: &str = "hide-username-on-card";
@@ -287,6 +290,7 @@ pub const KEYS_LOCAL_SETTINGS: &[&str] = &[
     OPTION_ENABLE_IPV6_PUNCH,
     OPTION_ENABLE_PORT_FORWARD_MUX,
     OPTION_ENABLE_WEBRTC,
+    OPTION_ALLOW_ZZLINK,
     OPTION_RELAY_FALLBACK_DELAY,
     OPTION_TOUCH_MODE,
     OPTION_SHOW_VIRTUAL_MOUSE,
@@ -323,6 +327,8 @@ pub const KEYS_SETTINGS: &[&str] = &[
     OPTION_ALLOW_AUTO_RECORD_INCOMING,
     OPTION_WINDOWS_SERVICE_VIDEO_SAVE_DIRECTORY,
     OPTION_ENABLE_ABR,
+    OPTION_ALLOW_ZZLINK_RESPONSIVE_QOS,
+    OPTION_ALLOW_ZZLINK_MIGRATION,
     OPTION_ALLOW_REMOVE_WALLPAPER,
     OPTION_ALLOW_ALWAYS_SOFTWARE_RENDER,
     OPTION_ENABLE_HWCODEC,

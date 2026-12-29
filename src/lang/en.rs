@@ -324,5 +324,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Privacy mode is no longer active. The remote screen may be visible.", "Privacy mode is no longer active. The remote screen may be visible."),
         ("Pause sensitive work and confirm privacy mode is active again before continuing.", "Pause sensitive work and confirm privacy mode is active again before continuing."),
         ("Ask the remote operator to check the screen, then retry turning privacy mode off.", "Ask the remote operator to check the screen, then retry turning privacy mode off."),
+        ("Responsive weak-network mode tip", "Applies only to the controlled device. Adaptive bitrate must be enabled. Takes effect on the next connection and prioritizes reducing persistent severe congestion."),
     ].iter().cloned().collect();
 }

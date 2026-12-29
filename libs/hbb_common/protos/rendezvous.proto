@@ -10,6 +10,8 @@ message IdPk {
   string dtls_fingerprint = 3;
   // Newest key exchange version the signer speaks; absent, i.e. 0, is the original scheme.
   uint32 kx_version = 4;
+  // Signed optional handover framing capability, independent of KX.
+  uint32 zzlink_version = 5;
 }
 
 message RegisterPeer {

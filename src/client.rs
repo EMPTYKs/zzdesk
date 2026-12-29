@@ -28,7 +28,7 @@ use uuid::Uuid;
 use crate::{
     check_port,
     common::input::{MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_TYPE_DOWN, MOUSE_TYPE_UP},
-    create_symmetric_key_msg, decode_id_pk, decode_id_pk_dtls, dtls_fingerprint_bound, get_rs_pk,
+    create_symmetric_key_msg, decode_id_pk, decode_id_pk_with_zzlink, dtls_fingerprint_bound, get_rs_pk,
     is_keyboard_mode_supported,
     kcp_stream::KcpStream,
     secure_tcp, secure_tcp_required,
@@ -691,6 +691,7 @@ impl Client {
             Option<Vec<u8>>,
             Option<KcpStream>,
             &'static str,
+            Option<crate::zzlink::virtual_stream::BridgeHandle>,
         ),
         (i32, String),
     )> {
@@ -736,6 +737,7 @@ impl Client {
             Option<Vec<u8>>,
             Option<KcpStream>,
             &'static str,
+            Option<crate::zzlink::virtual_stream::BridgeHandle>,
         ),
         (i32, String),
         bool,
@@ -753,6 +755,7 @@ impl Client {
                     None,
                     None,
                     "TCP",
+                    None,
                 ),
                 (0, "".to_owned()),
                 false,
@@ -767,6 +770,7 @@ impl Client {
                     None,
                     None,
                     "TCP",
+                    None,
                 ),
                 (0, "".to_owned()),
                 false,
@@ -947,8 +951,13 @@ impl Client {
 
 
             log::info!("Authenticated WebRTC direct connection established");
-            Ok(((conn,true,pk,None,"WebRTC"),(0,String::new()),true))
+            Ok(((conn,true,pk,None,"WebRTC",None),(0,String::new()),true))
         };
+        // ZZLink is additive and opt-in. Sole-RTC and all legacy modes keep
+        // the original scheduler, including its negotiated timeout policy.
+        if !sole_rtc && crate::zzlink::enabled() {
+            return crate::zzlink::race_mixed(native, rtc, ready, grace_ms, |v| v.0.1).await;
+        }
         race_authenticated_rtc(native,rtc,ready,sole_rtc,grace_ms,|v|v.0.1).await
 
     }
@@ -994,7 +1003,7 @@ impl Client {
     /// milliseconds. Unparseable, zero or negative all mean "unset", so clearing the field
     /// restores the default instead of collapsing the delay and handing every race to the
     /// relay.
-    fn relay_fallback_delay_ms() -> u64 {
+    pub(crate) fn relay_fallback_delay_ms() -> u64 {
         match LocalConfig::get_option(keys::OPTION_RELAY_FALLBACK_DELAY)
             .trim()
             .parse::<f64>()
@@ -1148,6 +1157,7 @@ impl Client {
             Option<Vec<u8>>,
             Option<KcpStream>,
             &'static str,
+            Option<crate::zzlink::virtual_stream::BridgeHandle>,
         ),
         (i32, String),
         bool,
@@ -1590,11 +1600,13 @@ impl Client {
                         if direct_only && !direct { bail!("Independent path did not become direct"); }
                         feedback = rr.feedback;
                         log::info!("{:?} used to establish {typ} connection", start.elapsed());
-                        let pk = match Self::secure_connection(
+                        let allow_zzlink=Self::handover_eligible(&interface,conn_type,&token,direct,direct_only,&conn);
+                        let (pk,prepared) = match Self::secure_connection_zzlink(
                             &peer,
                             signed_id_pk.clone(),
                             &key,
                             &mut conn,
+                            allow_zzlink,
                         )
                         .await
                         {
@@ -1641,7 +1653,7 @@ impl Client {
                                 // not carry its direct flag into the return, or the relay is
                                 // reported P2P and the outer race treats it as one.
                                 direct = false;
-                                pk
+                                (pk,None)
                             }
                             Err(e) => return Err(e),
                         };
@@ -1653,8 +1665,9 @@ impl Client {
                                 let _ = guard.into_inner();
                             }
                         }
+                        let (conn,zzlink_bridge)=Self::wrap_handover(conn,prepared)?;
                         return Ok((
-                            (conn, direct, pk, kcp, typ),
+                            (conn, direct, pk, kcp, typ,zzlink_bridge),
                             (feedback, rendezvous_server),
                             false,
                         ));
@@ -1822,6 +1835,7 @@ impl Client {
         Option<Vec<u8>>,
         Option<KcpStream>,
         &'static str,
+        Option<crate::zzlink::virtual_stream::BridgeHandle>,
     )> {
         // Guard the offerer for the whole of connect(): any early return — cancellation during the
         // awaits below, the relay override, or a secure_connection failure — closes its pc via the
@@ -1991,8 +2005,9 @@ impl Client {
             start.elapsed(),
             punch_type
         );
-        let res = Self::secure_connection(peer_id, signed_id_pk.clone(), key, &mut conn).await;
-        let pk: Option<Vec<u8>> = match res {
+        let allow_zzlink=Self::handover_eligible(&interface,conn_type,token,direct,direct_only,&conn);
+        let res = Self::secure_connection_zzlink(peer_id, signed_id_pk.clone(), key, &mut conn,allow_zzlink).await;
+        let (pk,prepared) = match res {
             Ok(pk) => pk,
             Err(e) if typ == "WebRTC" && !direct_only && !relay_server.is_empty() => {
                 // WebRTC won the race but identity/DTLS binding failed; fall back to a freshly
@@ -2020,7 +2035,7 @@ impl Client {
                                 conn = relay_conn;
                                 typ = relay_transport_label(conn.has_verified_websocket_tls());
                                 direct = false;
-                                pk
+                                (pk,None)
                             }
                             Err(e) => {
                                 interface.update_direct(Some(false));
@@ -2059,7 +2074,21 @@ impl Client {
             }
         }
         log::debug!("{} punch secure_connection ok", punch_type);
-        Ok((conn, direct, pk, kcp, typ))
+        let (conn,zzlink_bridge)=Self::wrap_handover(conn,prepared)?;
+        Ok((conn, direct, pk, kcp, typ,zzlink_bridge))
+    }
+
+    fn handover_eligible(interface:&impl Interface,conn_type:ConnType,token:&str,direct:bool,direct_only:bool,conn:&Stream)->bool {
+        crate::zzlink::bootstrap::controller_available()
+            && conn_type==ConnType::DEFAULT_CONN && token.is_empty() && !direct && !direct_only
+            && !conn.is_webrtc() && !interface.is_policy_relay() && !Config::is_proxy()
+            && interface.get_switch_code().is_empty() && interface.get_lch().read().unwrap().other_server.is_none()
+    }
+    fn wrap_handover(conn:Stream,prepared:Option<crate::zzlink::bootstrap::Prepared>)->ResultType<(Stream,Option<crate::zzlink::virtual_stream::BridgeHandle>)>{
+        match prepared {
+            Some(prepared)=>{let (conn,owner)=crate::zzlink::virtual_stream::wrap(conn,prepared,true)?;Ok((conn,Some(owner)))},
+            None=>Ok((conn,None)),
+        }
     }
 
     /// Establish secure connection with the server.
@@ -2069,6 +2098,16 @@ impl Client {
         key: &str,
         conn: &mut Stream,
     ) -> ResultType<Option<Vec<u8>>> {
+        let (pk,prepared)=Self::secure_connection_zzlink(peer_id,signed_id_pk,key,conn,false).await?;
+        debug_assert!(prepared.is_none());
+        Ok(pk)
+    }
+
+    pub(crate) async fn secure_connection_zzlink(
+        peer_id:&str,signed_id_pk:Vec<u8>,key:&str,conn:&mut Stream,allow:bool,
+    )->ResultType<(Option<Vec<u8>>,Option<crate::zzlink::bootstrap::Prepared>)>{
+        use crate::zzlink::bootstrap;
+        let mut prepared=None;
         let managed_identity = key == config::RS_PUB_KEY;
         let rs_pk = get_rs_pk(if key.is_empty() {
             config::LEGACY_ZZDESK_101_RS_PUB_KEY
@@ -2111,7 +2150,7 @@ impl Client {
                 // a relay that fails the same check and then runs in plaintext.
                 // send an empty message out in case server is setting up secure and waiting for first message
                 conn.send(&Message::new()).await?;
-                return Ok(option_pk);
+                return Ok((option_pk,None));
             }
         };
         match timeout(READ_TIMEOUT, conn.next()).await? {
@@ -2119,8 +2158,8 @@ impl Client {
                 let bytes = res?;
                 if let Ok(msg_in) = Message::parse_from_bytes(&bytes) {
                     if let Some(message::Union::SignedId(si)) = msg_in.union {
-                        if let Ok((id, their_pk_b, signed_fp, kx_version)) =
-                            decode_id_pk_dtls(&si.id, &sign_pk)
+                        if let Ok((id, their_pk_b, signed_fp, kx_version, offered_zzlink)) =
+                            decode_id_pk_with_zzlink(&si.id, &sign_pk)
                         {
                             if id == peer_id {
                                 // WebRTC only: bind the DTLS channel to the verified peer identity.
@@ -2144,11 +2183,16 @@ impl Client {
                                 } else {
                                     hbb_common::tcp::kx_version_for(kx_version)
                                 };
+                                let zzlink_version=bootstrap::selected(offered_zzlink,allow && !is_webrtc && picked>=1);
+                                if !is_webrtc && (allow || offered_zzlink!=0){
+                                    log::info!("ZZLink migration: encrypted handshake eligible={}, peer_offer={}, selected={}",allow,offered_zzlink,zzlink_version);
+                                }
                                 let mut msg_out = Message::new();
                                 msg_out.set_public_key(PublicKey {
                                     asymmetric_value: asymmetric_value.clone(),
                                     symmetric_value,
                                     kx_version: picked,
+                                    zzlink_version,
                                     ..Default::default()
                                 });
                                 timeout(CONNECT_TIMEOUT, conn.send(&msg_out)).await??;
@@ -2162,6 +2206,7 @@ impl Client {
                                         picked,
                                     },
                                 )?;
+                                if zzlink_version!=0 {prepared=Some(bootstrap::controller(conn).await?);}
                             } else {
                                 if is_webrtc || managed_identity {
                                     bail!("Peer handshake id mismatch (possible MITM)");
@@ -2201,7 +2246,7 @@ impl Client {
         if managed_identity && !conn.is_secured() {
             bail!("ZZDesk peer identity did not complete encrypted key exchange");
         }
-        Ok(option_pk)
+        Ok((option_pk,prepared))
     }
 
     /// Request a relay connection to the server.

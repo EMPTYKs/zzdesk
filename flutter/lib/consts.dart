@@ -99,6 +99,8 @@ const String kOptionWhitelist = "whitelist";
 const String kOptionIpBlacklist = "ip-blacklist";
 const String kOptionIdWhitelist = "id-whitelist";
 const String kOptionEnableAbr = "enable-abr";
+const String kOptionAllowZzlinkResponsiveQos = "allow-zzlink-responsive-qos";
+const String kOptionAllowZzlinkMigration = "allow-zzlink-migration";
 const String kOptionEnableRecordSession = "enable-record-session";
 const String kOptionDirectServer = "direct-server";
 const String kOptionDirectAccessPort = "direct-access-port";
@@ -183,6 +185,7 @@ const String kOptionEnableIpv6Punch = "enable-ipv6-punch";
 const String kOptionAllowSyncClipboardBetweenSessions =
     "allow-sync-clipboard-between-sessions";
 const String kOptionEnableWebrtc = "enable-webrtc";
+const String kOptionAllowZzlink = "allow-zzlink";
 const String kOptionRelayFallbackDelay = "relay-fallback-delay";
 const String kOptionEnableTrustedDevices = "enable-trusted-devices";
 const String kOptionTrustedDeviceExpiration = "trusted-device-expiration-days";

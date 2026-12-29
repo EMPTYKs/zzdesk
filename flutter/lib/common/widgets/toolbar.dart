@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:zzdesk/common.dart';
 import 'package:zzdesk/common/shared_state.dart';
 import 'package:zzdesk/common/widgets/dialog.dart';
+import 'package:zzdesk/common/widgets/connection_diagnostics.dart';
 import 'package:zzdesk/consts.dart';
 import 'package:zzdesk/desktop/widgets/remote_toolbar.dart';
 import 'package:zzdesk/models/model.dart';
@@ -462,6 +463,11 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   }
 
   List<TTextMenu> v = [];
+  v.add(TTextMenu(
+    child: Text(translate('Connection diagnostics')),
+    onPressed: () => showConnectionDiagnostics(
+        ffi.dialogManager, ffi.connectionDiagnosticsModel),
+  ));
   // elevation
   if (isDefaultConn &&
       perms['keyboard'] != false &&

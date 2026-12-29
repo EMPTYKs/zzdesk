@@ -751,6 +751,12 @@ impl InvokeUiSession for FlutterHandler {
         );
     }
 
+    fn update_connection_route(&self,is_secured:bool,direct:bool,stream_type:&str){
+        self.push_event("connection_route_changed",&[
+            ("secure",&is_secured.to_string()),("direct",&direct.to_string()),("stream_type",&stream_type.to_string()),
+        ],&[]);
+    }
+
     fn set_fingerprint(&self, fingerprint: String) {
         self.push_event("fingerprint", &[("fingerprint", &fingerprint)], &[]);
     }

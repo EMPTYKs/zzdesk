@@ -17,6 +17,7 @@ import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
 import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 import '../../desktop/widgets/popup_menu.dart';
+import 'device_workspace_dialog.dart';
 
 typedef PopupMenuEntryBuilder = Future<List<mod_menu.PopupMenuEntry<String>>>
     Function(BuildContext);
@@ -581,6 +582,16 @@ abstract class BasePeerCard extends StatelessWidget {
     menuItems.add(MenuEntryDivider<String>());
     menuItems.add(_requestApprovalAction(context));
     // menuItems.add(await _openNewConnInOptAction(peer.id));
+    if (!isWeb) {
+      menuItems.add(MenuEntryButton<String>(
+        childBuilder: (style) => Text(translate('Add to device group'), style: style),
+        proc: () async {
+          if (context.mounted) await showDeviceWorkspace(context, addIds: [peer.id]);
+        },
+        padding: menuPadding,
+        dismissOnClicked: true,
+      ));
+    }
     if (!isWeb) {
       menuItems.add(await _forceAlwaysRelayAction(peer.id));
     }

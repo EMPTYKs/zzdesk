@@ -65,6 +65,11 @@ const ADJUST_RATIO_INTERVAL: usize = 3; // Adjust quality ratio every 3 seconds
 const DYNAMIC_SCREEN_THRESHOLD: usize = 2; // Allow increase quality ratio if encode more than 2 times in one second
 const DELAY_THRESHOLD_150MS: u32 = 150; // 150ms is the threshold for good network condition
 const RESTORE_GUARD_SAMPLES: u8 = 5; // A restored level that congests this soon is lowered
+const RESPONSIVE_MIN_COOLDOWN: Duration = Duration::from_secs(2);
+const RESPONSIVE_SEVERE_EXCESS_MS: u32 = 600;
+const RESPONSIVE_RISE_MS: u32 = 100;
+const RESPONSIVE_BULK_KIB_PER_SEC: u64 = 256;
+const RESPONSIVE_BULK_MAX_PAUSE_MS: u64 = 500;
 
 #[derive(Default, Debug, Clone)]
 struct UserDelay {
@@ -82,9 +87,34 @@ struct UserDelay {
     samples_since_restore: Option<u8>,  // set by a restore, cleared once it proved stable
     stall_reference_fps: Option<u32>,   // fps when the outstanding probe passed two seconds
     startup_good_samples: u8,           // u8::MAX permanently ends startup acceleration
+    // Separate from the old QoS evidence so the disabled profile is unchanged.
+    responsive_previous_excess: Option<u32>,
+    responsive_cut_used: bool,
 }
 
 impl UserDelay {
+    /// A single acceleration per congestion episode, only after two fresh severe
+    /// replies from this viewer show a still-growing queue. A flat high-RTT path
+    /// must not be mistaken for new congestion by this extra fast path.
+    fn responsive_fresh_reply(&mut self, delay: u32, braked: bool) -> bool {
+        if braked {
+            self.responsive_previous_excess = None;
+            return false;
+        }
+        let Some(base) = self.rtt_calculator.get_rtt() else {
+            return false;
+        };
+        let excess = delay.saturating_sub(base);
+        let previous = self.responsive_previous_excess.replace(excess);
+        if excess < DELAY_THRESHOLD_150MS {
+            self.responsive_cut_used = false;
+        }
+        !self.responsive_cut_used
+            && previous.is_some_and(|prev| {
+                prev >= RESPONSIVE_SEVERE_EXCESS_MS
+                    && excess >= prev.saturating_add(RESPONSIVE_RISE_MS)
+            })
+    }
     fn add_delay(&mut self, delay: u32) {
         if self.delay_history.len() >= HISTORY_DELAY_LEN {
             self.delay_history.pop_front();
@@ -296,6 +326,7 @@ pub struct VideoQoS {
     bitrate_store: u32,
     adjust_ratio_instant: Instant,
     abr_config: bool,
+    responsive_qos: bool,
     first_reply_adjusts_ratio: bool, // false on Linux, where it can create vaapi twice
     #[cfg(test)]
     test_now: Option<Instant>,
@@ -311,6 +342,8 @@ impl Default for VideoQoS {
             bitrate_store: 0,
             adjust_ratio_instant: Instant::now(),
             abr_config: true,
+            // Existing users retain the original QoS algorithm unless the host opts in.
+            responsive_qos: false,
             first_reply_adjusts_ratio: !cfg!(target_os = "linux"),
             #[cfg(test)]
             test_now: None,
@@ -400,6 +433,8 @@ impl VideoQoS {
         };
         self.users.insert(id, user);
         self.abr_config = Config::get_option("enable-abr") != "N";
+        self.responsive_qos =
+            Config::get_option(base::config::keys::OPTION_ALLOW_ZZLINK_RESPONSIVE_QOS) == "Y";
     }
 
     // Clean up user session
@@ -480,6 +515,7 @@ impl VideoQoS {
 
         let mut adjust_ratio = false;
         let mut reduce_bitrate = false;
+        let mut responsive_growth = false;
         if let Some(user) = self.users.get_mut(&id) {
             let delay = delay.max(10);
             // The reply closes the outstanding probe, braked or not.
@@ -490,6 +526,9 @@ impl VideoQoS {
                 user.delay.rtt_calculator.update(delay);
             }
             user.delay.add_delay(delay);
+            if self.responsive_qos {
+                responsive_growth = user.delay.responsive_fresh_reply(delay, braked);
+            }
             let mut avg_delay = user.delay.avg_delay();
             avg_delay = avg_delay.max(10);
             // Each viewer adapts from its own target, starts at INIT_FPS and is capped
@@ -595,6 +634,9 @@ impl VideoQoS {
         {
             self.adjust_ratio(false);
         }
+        if responsive_growth {
+            self.maybe_expedite_bitrate(id);
+        }
     }
 
     pub fn user_delay_response_elapsed(&mut self, id: i32, elapsed: u128) {
@@ -605,6 +647,9 @@ impl VideoQoS {
             return;
         }
         user.delay.stall_ticks = user.delay.stall_ticks.saturating_add(1);
+        if self.responsive_qos {
+            user.delay.responsive_previous_excess = None;
+        }
         user.delay.add_delay(elapsed as u32);
         // Halve for every second the probe stays out beyond the first: two seconds
         // halve, three quarter, and so on down to the floor.
@@ -630,6 +675,11 @@ impl VideoQoS {
             hbb_common::get_time()
         );
         self.adjust_fps();
+        // A still-outstanding probe beyond three seconds is the same confirmed
+        // stall evidence as the existing ABR path; one earlier cut is permitted.
+        if elapsed >= 3000 {
+            self.maybe_expedite_bitrate(id);
+        }
     }
 }
 
@@ -720,6 +770,60 @@ impl VideoQoS {
     // percent of the floor another step is not worth waiting a cooldown for.
     fn can_reduce_bitrate(&self) -> bool {
         self.in_vbr_state() && !self.displays.is_empty() && self.ratio > self.min_ratio() * 1.02
+    }
+
+    /// Opt-in shorter cooldown ONLY for confirmed growing severe delay or a
+    /// sustained stall. The normal 3s adjustment, ratio floor, quality cap,
+    /// FPS algorithm and all disabled/default/non-VBR paths remain intact.
+    fn maybe_expedite_bitrate(&mut self, id: i32) {
+        if !self.responsive_qos || !self.can_reduce_bitrate() {
+            return;
+        }
+        let since = self.since(self.adjust_ratio_instant);
+        if since < RESPONSIVE_MIN_COOLDOWN
+            || since >= Duration::from_secs(ADJUST_RATIO_INTERVAL as u64)
+        {
+            return;
+        }
+        let confirmed = self.users.get(&id).is_some_and(|user| {
+            !user.delay.responsive_cut_used
+                && user.delay.needs_bitrate_reduction()
+                && user.delay.replies_after_bitrate_reduction.unwrap_or(2) >= 2
+        });
+        // For a stuck probe there may be no fresh replies after a prior cut.
+        // Do not accelerate again until that cut has had a chance to work.
+        if !confirmed {
+            return;
+        }
+        let ratio_before = self.ratio;
+        self.adjust_ratio(false);
+        if self.ratio < ratio_before {
+            if let Some(user) = self.users.get_mut(&id) {
+                user.delay.responsive_cut_used = true;
+                user.delay.replies_after_bitrate_reduction = Some(0);
+            }
+            log::trace!("Responsive QoS expedited bitrate reduction");
+        }
+    }
+
+    /// Host-local file payload pacing while a separate active video viewer
+    /// has confirmed severe queueing. No loss/throughput estimate is inferred.
+    /// A single file block is at most 128 KiB; the added wait is bounded and
+    /// proportional to bytes (not a global aggregate rate guarantee).
+    pub(super) fn responsive_bulk_payload_pause(&self, bytes: usize) -> Duration {
+        if bytes == 0 || !self.responsive_qos || !self.abr_config || self.displays.is_empty() {
+            return Duration::ZERO;
+        }
+        let busy = self.users.values().any(|u| {
+            u.delay.needs_bitrate_reduction()
+                && u.delay.avg_delay() >= RESPONSIVE_SEVERE_EXCESS_MS
+        });
+        if !busy {
+            return Duration::ZERO;
+        }
+        let bytes_per_sec = RESPONSIVE_BULK_KIB_PER_SEC * 1024;
+        let ms = (bytes.min(128 * 1024) as u64 * 1000).div_ceil(bytes_per_sec);
+        Duration::from_millis(ms.min(RESPONSIVE_BULK_MAX_PAUSE_MS))
     }
 
     // Every ratio adjustment starts a new window for the dynamic screen counters.
@@ -976,4 +1080,5 @@ mod tests {
     mod sim;
     mod smoke;
     mod startup;
+    mod responsive;
 }

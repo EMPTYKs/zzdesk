@@ -15,6 +15,7 @@ import '../../common.dart';
 import '../../common/widgets/dialog.dart';
 import '../../consts.dart';
 import '../../utils/android_documents.dart';
+import '../widgets/mobile_transfer_tasks.dart';
 
 class FileManagerPage extends StatefulWidget {
   FileManagerPage(
@@ -112,6 +113,33 @@ class _FileManagerPageState extends State<FileManagerPage> {
   FileDirectory get currentDir => currentFileController.directory.value;
   DirectoryOptions get currentOptions => currentFileController.options.value;
   final _uniqueKey = UniqueKey();
+  final _dismissedTransferPanels = <int>{}.obs;
+
+  void _openTransferTasks() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (context) => FractionallySizedBox(
+        heightFactor: .88,
+        child: MobileTransferTasks(controller: model.jobController),
+      ),
+    );
+  }
+
+  void _dismissTransferPanel(JobProgress job) {
+    if (job.type == JobType.transfer) {
+      // Keep job events and history available to the task center.
+      _dismissedTransferPanels.add(job.id);
+      _dismissedTransferPanels.addAll(model.jobController.jobTable
+          .where((item) => item.type == JobType.transfer &&
+              (item.state == JobState.done || item.state == JobState.error))
+          .map((item) => item.id));
+    } else {
+      model.jobController.jobTable
+          .removeWhere((item) => item.type != JobType.transfer);
+    }
+  }
 
   Future<T> _runAndroidDocumentPicker<T>(Future<T> Function() action) async {
     gFFI.ffiModel.beginAndroidDocumentPicker();
@@ -389,6 +417,14 @@ class _FileManagerPageState extends State<FileManagerPage> {
                     icon: ZZDeskIcon(ZZDeskGlyph.more, size: 20),
                     itemBuilder: (context) {
                       return [
+                        PopupMenuItem(
+                          value: 'transfer_tasks',
+                          child: Row(children: [
+                            ZZDeskIcon(ZZDeskGlyph.folderTransfer, size: 20),
+                            SizedBox(width: 8),
+                            Flexible(child: Text(translate('Transfer tasks'))),
+                          ]),
+                        ),
                         if (isAndroid && showLocal) ...[
                           PopupMenuItem(
                             value: 'workspace',
@@ -506,7 +542,9 @@ class _FileManagerPageState extends State<FileManagerPage> {
                       ];
                     },
                     onSelected: (v) {
-                      if (v == 'workspace' || v == 'choose_folder') {
+                      if (v == 'transfer_tasks') {
+                        _openTransferTasks();
+                      } else if (v == 'workspace' || v == 'choose_folder') {
                         _changeLocalStorage(workspace: v == 'workspace');
                       } else if (v == "refresh") {
                         currentFileController.refresh();
@@ -684,15 +722,18 @@ class _FileManagerPageState extends State<FileManagerPage> {
         }
       }
 
-      if (jobTable.isEmpty) {
+      final visibleJobs = jobTable.where((job) =>
+          !_dismissedTransferPanels.contains(job.id) &&
+          !job.mobileCancelRequested).toList();
+      if (visibleJobs.isEmpty) {
         return Offstage();
       }
 
       // Find the first job that is in progress (the one actually transferring data)
       // Rust backend processes jobs sequentially, so the first inProgress job is the active one
-      final activeJob = jobTable
+      final activeJob = visibleJobs
               .firstWhereOrNull((job) => job.state == JobState.inProgress) ??
-          jobTable.last;
+          visibleJobs.last;
 
       switch (activeJob.state) {
         case JobState.inProgress:
@@ -700,9 +741,19 @@ class _FileManagerPageState extends State<FileManagerPage> {
             leading: CircularProgressIndicator(),
             title: translate("Waiting"),
             text: "${readableFileSize(activeJob.speed)}/s",
-            onCanceled: () {
-              model.jobController.cancelJob(activeJob.id);
-              jobTable.clear();
+            onCanceled: () async {
+              if (activeJob.type == JobType.transfer) {
+                try {
+                  if (await model.jobController.cancelMobileTransfer(activeJob.id)) {
+                    _dismissTransferPanel(activeJob);
+                  }
+                } catch (_) {
+                  showToast(translate('Failed'));
+                }
+              } else {
+                model.jobController.cancelJob(activeJob.id);
+                _dismissTransferPanel(activeJob);
+              }
             },
           );
         case JobState.done:
@@ -710,14 +761,14 @@ class _FileManagerPageState extends State<FileManagerPage> {
             leading: ZZDeskIcon(ZZDeskGlyph.check, size: 20),
             title: "${translate("Successful")}!",
             text: activeJob.display(),
-            onCanceled: () => jobTable.clear(),
+            onCanceled: () => _dismissTransferPanel(activeJob),
           );
         case JobState.error:
           return BottomSheetBody(
             leading: ZZDeskIcon(ZZDeskGlyph.warning, size: 20),
             title: "${translate("Error")}!",
             text: activeJob.err,
-            onCanceled: () => jobTable.clear(),
+            onCanceled: () => _dismissTransferPanel(activeJob),
           );
         case JobState.none:
           break;

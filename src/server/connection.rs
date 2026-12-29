@@ -372,11 +372,15 @@ pub struct Connection<'a> {
     inner: ConnInner,
     display_idx: usize,
     stream: &'a mut Stream,
+    #[allow(dead_code)]
+    zzlink_bridge:Option<crate::zzlink::virtual_stream::BridgeHandle>,
+    zzlink_owner:Option<crate::zzlink::owner_control::HostOwner>,
     server: super::ServerPtrWeak,
     hash: Hash,
     read_jobs: Vec<fs::TransferJob>,
     timer: crate::ZZDeskInterval,
     file_timer: crate::ZZDeskInterval,
+    responsive_file_pacing: bool, // snapshot host preference at connection start
     file_transfer: Option<(String, bool)>,
     view_camera: bool,
     terminal: bool,
@@ -545,11 +549,12 @@ impl Connection<'_> {
         server: super::ServerPtrWeak,
         meta: super::ConnectionMeta,
         unauthorized: UnauthorizedID,
+        zzlink_bridge:Option<crate::zzlink::virtual_stream::BridgeHandle>,
     ) {
         // The admission place stays held while the transport drains, unless a newer
         // connection needs it.
         let (close_timeout, unauthorized) =
-            Self::_start(addr, &mut stream, id, server, meta, unauthorized).await;
+            Self::_start(addr, &mut stream, id, server, meta, unauthorized,zzlink_bridge.clone()).await;
         if let Some(timeout) = close_timeout {
             // Only the transport is needed here. Session cleanup must not wait for the peer.
             tokio::select! {
@@ -566,6 +571,7 @@ impl Connection<'_> {
         server: super::ServerPtrWeak,
         meta: super::ConnectionMeta,
         unauthorized: UnauthorizedID,
+        zzlink_bridge:Option<crate::zzlink::virtual_stream::BridgeHandle>,
     ) -> (Option<Duration>, Option<UnauthorizedID>) {
         let super::ConnectionMeta {
             control_permissions,
@@ -573,6 +579,7 @@ impl Connection<'_> {
             controlled_context: _,
             rtc_peer_id,
             is_kcp,
+            relay_transport: _,
         } = meta;
         // Android is not supported yet, so we always set control_permissions to None.
         #[cfg(target_os = "android")]
@@ -611,11 +618,14 @@ impl Connection<'_> {
             // with the primary index returned with the refreshed display snapshot.
             display_idx: 0,
             stream,
+            zzlink_bridge,
+            zzlink_owner:None,
             server,
             hash,
             read_jobs: Vec::new(),
             timer: crate::zzdesk_interval(time::interval(SEC30)),
             file_timer: crate::zzdesk_interval(time::interval(SEC30)),
+            responsive_file_pacing: Config::get_option(keys::OPTION_ALLOW_ZZLINK_RESPONSIVE_QOS) == "Y",
             file_transfer: None,
             view_camera: false,
             terminal: false,
@@ -1088,6 +1098,10 @@ impl Connection<'_> {
                 _ = conn.file_timer.tick() => {
                     if !conn.read_jobs.is_empty() {
                         conn.send_to_cm(ipc::Data::FileTransferLog(("transfer".to_string(), fs::serialize_transfer_jobs(&conn.read_jobs))));
+                        // A native read advances at most one 128 KiB block.
+                        // Only a separate authorized file-transfer session is
+                        // paced; the desktop/control session never waits here.
+                        conn.maybe_pace_file_payload(128 * 1024).await;
                         match fs::handle_read_jobs(&mut conn.read_jobs, conn.stream).await {
                             Ok(log) => {
                                 if !log.is_empty() {
@@ -3760,6 +3774,38 @@ impl Connection<'_> {
                     _ => {}
                 },
                 Some(message::Union::Misc(misc)) => match misc.union {
+                    Some(misc::Union::ZzlinkOwnerControl(data))=>{
+                        if self.zzlink_owner.is_none() && self.zzlink_bridge.is_some() {
+                            // The encrypted bridge already positively negotiated the
+                            // server capability. Transient RTC listener readiness is
+                            // not an authorization policy: a reconnecting listener
+                            // must not discard the sole owner hello. Candidate
+                            // admission still requires a fresh signed direct route.
+                            let opted_in=crate::zzlink::bootstrap::host_requested();
+                            let authorized=self.authorized && !self.awaiting_2fa;
+                            let ordinary=self.is_authed_remote_conn() && self.is_remote();
+                            let prohibited=self.control_permissions.is_some() || Config::is_proxy();
+                            hbb_common::throttled_log!(std::time::Duration::from_secs(2), info, "ZZLink migration: host owner hello; opted_in={}, listener_ready={}, authorized={}, ordinary={}, prohibited={}",
+                                opted_in,crate::rtc_signaling::handover_listener_ready(),authorized,ordinary,prohibited);
+                            match crate::zzlink::owner_control::HostOwner::accept(
+                                &data,opted_in,authorized,self.zzlink_bridge.is_some(),self.stream.is_secured(),
+                                ordinary,prohibited,
+                            ){
+                                Ok((mut owner,welcome))=>{
+                                    if let Some(bridge)=self.zzlink_bridge.clone(){
+                                        if owner.start_dispatch(bridge).is_ok(){
+                                            log::info!("ZZLink migration: authorized host owner ready");
+                                            self.zzlink_owner=Some(owner);
+                                            self.send(welcome).await;
+                                        }else{
+                                            hbb_common::throttled_log!(std::time::Duration::from_secs(5), info, "ZZLink migration: host owner dispatch unavailable");
+                                        }
+                                    }
+                                }
+                                Err(_)=>hbb_common::throttled_log!(std::time::Duration::from_secs(5), info, "ZZLink migration: host owner hello rejected by authorization or policy"),
+                            }
+                        }
+                    }
                     Some(misc::Union::SwitchDisplay(s)) => {
                         self.handle_switch_display(s).await;
                     }
@@ -3853,6 +3899,7 @@ impl Connection<'_> {
                     #[cfg(feature = "flutter")]
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     Some(misc::Union::SwitchSidesRequest(s)) => {
+                        self.zzlink_owner.take();
                         if let Ok(uuid) = uuid::Uuid::from_slice(&s.uuid.to_vec()[..]) {
                             if crate::server::insert_pending_switch_sides_uuid(
                                 self.lr.my_id.clone(),
@@ -5218,6 +5265,7 @@ impl Connection<'_> {
     }
 
     async fn on_close(&mut self, reason: &str, lock: bool) {
+        self.zzlink_owner.take();
         if self.closed {
             return;
         }
@@ -5326,6 +5374,25 @@ impl Connection<'_> {
         }
     }
 
+    /// Added wait belongs to dedicated file-transfer sessions, never a desktop
+    /// session that might share this event loop with keyboard/mouse. Read QoS
+    /// state before awaiting; do not hold the video controller mutex.
+    async fn maybe_pace_file_payload(&mut self, bytes: usize) {
+        if !self.responsive_file_pacing {
+            return; // Default path avoids per-block QoS mutex acquisition.
+        }
+        if !self.authorized || self.file_transfer.is_none() {
+            return;
+        }
+        let pause = video_service::VIDEO_QOS
+            .lock()
+            .unwrap()
+            .responsive_bulk_payload_pause(bytes);
+        if !pause.is_zero() {
+            time::sleep(pause).await;
+        }
+    }
+
     async fn handle_file_block_from_cm(
         &mut self,
         id: i32,
@@ -5344,6 +5411,9 @@ impl Connection<'_> {
         }
 
         // Forward file block to client
+        // Existing CM job checks, order, data and consumed-slot acknowledgement
+        // remain unchanged; pace only before forwarding an authorized block.
+        self.maybe_pace_file_payload(data.len()).await;
         let mut block = FileTransferBlock::new();
         block.id = id;
         block.file_num = file_num;

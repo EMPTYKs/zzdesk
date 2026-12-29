@@ -10770,7 +10770,7 @@ dependencies = [
 
 [[package]]
 name = "zzdesk"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "android-wakelock",
  "android_logger",
@@ -10890,7 +10890,7 @@ dependencies = [
 
 [[package]]
 name = "zzdesk-portable-packer"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "brotli",
  "dirs 5.0.1",

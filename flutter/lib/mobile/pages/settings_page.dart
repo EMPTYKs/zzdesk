@@ -470,6 +470,26 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                 });
               },
       ),
+      if (isAndroid && !outgoingOnly)
+        SettingsTile.switchTile(
+          title: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(translate('Responsive weak-network mode (Experimental)')),
+              Text(
+                translate('Responsive weak-network mode tip'),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+          ),
+          initialValue: mainGetBoolOptionSync(kOptionAllowZzlinkResponsiveQos),
+          onToggle: isOptionFixed(kOptionAllowZzlinkResponsiveQos)
+              ? null
+              : (v) async {
+                  await mainSetBoolOption(kOptionAllowZzlinkResponsiveQos, v);
+                  if (mounted) setState(() {});
+                },
+        ),
       SettingsTile.switchTile(
         title: Text(translate('Enable recording session')),
         initialValue: _enableRecordSession,
@@ -644,7 +664,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
           gFFI.invokeMethod(AndroidChannel.kSetStartOnBootOpt, toValue);
         }));
 
-    if (!bind.isCustomClient()) {
+    if (softwareUpdatesEnabled && !bind.isCustomClient()) {
       enhancementsTiles.add(
         SettingsTile.switchTile(
           initialValue: _checkUpdateOnStartup,
@@ -870,6 +890,31 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                           setState(() {
                             _enableWebrtc = newValue;
                           });
+                        },
+                ),
+              if (!incomingOnly &&
+                  (_enableUdpPunch ||
+                      _enableIpv6Punch ||
+                      (_enableWebrtc && _enableTcpPunch)))
+                SettingsTile.switchTile(
+                  title: Text(translate('ZZLink (Experimental)')),
+                  initialValue: mainGetLocalBoolOptionSync(kOptionAllowZzlink),
+                  onToggle: isOptionFixed(kOptionAllowZzlink)
+                      ? null
+                      : (v) async {
+                          await mainSetLocalBoolOption(kOptionAllowZzlink, v);
+                          if (mounted) setState(() {});
+                        },
+                ),
+              if (!incomingOnly && _enableWebrtc)
+                SettingsTile.switchTile(
+                  title: Text(translate('Relay to direct handover (experimental)')),
+                  initialValue: mainGetBoolOptionSync(kOptionAllowZzlinkMigration),
+                  onToggle: isOptionFixed(kOptionAllowZzlinkMigration)
+                      ? null
+                      : (v) async {
+                          await mainSetBoolOption(kOptionAllowZzlinkMigration, v);
+                          if (mounted) setState(() {});
                         },
                 ),
               if (!incomingOnly &&

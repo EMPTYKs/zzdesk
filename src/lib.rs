@@ -19,6 +19,7 @@ mod lan;
 mod rendezvous_mediator;
 mod udp_probe;
 mod rtc_signaling;
+mod zzlink;
 #[cfg(not(any(target_os = "ios")))]
 pub use self::rendezvous_mediator::*;
 /// cbindgen:ignore
@@ -80,3 +81,15 @@ pub mod privacy_mode;
 pub mod virtual_display_manager;
 
 mod kcp_stream;
+
+// Run the whole native test suite sequentially with a synthetic app profile
+// when explicitly requested. This test must sort before the rest, so tests
+// that save peer metadata cannot touch the installed ZZDesk identity/config.
+#[cfg(test)]
+#[test]
+fn aa_zzlink_isolated_regression_profile() {
+    if std::env::var("ZZDESK_QA_ISOLATED").as_deref() == Ok("1") {
+        *hbb_common::config::APP_NAME.write().unwrap() =
+            format!("ZZDeskQA{}", uuid::Uuid::new_v4().simple());
+    }
+}

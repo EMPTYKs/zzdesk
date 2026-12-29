@@ -17,8 +17,8 @@ fn copy_and_verify_update_artifact_hashes_open_file_handle() {
         &mut file,
         &display_path,
         &mut data,
-        8,
-        "304ca1638c5effa6832e0e15b958a8f74847efe4df9c3f3187216e921c168fed",
+        6,
+        "8473e5cedab31b5d8a80c0bbd8c29f160e1ef05e1fdff1b1ee234ff245c9c3c0",
     );
     let position = result
         .as_ref()

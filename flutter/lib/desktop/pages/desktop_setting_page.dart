@@ -609,6 +609,15 @@ class _GeneralState extends State<_General> {
         ),
       if (!isWeb && !outgoingOnly)
         _OptionCheckBox(context, 'Adaptive bitrate', kOptionEnableAbr),
+      if (!isWeb && !outgoingOnly)
+        Tooltip(
+          message: translate('Responsive weak-network mode tip'),
+          child: _OptionCheckBox(
+            context,
+            'Responsive weak-network mode (Experimental)',
+            kOptionAllowZzlinkResponsiveQos,
+          ),
+        ),
       if (!isWeb) wallpaper(),
       if (!isWeb && !incomingOnly) ...[
         _OptionCheckBox(
@@ -659,14 +668,14 @@ class _GeneralState extends State<_General> {
             ),
           ),
       ],
-      if (!isWeb && !bind.isCustomClient())
+      if (softwareUpdatesEnabled && !bind.isCustomClient())
         _OptionCheckBox(
           context,
           'Check for software update on startup',
           kOptionEnableCheckUpdate,
           isServer: false,
         ),
-      if (showAutoUpdate)
+      if (softwareUpdatesEnabled && showAutoUpdate)
         _OptionCheckBox(
           context,
           'Auto update',
@@ -685,18 +694,21 @@ class _GeneralState extends State<_General> {
           'Enable TCP hole punching',
           kOptionEnableTcpPunch,
           isServer: false,
+          update: (_) => setState(() {}),
         ),
         _OptionCheckBox(
           context,
           'Enable UDP hole punching',
           kOptionEnableUdpPunch,
           isServer: false,
+          update: (_) => setState(() {}),
         ),
         _OptionCheckBox(
           context,
           'Enable IPv6 P2P connection',
           kOptionEnableIpv6Punch,
           isServer: false,
+          update: (_) => setState(() {}),
         ),
       ],
       if (!incomingOnly) ...webrtcOptions(context),
@@ -996,6 +1008,24 @@ class _GeneralState extends State<_General> {
         isServer: false,
         update: (_) => setState(() {}),
       ),
+      if (!isWeb &&
+          (mainGetLocalBoolOptionSync(kOptionEnableUdpPunch) ||
+              mainGetLocalBoolOptionSync(kOptionEnableIpv6Punch) ||
+              (mainGetLocalBoolOptionSync(kOptionEnableWebrtc) &&
+                  mainGetLocalBoolOptionSync(kOptionEnableTcpPunch))))
+        _OptionCheckBox(
+          context,
+          'ZZLink (Experimental)',
+          kOptionAllowZzlink,
+          isServer: false,
+        ),
+      if (!isWeb && mainGetLocalBoolOptionSync(kOptionEnableWebrtc))
+        _OptionCheckBox(
+          context,
+          'Relay to direct handover (experimental)',
+          kOptionAllowZzlinkMigration,
+          isServer: true,
+        ),
       () {
         final enabled = mainGetLocalBoolOptionSync(kOptionEnableUdpPunch) ||
             mainGetLocalBoolOptionSync(kOptionEnableIpv6Punch) ||

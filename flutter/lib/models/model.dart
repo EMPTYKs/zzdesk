@@ -14,6 +14,7 @@ import 'package:zzdesk/common/widgets/peers_view.dart';
 import 'package:zzdesk/common/widgets/failure_details.dart';
 import 'package:zzdesk/consts.dart';
 import 'package:zzdesk/models/session_ui_model.dart';
+import 'package:zzdesk/models/connection_diagnostics.dart';
 import 'package:zzdesk/models/cm_file_model.dart';
 import 'package:zzdesk/models/file_model.dart';
 import 'package:zzdesk/models/peer_model.dart';
@@ -317,6 +318,13 @@ class FfiModel with ChangeNotifier {
     }, sessionId, peerId);
     updatePrivacyMode(data.updatePrivacyMode, sessionId, peerId);
     setConnectionType(peerId, data.secure, data.direct, data.streamType);
+    if (data.streamType.isNotEmpty) {
+      parent.target?.connectionDiagnosticsModel.recordConnectionReady({
+        'secure': data.secure,
+        'direct': data.direct,
+        'stream_type': data.streamType,
+      });
+    }
     await handlePeerInfo(data.peerInfo, peerId, true);
     if (data.lastCursorId.isNotEmpty) {
       updateLastCursorId(data.lastCursorId);
@@ -331,6 +339,7 @@ class FfiModel with ChangeNotifier {
       if (name == 'msgbox') {
         handleMsgBox(evt, sessionId, peerId);
       } else if (name == 'close_connection') {
+        parent.target?.connectionDiagnosticsModel.markDisconnected();
         closeConnection(id: peerId);
       } else if (name == 'toast') {
         handleToast(evt, sessionId, peerId);
@@ -342,10 +351,12 @@ class FfiModel with ChangeNotifier {
         handleSyncPeerInfo(evt, sessionId, peerId);
       } else if (name == 'sync_platform_additions') {
         handlePlatformAdditions(evt, sessionId, peerId);
-      } else if (name == 'connection_ready') {
+      } else if (name == 'connection_ready' ||
+          name == 'connection_route_changed') {
+        parent.target?.connectionDiagnosticsModel.recordConnectionReady(evt);
         setConnectionType(peerId, evt['secure'] == 'true',
             evt['direct'] == 'true', evt['stream_type'] ?? '');
-        resetRestartReconnectState();
+        if (name == 'connection_ready') resetRestartReconnectState();
       } else if (name == 'switch_display') {
         // switch display is kept for backward compatibility
         handleSwitchDisplay(evt, sessionId, peerId);
@@ -387,6 +398,7 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'on_client_remove') {
         parent.target?.serverModel.onClientRemove(evt);
       } else if (name == 'update_quality_status') {
+        parent.target?.connectionDiagnosticsModel.recordQualityStatus(evt);
         parent.target?.qualityMonitorModel.updateQualityStatus(evt);
       } else if (name == 'update_block_input_state') {
         updateBlockInputState(evt, peerId);
@@ -876,6 +888,7 @@ class FfiModel with ChangeNotifier {
     final title = evt['title'];
     final text = evt['text'];
     final link = evt['link'];
+    parent.target?.connectionDiagnosticsModel.recordConnectionError(evt);
 
     // The peer-gone detector reconnects under `restarting-show` rather than an error title, so
     // it needs naming here too. By its own title, not the type: an explicitly restarted remote
@@ -912,6 +925,7 @@ class FfiModel with ChangeNotifier {
       enterUserLoginAndPasswordDialog(
           sessionId, dialogManager, 'terminal-admin-login-tip');
     } else if (type == 'restarting') {
+      parent.target?.connectionDiagnosticsModel.beginConnection();
       // Treat restart messages as reconnect control events. Rust still sends
       // title/text for legacy UI and translation reuse; Flutter keeps the last
       // frame briefly, then shows the Connecting overlay.
@@ -1079,6 +1093,7 @@ class FfiModel with ChangeNotifier {
 
   void reconnect(OverlayDialogManager dialogManager, SessionID sessionId,
       bool forceRelay) {
+    parent.target?.connectionDiagnosticsModel.beginConnection();
     // Disable relative mouse mode before reconnecting to ensure cursor is released.
     parent.target?.inputModel.setRelativeMouseMode(false);
     _cancelPendingMonitorRestore();
@@ -3942,6 +3957,7 @@ class FFI {
   late final FileModel fileModel; // session
   late final PeerTabModel peerTabModel; // global
   late final QualityMonitorModel qualityMonitorModel; // session
+  final connectionDiagnosticsModel = ConnectionDiagnosticsModel();
   late final RecordingModel recordingModel; // session
   late final InputModel inputModel; // session
   late final ElevationModel elevationModel; // session
@@ -4017,6 +4033,7 @@ class FFI {
   }) {
     closed = false;
     if (isMobile) mobileReset();
+    connectionDiagnosticsModel.beginConnection();
     assert(
         (!(isPortForward && isViewCamera)) &&
             (!(isViewCamera && isPortForward)) &&
@@ -4265,6 +4282,7 @@ class FFI {
   /// Close the remote session.
   Future<void> close({bool closeSession = true}) async {
     closed = true;
+    connectionDiagnosticsModel.markDisconnected();
     if (isWeb) {
       platformFFI.clearVideoFrameCallback();
     }

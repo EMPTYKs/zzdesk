@@ -52,6 +52,20 @@ use crate::rx_probe::RxProbe;
 use crate::sodiumoxide::crypto::secretbox::Key;
 use crate::ResultType;
 
+#[path="webrtc_nat_adaptive.rs"]
+mod nat_adaptive;
+pub use nat_adaptive::{AdaptiveIceMode,NatMappingSample,SUSTAINED_HANDOVER_MS};
+
+/// Coarse class of a cryptographically verified direct ICE route. No address
+/// or port is retained by the connection preference cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DirectIceKind { Host, ServerReflexive, PeerReflexive }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirectIceClass {
+    pub ipv6: bool,
+    pub kind: DirectIceKind,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum WebRTCConnectionState {
     Pending,
@@ -519,6 +533,34 @@ impl WebRTCStream {
             .collect()
     }
 
+    /// Observe mapping behavior through existing UDP STUN configuration.
+    /// This does not supply candidates or authorize any route.
+    pub async fn sample_nat_mapping()->NatMappingSample {
+        let servers=Self::get_ice_servers().into_iter().flat_map(|s|s.urls)
+            .filter_map(|url|url.strip_prefix("stun:").map(str::to_owned)).collect();
+        nat_adaptive::sample(servers).await
+    }
+
+    /// Keep normal signed signaling unchanged. Only the controlled endpoint of
+    /// an explicitly signed 25-second background handover explores extra
+    /// *actual* STUN-mapped sockets. The peer is still required to complete
+    /// signed ICE, DTLS and authorized handover before any data moves.
+    fn signed_stun_servers(mut servers:Vec<RTCIceServer>,mode:AdaptiveIceMode,
+        offerer:bool,ms_timeout:u64)->Vec<RTCIceServer>{
+        servers=servers.into_iter().filter_map(|mut s|{
+            s.urls.retain(|u|u.starts_with("stun:")||u.starts_with("stuns:"));
+            (!s.urls.is_empty()).then_some(s)
+        }).collect();
+        if !offerer && mode==AdaptiveIceMode::SustainedHandover && ms_timeout==SUSTAINED_HANDOVER_MS{
+            let urls=nat_adaptive::extra_stun_urls(servers.iter().flat_map(|s|s.urls.iter().map(String::as_str)));
+            if !urls.is_empty(){
+                log::info!("WebRTC sustained handover: exploring {} additional STUN-mapped candidate sockets",urls.len());
+                servers.push(RTCIceServer{urls,..Default::default()});
+            }
+        }
+        servers
+    }
+
     /// Split out from `get_ice_servers` so parsing can be exercised without touching the
     /// process-global, on-disk-persisted option — the tests run in parallel threads of one
     /// process, so a test that rewrote it raced every peer connection another test was building.
@@ -564,6 +606,65 @@ impl WebRTCStream {
     /// connected once the path cleared, however long the remote keeps trying. Bounded by
     /// `CONNECT_TIMEOUT` (18s).
     const ICE_MAX_BINDING_REQUESTS: u16 = 74;
+    // Signed ZZDesk peers share a negotiation deadline. Keep both roles probing
+    // on the same candidate pair long enough for transient NAT filtering to clear.
+    // Do not increase the maximum per-pair packet budget already used by legacy
+    // answerers, or change the caller's absolute fallback deadline.
+    fn signed_ice_check_plan(ms_timeout: u64) -> (Duration, u16) {
+        let window = ms_timeout.clamp(1_000, 60_000);
+        let interval_ms = if window <= 10_000 { 150 } else { 200 };
+        // A small margin covers the initial check and timer rounding; the
+        // signed negotiation itself still cancels at its original deadline.
+        let checks = ((window + interval_ms - 1) / interval_ms + 2)
+            .clamp(7, u64::from(Self::ICE_MAX_BINDING_REQUESTS)) as u16;
+        (Duration::from_millis(interval_ms), checks)
+    }
+
+    fn configure_ice_checks(
+        settings: &mut SettingEngine,
+        signed: bool,
+        offerer: bool,
+        ms_timeout: u64,
+    ) {
+        if signed {
+            let (interval, checks) = Self::signed_ice_check_plan(ms_timeout);
+            settings.set_ice_check_interval(Some(interval));
+            settings.set_ice_max_binding_requests(Some(checks));
+        } else if !offerer {
+            settings.set_ice_max_binding_requests(Some(Self::ICE_MAX_BINDING_REQUESTS));
+        }
+    }
+
+    // Both signed endpoints derive different check cadences from the same
+    // freshly authenticated session. They keep independent NAT mappings warm
+    // while avoiding phase-lock to the same periodic loss/window. Long
+    // negotiations keep the prior profile to preserve its existing pair budget.
+    fn coordinated_ice_check_plan(ms_timeout:u64,session:&[u8],offerer:bool)->(Duration,u16){
+        let window=ms_timeout.clamp(1_000,60_000);
+        if window>10_000 || session.len()<2{return Self::signed_ice_check_plan(ms_timeout);}
+        let skew=6+u64::from(session[0]%5);
+        let faster=offerer^(session[1]&1!=0);
+        let interval_ms=if faster{150-skew}else{150+skew};
+        let checks=((window+interval_ms-1)/interval_ms+2)
+            .clamp(7,u64::from(Self::ICE_MAX_BINDING_REQUESTS)) as u16;
+        (Duration::from_millis(interval_ms),checks)
+    }
+    fn configure_coordinated_ice(settings:&mut SettingEngine,session:&[u8],offerer:bool,ms_timeout:u64){
+        let (interval,checks)=Self::coordinated_ice_check_plan(ms_timeout,session,offerer);
+        settings.set_ice_check_interval(Some(interval));
+        settings.set_ice_max_binding_requests(Some(checks));
+    }
+
+    // Signed signaling already rejects these addresses. Don't allocate ICE
+    // sockets for them; retain usable LAN, VPN, CGNAT and global addresses.
+    fn signed_local_ip_usable(ip:IpAddr)->bool{
+        match ip{
+            IpAddr::V4(ip)=>!ip.is_unspecified()&&!ip.is_loopback()&&!ip.is_link_local()
+                &&!ip.is_multicast()&&!ip.is_broadcast()&&ip.octets()[0]!=0,
+            IpAddr::V6(ip)=>!ip.is_unspecified()&&!ip.is_loopback()
+                &&(ip.segments()[0]&0xffc0)!=0xfe80&&!ip.is_multicast()&&ip.to_ipv4_mapped().is_none(),
+        }
+    }
 
     /// Built and driven on `WEBRTC_RT`: every socket and background task the pc creates must
     /// belong to a runtime that outlives the session (see `WEBRTC_RT`). A caller that abandons
@@ -592,10 +693,16 @@ impl WebRTCStream {
     pub async fn new_authenticated(
         remote_endpoint: &str, session: &[u8], ms_timeout: u64, host_only: bool,
     ) -> ResultType<Self> {
+        Self::new_authenticated_adaptive(remote_endpoint,session,ms_timeout,host_only,AdaptiveIceMode::Baseline).await
+    }
+
+    pub async fn new_authenticated_adaptive(
+        remote_endpoint: &str, session: &[u8], ms_timeout: u64, host_only: bool, mode:AdaptiveIceMode,
+    ) -> ResultType<Self> {
         if session.len()!=32 {return Err(anyhow::anyhow!("Invalid authenticated RTC session"));}
         let Some(rt)=WEBRTC_RT.as_ref() else{return Err(anyhow::anyhow!("WebRTC I/O runtime unavailable"));};
         let namespace=BASE64_STANDARD.encode(session);
-        rt.spawn(Self::new_inner(remote_endpoint.to_owned(),false,ms_timeout,Some(namespace),host_only))
+        rt.spawn(Self::new_inner_adaptive(remote_endpoint.to_owned(),false,ms_timeout,Some(namespace),host_only,mode))
             .await.map_err(|err|anyhow::anyhow!("WebRTC setup task failed: {}",err))??
             .into_inner().ok_or_else(||anyhow::anyhow!("WebRTC setup handoff was empty"))
     }
@@ -607,6 +714,13 @@ impl WebRTCStream {
         namespace: Option<String>,
         host_only: bool,
     ) -> ResultType<NewStreamHandoff> {
+        Self::new_inner_adaptive(remote_endpoint,force_relay,ms_timeout,namespace,host_only,AdaptiveIceMode::Baseline).await
+    }
+
+    async fn new_inner_adaptive(
+        remote_endpoint:String,force_relay:bool,ms_timeout:u64,namespace:Option<String>,host_only:bool,
+        mode:AdaptiveIceMode,
+    )->ResultType<NewStreamHandoff>{
         // The endpoint contains a Base64-encoded SDP with host addresses and live ICE
         // credentials. Log only its size so debug logs cannot disclose that information.
         log::debug!(
@@ -654,19 +768,23 @@ impl WebRTCStream {
         let mut s = SettingEngine::default();
         s.detach_data_channels();
         s.set_ice_multicast_dns_mode(MulticastDnsMode::Disabled);
-        // Answerer only: `remote_endpoint` is empty when this side is the offerer. The
-        // desktop controller keeps the crate default so it stays an unchanged comparison
-        // point while the persistence experiment runs on the controlled side.
-        if !remote_endpoint.is_empty() {
-            s.set_ice_max_binding_requests(Some(Self::ICE_MAX_BINDING_REQUESTS));
+        if let Some(session)=namespace.as_ref(){
+            if let Some((interval,checks))=nat_adaptive::probe_plan(mode,ms_timeout,session.as_bytes(),start_local_offer){
+                s.set_ice_check_interval(Some(interval));
+                s.set_ice_max_binding_requests(Some(checks));
+            }else{
+                Self::configure_coordinated_ice(&mut s,session.as_bytes(),start_local_offer,ms_timeout);
+            }
+            s.set_ip_filter(Box::new(Self::signed_local_ip_usable));
+        }else{
+            Self::configure_ice_checks(&mut s,false,start_local_offer,ms_timeout);
+            // fe80::/10 can only be bound together with a scope id, which `IpAddr` cannot carry,
+            // so gathering one never yields a candidate. Keep the original legacy policy.
+            s.set_ip_filter(Box::new(|ip:IpAddr|match ip{
+                IpAddr::V6(v6)=>v6.segments()[0]&0xffc0!=0xfe80,
+                IpAddr::V4(_)=>true,
+            }));
         }
-        // fe80::/10 can only be bound together with a scope id, which `IpAddr` cannot carry, so
-        // gathering one never yields a candidate - only a failed bind and a warning per address.
-        // Spelled out because `is_unicast_link_local` is not stable on our MSRV.
-        s.set_ip_filter(Box::new(|ip: IpAddr| match ip {
-            IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 != 0xfe80,
-            IpAddr::V4(_) => true,
-        }));
 
         // KCP's nc=1 profile by default, with the same opt-in to a congestion window as
         // `allow-kcp-congestion-control`, for the reason given at `get_kcp_cc_enabled`. Set per
@@ -679,10 +797,7 @@ impl WebRTCStream {
         // Prepare the configuration, get ICE servers from config
         let config = RTCConfiguration {
             ice_servers: if host_only {Vec::new()} else if namespace.is_some() {
-                Self::get_ice_servers().into_iter().filter_map(|mut s|{
-                    s.urls.retain(|u|u.starts_with("stun:")||u.starts_with("stuns:"));
-                    (!s.urls.is_empty()).then_some(s)
-                }).collect()
+                Self::signed_stun_servers(Self::get_ice_servers(),mode,start_local_offer,ms_timeout)
             } else {Self::get_ice_servers()},
             ice_transport_policy: if force_relay {
                 RTCIceTransportPolicy::Relay
@@ -1138,7 +1253,11 @@ impl WebRTCStream {
     }
 
     pub async fn selected_remote_addr(&self) -> Option<SocketAddr> {
-        use webrtc::stats::StatsReportType;
+        self.selected_direct_route().await.map(|(remote,_)|remote)
+    }
+
+    pub async fn selected_direct_route(&self)->Option<(SocketAddr,DirectIceClass)>{
+        use webrtc::{stats::StatsReportType,ice::candidate::CandidateType};
         let dtls=self.pc.sctp().transport();
         let ice=dtls.ice_transport();
         let pair=ice.get_selected_candidate_pair().await?;
@@ -1154,10 +1273,16 @@ impl WebRTCStream {
         let remote=report.reports.values().find_map(|s|match s{
             StatsReportType::RemoteCandidate(c) if c.id==pair_stats.remote_candidate_id=>Some(c),_=>None,
         })?;
-        Self::direct_candidate_addr(local)?;
+        let local_addr=Self::direct_candidate_addr(local)?;
         let addr=Self::direct_candidate_addr(remote)?;
+        let kind=match local.candidate_type{
+            CandidateType::Host=>DirectIceKind::Host,
+            CandidateType::ServerReflexive=>DirectIceKind::ServerReflexive,
+            CandidateType::PeerReflexive=>DirectIceKind::PeerReflexive,
+            _=>return None,
+        };
         if Self::selected_pair_stats_id(&ice.get_selected_candidate_pair().await?)?!=id{return None;}
-        Some(addr)
+        Some((addr,DirectIceClass{ipv6:local_addr.is_ipv6(),kind}))
     }
 
     pub async fn is_remote_ipv6(&self) -> Option<bool> {
@@ -2933,3 +3058,7 @@ mod authenticated_selected_pair_tests {
         stats.network_type=NetworkType::Udp4;assert!(WebRTCStream::direct_candidate_addr(&stats).is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "webrtc_punch_tests.rs"]
+mod punch_tests;

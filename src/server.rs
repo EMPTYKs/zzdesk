@@ -91,6 +91,8 @@ pub struct ConnectionMeta {
     pub control_permissions: Option<ControlPermissions>,
     pub controlled_context: Option<ControlledContext>,
     pub is_kcp: bool,
+    /// Set only by the actual relay socket entry, not by rendezvous peer claims.
+    pub(crate) relay_transport: bool,
     /// Only present after authenticated dedicated RTC signaling.
     pub rtc_peer_id: Option<String>,
 }
@@ -243,12 +245,23 @@ pub async fn create_tcp_connection(
     };
     // Before the handshake, so its read is bounded too; lifted again at authorization.
     stream.set_max_packet_length(MAX_UNAUTHORIZED_MESSAGE);
-    tokio::select! {
-        handshake = identity_handshake(&mut stream, secure) => handshake?,
+    let allow_zzlink=crate::zzlink::bootstrap::host_available()
+        && meta.relay_transport && !meta.is_kcp && meta.rtc_peer_id.is_none()
+        && meta.control_permissions.is_none() && meta.controlled_context.is_none()
+        && !Config::is_proxy();
+    if meta.relay_transport && crate::zzlink::bootstrap::host_requested(){
+        log::info!("ZZLink migration: host relay eligible={}, listener_ready={}",allow_zzlink,crate::rtc_signaling::handover_listener_ready());
+    }
+    let prepared=tokio::select! {
+        handshake = identity_handshake(&mut stream, secure,allow_zzlink) => handshake?,
         _ = unauthorized.evicted() => {
             bail!("evicted to make room for a newer unauthenticated connection");
         }
-    }
+    };
+    let (stream,zzlink_bridge)=match prepared {
+        Some(prepared)=>{let (stream,owner)=crate::zzlink::virtual_stream::wrap(stream,prepared,false)?;(stream,Some(owner))},
+        None=>(stream,None),
+    };
 
     #[cfg(target_os = "macos")]
     {
@@ -269,6 +282,7 @@ pub async fn create_tcp_connection(
         Arc::downgrade(&server),
         meta,
         unauthorized,
+        zzlink_bridge,
     )
     .await;
     Ok(())
@@ -276,12 +290,19 @@ pub async fn create_tcp_connection(
 
 /// Our signed identity goes out and, when `secure`, the controller's reply keys `stream`.
 /// Separate so it can be raced against the connection's eviction.
-async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<()> {
+async fn identity_handshake(stream: &mut Stream, secure: bool, allow:bool) -> ResultType<Option<crate::zzlink::bootstrap::Prepared>> {
     let (sk, pk) = Config::get_key_pair();
-    identity_handshake_with_identity(stream, secure, Config::get_id(), sk, pk).await
+    identity_handshake_zzlink(stream,secure,Config::get_id(),sk,pk,allow).await
 }
 
 pub(crate) async fn identity_handshake_with_identity(stream: &mut Stream, secure: bool, id:String, sk:Vec<u8>, pk:Vec<u8>) -> ResultType<()> {
+    let prepared=identity_handshake_zzlink(stream,secure,id,sk,pk,false).await?;
+    debug_assert!(prepared.is_none());
+    Ok(())
+}
+pub(crate) async fn identity_handshake_zzlink(stream:&mut Stream,secure:bool,id:String,sk:Vec<u8>,pk:Vec<u8>,allow:bool)->ResultType<Option<crate::zzlink::bootstrap::Prepared>> {
+    use crate::zzlink::bootstrap;
+    let mut prepared=None;
     if secure && pk.len() == sign::PUBLICKEYBYTES && sk.len() == sign::SECRETKEYBYTES {
         let mut sk_ = [0u8; sign::SECRETKEYBYTES];
         sk_[..].copy_from_slice(&sk);
@@ -305,6 +326,7 @@ pub(crate) async fn identity_handshake_with_identity(stream: &mut Stream, secure
         } else {
             tcp::KX_VERSION_LATEST
         };
+        let zzlink_version=bootstrap::selected(bootstrap::VERSION,allow && !stream.is_webrtc() && advertised>=1);
         msg_out.set_signed_id(SignedId {
             id: sign::sign(
                 &IdPk {
@@ -312,6 +334,7 @@ pub(crate) async fn identity_handshake_with_identity(stream: &mut Stream, secure
                     pk: Bytes::from(our_pk_b.0.to_vec()),
                     dtls_fingerprint,
                     kx_version: advertised,
+                    zzlink_version,
                     ..Default::default()
                 }
                 .write_to_bytes()
@@ -327,6 +350,9 @@ pub(crate) async fn identity_handshake_with_identity(stream: &mut Stream, secure
                 let bytes = res?;
                 if let Ok(msg_in) = Message::parse_from_bytes(&bytes) {
                     if let Some(message::Union::PublicKey(pk)) = msg_in.union {
+                        if pk.zzlink_version!=0 && (pk.zzlink_version!=zzlink_version || pk.kx_version<1 || pk.asymmetric_value.len()!=box_::PUBLICKEYBYTES) {
+                            bail!("invalid ZZLink framing selection");
+                        }
                         if pk.asymmetric_value.len() == box_::PUBLICKEYBYTES {
                             let key = tcp::Encrypt::decode(
                                 &pk.symmetric_value,
@@ -350,6 +376,12 @@ pub(crate) async fn identity_handshake_with_identity(stream: &mut Stream, secure
                                     picked: pk.kx_version,
                                 },
                             )?;
+                            if pk.zzlink_version!=0 {
+                                if pk.zzlink_version!=zzlink_version || pk.kx_version<1 {
+                                    bail!("unoffered ZZLink application framing");
+                                }
+                                prepared=Some(bootstrap::host(stream).await?);
+                            }
                         } else if pk.asymmetric_value.is_empty() {
                             if stream.is_webrtc() {bail!("RTC peer did not authenticate key exchange");}
                             Config::set_key_confirmed(false);
@@ -373,7 +405,7 @@ pub(crate) async fn identity_handshake_with_identity(stream: &mut Stream, secure
         bail!("RTC peer identity handshake did not complete");
     }
 
-    Ok(())
+    Ok(prepared)
 }
 
 pub(crate) async fn accept_connection(
@@ -443,6 +475,7 @@ async fn create_relay_connection_(
         ..Default::default()
     });
     stream.send(&msg_out).await?;
+    let meta=ConnectionMeta{relay_transport:true,..meta};
     create_tcp_connection(server, stream, peer_addr, secure, meta).await?;
     Ok(())
 }

@@ -180,13 +180,32 @@ mod tests {
             super::super::super::is_elevated(None).expect("creator elevation should be available");
         // The user-owned parent allows cleanup through DELETE_CHILD. AccessCheck
         // below checks the child's DACL, not that separate parent permission.
-        let directory = std::env::temp_dir().join(format!(
+        let parent = std::env::temp_dir().join(format!(
             "zzdesk_installer_acl_{}",
             uuid::Uuid::new_v4().simple()
         ));
+        fs::create_dir(&parent).expect("test parent directory should be created");
+        // Windows Temp may deliberately lack DELETE_CHILD for the ordinary
+        // creator (e.g. in a restricted test runner). Give ONLY this fixture
+        // parent owner full access; the child's production DACL is unchanged.
+        {
+            use windows::Win32::Security::{SetFileSecurityW, PROTECTED_DACL_SECURITY_INFORMATION};
+            let wide = wide_string(parent.to_str().unwrap());
+            let mut descriptor = PSECURITY_DESCRIPTOR::default();
+            unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    w!("D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)"),
+                    SDDL_REVISION_1, &mut descriptor, None,
+                ).unwrap();
+                let _descriptor = Owned::new(HLOCAL(descriptor.0));
+                assert!(SetFileSecurityW(PCWSTR(wide.as_ptr()),
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    descriptor).as_bool());
+            }
+        }
+        let directory = parent.join("protected");
         create(&directory).expect("production directory creation should succeed");
         let access = creator_directory_access(&directory);
-        fs::remove_dir(&directory).expect("test directory should be removed");
         let expected = if elevated {
             FILE_ALL_ACCESS
         } else {
@@ -197,6 +216,17 @@ mod tests {
             (true, expected.0),
             "only elevated administrators may modify the protected directory"
         );
+        // This ACL assertion is independent from cleanup. A restricted QA
+        // token may additionally be denied DELETE_CHILD on its temp parent.
+        // Keep cleanup strict outside the explicit isolated QA invocation.
+        match fs::remove_dir(&directory) {
+            Ok(()) => fs::remove_dir(&parent).expect("test parent directory should be removed"),
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
+                && std::env::var("ZZDESK_QA_ISOLATED").as_deref() == Ok("1") => {
+                eprintln!("QA protected empty directory cleanup denied: {}", directory.display());
+            }
+            Err(error) => panic!("test directory should be removed: {error}"),
+        }
     }
 
     fn creator_directory_access(path: &Path) -> ResultType<(bool, u32)> {

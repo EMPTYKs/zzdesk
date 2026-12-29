@@ -274,7 +274,7 @@ pub(super) mod tests {
 
     #[test]
     fn staged_files_protect_contents_and_remove_unverified_data() {
-        const HASH: &str = "304ca1638c5effa6832e0e15b958a8f74847efe4df9c3f3187216e921c168fed";
+        const HASH: &str = "8473e5cedab31b5d8a80c0bbd8c29f160e1ef05e1fdff1b1ee234ff245c9c3c0";
         let root = std::env::temp_dir().join(format!("zzdesk-staging-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
         let path = root.join("input.tmp");

@@ -8,6 +8,7 @@ import 'package:zzdesk/common/widgets/brand_icon.dart';
 import 'package:zzdesk/common/widgets/app_design.dart';
 import 'package:zzdesk/common/widgets/peers_view.dart';
 import 'package:zzdesk/common/widgets/peer_card.dart';
+import 'package:zzdesk/common/widgets/device_workspace_dialog.dart';
 import 'package:zzdesk/consts.dart';
 import 'package:zzdesk/desktop/widgets/popup_menu.dart';
 import 'package:zzdesk/desktop/widgets/material_mod_popup_menu.dart'
@@ -506,6 +507,19 @@ class _PeerTabPageState extends State<PeerTabPage>
             children: [
               deleteSelection(),
               addSelectionToFav(),
+              if (!isWeb &&
+                  MediaQuery.sizeOf(context).width >= 410 &&
+                  MediaQuery.textScalerOf(context).scale(14) <= 18)
+                _hoverAction(
+                  context: context,
+                  toolTip: translate('Add to device group'),
+                  onTap: () async {
+                    final assigned = await showDeviceWorkspace(context,
+                        addIds: model.selectedPeers.map((peer) => peer.id));
+                    if (assigned && mounted) model.setMultiSelectionMode(false);
+                  },
+                  child: const ZZDeskIcon(ZZDeskGlyph.folderPlus, size: 18),
+                ),
             ],
           ),
         ),
@@ -676,6 +690,15 @@ class _PeerTabPageState extends State<PeerTabPage>
                     ]),
                   )),
             ],
+            if (!isWeb)
+              PopupMenuItem<String>(
+                value: 'device-groups',
+                child: Row(children: [
+                  const ZZDeskIcon(ZZDeskGlyph.folder, size: 18),
+                  const SizedBox(width: 10),
+                  Expanded(child: Text(translate('Device groups'))),
+                ]),
+              ),
             // Same original right-click/long-press tab visibility action,
             // also reachable from the approved More menu when a tab is hidden.
             ...List.generate(PeerTabModel.maxTabCount, (i) => i)
@@ -704,6 +727,10 @@ class _PeerTabPageState extends State<PeerTabPage>
             elevation: 3,
           );
           if (result == null || !mounted) return;
+          if (result == 'device-groups') {
+            await showDeviceWorkspace(context);
+            return;
+          }
           if (result == 'select') {
             model.setMultiSelectionMode(true);
           } else if (result.startsWith('sort:')) {

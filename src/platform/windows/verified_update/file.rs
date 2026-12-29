@@ -267,11 +267,11 @@ mod tests {
         std::fs::write(&source_path, b"zzdesk").unwrap();
         let verified_file = copy_and_verify_update_file_sha256(
             source_path.to_str().unwrap(),
-            "304ca1638c5effa6832e0e15b958a8f74847efe4df9c3f3187216e921c168fed",
+            "8473e5cedab31b5d8a80c0bbd8c29f160e1ef05e1fdff1b1ee234ff245c9c3c0",
         )
         .unwrap();
 
-        assert!(verified_file.verify_size(8).is_ok());
+        assert!(verified_file.verify_size(6).is_ok());
         assert!(verified_file.verify_size(7).is_err());
 
         verified_file.cleanup();

@@ -88,7 +88,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
     final selecting =
         context.select<PeerTabModel, bool>((model) => model.multiSelectionMode);
     final content = [
-      if (!bind.isCustomClient() && !isIOS)
+      if (softwareUpdatesEnabled && !bind.isCustomClient() && !isIOS)
         Obx(() => _buildUpdateUI(stateGlobal.updateUrl.value)),
       _buildRemoteIDTextField(),
     ];
