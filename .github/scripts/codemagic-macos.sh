@@ -107,6 +107,8 @@ package)
     test -s "$app/Contents/MacOS/service"
     test -s "$app/Contents/Frameworks/liblibzzdesk.dylib"
     xcrun lipo -archs "$app/Contents/Frameworks/liblibzzdesk.dylib" | grep -Fx arm64
+    # build.py copies service into the app after Flutter signs it.
+    bash .github/scripts/sign-macos-app.sh "$app" - flutter/macos/Runner/Release.entitlements
     mkdir -p "$repo/dist"
     stage="$(mktemp -d)"
     ditto "$app" "$stage/ZZDesk.app"
