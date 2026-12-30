@@ -90,7 +90,7 @@ jobs:
           doNotCache: false
       - name: Install vcpkg dependencies (arm64-osx)
         run: |
-          "$VCPKG_ROOT/vcpkg" install --triplet arm64-osx --x-install-root="$VCPKG_ROOT/installed" opus libvpx libyuv aom
+          "$VCPKG_ROOT/vcpkg" install --triplet arm64-osx --x-install-root="$VCPKG_ROOT/installed"
           ls "$VCPKG_ROOT/installed/arm64-osx/lib"
       - name: Configure cargo for vcpkg
         run: |
