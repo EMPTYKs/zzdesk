@@ -91,7 +91,7 @@ fn public_v6(ip: Ipv6Addr) -> bool {
         && !(s[0] == 0x3fff && s[1] < 0x1000)
 }
 
-fn public_address(addr: SocketAddr) -> bool {
+pub(super) fn public_address(addr: SocketAddr) -> bool {
     match addr {
         SocketAddr::V4(v4) => public_v4(*v4.ip()),
         SocketAddr::V6(v6) => {

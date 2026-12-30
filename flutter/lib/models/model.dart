@@ -3827,6 +3827,7 @@ class QualityMonitorModel with ChangeNotifier {
     final ffiModel = parent.target?.ffiModel;
     if (ffiModel == null) return null;
     final streamType = ffiModel.cachedPeerData.streamType;
+    if (streamType == 'QUIC') return streamType;
     if (!streamType.startsWith('WebRTC')) return null;
     return ffiModel.direct == false ? '$streamType (TURN)' : streamType;
   }

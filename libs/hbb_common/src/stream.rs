@@ -14,6 +14,16 @@ pub enum Stream {
 }
 
 impl Stream {
+    /// Optional root-only authenticated application-flow adapter. Only the
+    /// explicitly wrapped logical TCP facade can install one.
+    pub fn install_appflow(&mut self,adapter:Box<dyn tcp::AppFlowTransport>)->ResultType<()>{
+        match self{Self::Tcp(s)=>s.install_appflow(adapter),_=>bail!("application flow logical TCP owner unavailable")}
+    }
+    pub fn appflow_installed(&mut self)->bool{match self{Self::Tcp(s)=>s.appflow_installed(),_=>false}}
+    pub async fn detach_appflow(&mut self)->ResultType<()>{match self{Self::Tcp(s)=>s.detach_appflow().await,_=>Ok(())}}
+    pub async fn accept_appflow_message(&mut self)->ResultType<()>{
+        match self{Self::Tcp(s)=>s.accept_appflow_message().await,_=>Ok(())}
+    }
     #[inline]
     pub fn set_send_timeout(&mut self, ms: u64) {
         match self {

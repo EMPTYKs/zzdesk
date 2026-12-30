@@ -26,6 +26,13 @@ Set<String> codes(ConnectionDiagnosticsAdvice advice) =>
     advice.findings().map((f) => f.code).toSet();
 
 void main() {
+  test('confirmed QUIC label survives the redacted diagnostics allowlist', () {
+    final input = sample(direct: true)..['transport'] = 'QUIC';
+    final advice = ConnectionDiagnosticsAdvice.fromReport(input);
+    expect(advice.report['transport'], 'QUIC');
+    expect(advice.report['direct'], isTrue);
+  });
+
   test('actual diagnostics model report round-trips into AI assistance', () {
     final model = ConnectionDiagnosticsModel(monotonicNow: () => Duration.zero);
     addTearDown(model.dispose);

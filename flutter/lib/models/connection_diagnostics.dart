@@ -93,6 +93,8 @@ class ConnectionDiagnosticsModel extends ChangeNotifier {
         return 'UDP/KCP';
       case 'IPv6':
         return 'IPv6';
+      case 'QUIC':
+        return 'QUIC';
       case 'WebRTC':
         return 'WebRTC';
       case 'WebRTC/IPv6':

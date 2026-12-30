@@ -375,6 +375,8 @@ pub struct Connection<'a> {
     #[allow(dead_code)]
     zzlink_bridge:Option<crate::zzlink::virtual_stream::BridgeHandle>,
     zzlink_owner:Option<crate::zzlink::owner_control::HostOwner>,
+    #[cfg(feature="zzlink-quic-experimental")]
+    zzlink_flow:Option<crate::zzlink::OwnerFlow>,
     server: super::ServerPtrWeak,
     hash: Hash,
     read_jobs: Vec<fs::TransferJob>,
@@ -580,6 +582,7 @@ impl Connection<'_> {
             rtc_peer_id,
             is_kcp,
             relay_transport: _,
+            initial_quic: _,
         } = meta;
         // Android is not supported yet, so we always set control_permissions to None.
         #[cfg(target_os = "android")]
@@ -620,6 +623,7 @@ impl Connection<'_> {
             stream,
             zzlink_bridge,
             zzlink_owner:None,
+            #[cfg(feature="zzlink-quic-experimental")] zzlink_flow:None,
             server,
             hash,
             read_jobs: Vec::new(),
@@ -957,6 +961,16 @@ impl Connection<'_> {
                             }
                         }
                         ipc::Data::RawMessage(bytes) => {
+                            #[cfg(feature="zzlink-quic-experimental")]
+                            if conn.stream.appflow_installed(){
+                                // This specific CM IPC producer serializes
+                                // a base Message, not arbitrary tunnel bytes.
+                                match Message::parse_from_bytes(&bytes){
+                                    Ok(msg)=>{if let Err(e)=conn.stream.send(&msg).await{conn.on_close(&e.to_string(),true).await;break;}}
+                                    Err(e)=>{conn.on_close(&e.to_string(),true).await;break;}
+                                }
+                                continue;
+                            }
                             allow_err!(conn.stream.send_raw(bytes).await);
                         }
                         #[cfg(target_os = "windows")]
@@ -1079,6 +1093,10 @@ impl Connection<'_> {
                                 if let Ok(msg_in) = Message::parse_from_bytes(&bytes) {
                                     if !conn.on_message(msg_in).await {
                                         break;
+                                    }
+                                    #[cfg(feature="zzlink-quic-experimental")]
+                                    if let Err(e)=conn.accept_and_drive_appflow().await{
+                                        conn.on_close(&e.to_string(),true).await;break;
                                     }
                                     if conn.port_forward_socket.is_some() && conn.authorized {
                                         log::info!("Port forward, last_test_delay is none: {}", conn.last_test_delay.is_none());
@@ -1238,6 +1256,12 @@ impl Connection<'_> {
                     }
                 }
                 _ = second_timer.tick() => {
+                    #[cfg(feature="zzlink-quic-experimental")]
+                    if let Some(flow)=conn.zzlink_flow.as_mut(){
+                        if flow.pending(){
+                            if let Err(e)=flow.drive(conn.stream).await{conn.on_close(&e.to_string(),true).await;break;}
+                        }
+                    }
                     #[cfg(windows)]
                     conn.portable_check();
                     #[cfg(windows)]
@@ -2774,6 +2798,12 @@ impl Connection<'_> {
         }
     }
 
+    #[cfg(feature="zzlink-quic-experimental")]
+    async fn accept_and_drive_appflow(&mut self)->ResultType<()>{
+        self.stream.accept_appflow_message().await?;
+        if let Some(flow)=self.zzlink_flow.as_mut(){if flow.pending(){flow.drive(self.stream).await?;}}
+        Ok(())
+    }
     async fn on_message(&mut self, msg: Message) -> bool {
         if let Some(message::Union::Misc(misc)) = &msg.union {
             // Move the CloseReason forward, as this message needs to be received when unauthorized, especially for kcp.
@@ -2792,7 +2822,24 @@ impl Connection<'_> {
                 return self.handle_authorized_scope_violation(message).await;
             }
         }
-        // After handling CloseReason messages, proceed to process other message types
+        #[cfg(feature="zzlink-quic-experimental")]
+        if let Some(wire)=crate::zzlink::appflow_wire_from_message(&msg){
+            let allowed=self.authorized&&!self.awaiting_2fa&&self.is_authed_remote_conn()&&self.is_remote()
+                &&self.control_permissions.is_none()&&!Config::is_proxy()&&self.stream.is_secured();
+            if allowed{
+                if let Some(flow)=self.zzlink_flow.as_mut(){
+                    if let Err(e)=flow.on_wire(wire){log::warn!("ZZLink appflow host activation: {}",e);return false;}
+                }else if let (Some(owner),Some(bridge))=(self.zzlink_owner.as_ref(),self.zzlink_bridge.as_ref()){
+                    if let Some(context)=owner.appflow_context(){
+                        match crate::zzlink::OwnerFlow::host_accept(self.stream,bridge.clone(),context,wire).await{
+                            Ok(flow)=>self.zzlink_flow=flow,
+                            Err(e)=>{log::warn!("ZZLink appflow host offer rejected: {}",e);return false;}
+                        }
+                    }
+                }
+            }
+            return true;
+        }        // After handling CloseReason messages, proceed to process other message types
         if let Some(message::Union::LoginRequest(lr)) = msg.union {
             if !self.check_login_scope(&lr).await {
                 return false;
@@ -3775,13 +3822,23 @@ impl Connection<'_> {
                 },
                 Some(message::Union::Misc(misc)) => match misc.union {
                     Some(misc::Union::ZzlinkOwnerControl(data))=>{
+                        #[cfg(feature="zzlink-quic-experimental")]
+                        if crate::zzlink::quic_candidate::is_control(&data){
+                            let allowed=self.authorized&&!self.awaiting_2fa&&self.is_authed_remote_conn()&&self.is_remote()
+                                &&self.control_permissions.is_none()&&!Config::is_proxy()&&self.stream.is_secured()&&self.zzlink_bridge.is_some();
+                            if let Some(owner)=self.zzlink_owner.as_mut(){
+                                let mut inner=self.inner.clone();
+                                let _=owner.try_quic_offer(&data,allowed,move|m|inner.send(Arc::new(m)));
+                            }
+                            return true;
+                        }
                         if self.zzlink_owner.is_none() && self.zzlink_bridge.is_some() {
                             // The encrypted bridge already positively negotiated the
                             // server capability. Transient RTC listener readiness is
                             // not an authorization policy: a reconnecting listener
                             // must not discard the sole owner hello. Candidate
                             // admission still requires a fresh signed direct route.
-                            let opted_in=crate::zzlink::bootstrap::host_requested();
+                            let opted_in=crate::zzlink::bootstrap::host_owner_requested();
                             let authorized=self.authorized && !self.awaiting_2fa;
                             let ordinary=self.is_authed_remote_conn() && self.is_remote();
                             let prohibited=self.control_permissions.is_some() || Config::is_proxy();
@@ -3900,6 +3957,7 @@ impl Connection<'_> {
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     Some(misc::Union::SwitchSidesRequest(s)) => {
                         self.zzlink_owner.take();
+                        #[cfg(feature="zzlink-quic-experimental")] self.zzlink_flow.take();
                         if let Ok(uuid) = uuid::Uuid::from_slice(&s.uuid.to_vec()[..]) {
                             if crate::server::insert_pending_switch_sides_uuid(
                                 self.lr.my_id.clone(),
@@ -5266,6 +5324,7 @@ impl Connection<'_> {
 
     async fn on_close(&mut self, reason: &str, lock: bool) {
         self.zzlink_owner.take();
+        #[cfg(feature="zzlink-quic-experimental")] self.zzlink_flow.take();
         if self.closed {
             return;
         }

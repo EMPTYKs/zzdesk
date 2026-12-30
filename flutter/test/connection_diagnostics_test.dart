@@ -77,6 +77,11 @@ void main() {
     expect(model.snapshot.encrypted, true);
     expect(model.snapshot.directFailureReason, 'direct_selected');
 
+    model.recordConnectionReady(ready('QUIC'));
+    expect(model.snapshot.transport, 'QUIC');
+    expect(model.snapshot.direct, true);
+    expect(model.snapshot.encrypted, true);
+
     model.recordConnectionReady(ready('Relay', direct: false));
     expect(model.snapshot.transport, 'Relay');
     expect(model.snapshot.direct, false);
@@ -120,6 +125,11 @@ void main() {
 
   test('new connection or transport switch never inherits stale metrics', () {
     final model = ConnectionDiagnosticsModel();
+    model.recordConnectionReady(ready('QUIC'));
+    expect(model.snapshot.transport, 'QUIC');
+    expect(model.snapshot.direct, true);
+    expect(model.snapshot.encrypted, true);
+
     model.recordConnectionReady(ready('Relay', direct: false));
     model.recordQualityStatus({'speed': '3.12kB/s', 'delay': '35'});
     model.recordConnectionReady(ready('WebRTC'));

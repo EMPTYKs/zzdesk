@@ -887,6 +887,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove from group", ""),
         ("Group name", ""),
         ("ZZLink (Experimental)", ""),
+        ("Intelligent connection scheduling", ""),
         ("Direct path selected", ""),
         ("The current session is direct. This does not guarantee the next connection will be direct.", ""),
         ("Relay path selected", ""),

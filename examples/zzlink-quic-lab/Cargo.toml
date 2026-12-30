@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
 publish = false
+default-run = "zzlink-quic-lab"
 
 # This independent, localhost-only lab is deliberately outside the product workspace.
 [workspace]
@@ -17,3 +18,4 @@ rcgen = "=0.13.2"
 rustls = { version = "=0.23.46", default-features = false, features = ["std", "ring"] }
 tokio = { version = "=1.44.2", features = ["macros", "rt-multi-thread", "time", "sync"] }
 time = "=0.3.36"
+ring = "=0.17.14"

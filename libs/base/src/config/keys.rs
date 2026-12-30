@@ -72,6 +72,8 @@ pub const OPTION_VIDEO_SAVE_DIRECTORY: &str = "video-save-directory";
 pub const OPTION_ENABLE_ABR: &str = "enable-abr";
 pub const OPTION_ALLOW_ZZLINK_RESPONSIVE_QOS: &str = "allow-zzlink-responsive-qos";
 pub const OPTION_ALLOW_ZZLINK_MIGRATION: &str = "allow-zzlink-migration";
+pub const OPTION_ALLOW_ZZLINK_QUIC_EXPERIMENTAL: &str = "allow-zzlink-quic-experimental";
+pub const OPTION_ALLOW_ZZLINK_APPFLOW_EXPERIMENTAL: &str = "allow-zzlink-appflow-experimental";
 pub const OPTION_ALLOW_REMOVE_WALLPAPER: &str = "allow-remove-wallpaper";
 pub const OPTION_ALLOW_ALWAYS_SOFTWARE_RENDER: &str = "allow-always-software-render";
 pub const OPTION_ENABLE_HWCODEC: &str = "enable-hwcodec";
@@ -329,6 +331,8 @@ pub const KEYS_SETTINGS: &[&str] = &[
     OPTION_ENABLE_ABR,
     OPTION_ALLOW_ZZLINK_RESPONSIVE_QOS,
     OPTION_ALLOW_ZZLINK_MIGRATION,
+    OPTION_ALLOW_ZZLINK_QUIC_EXPERIMENTAL,
+    OPTION_ALLOW_ZZLINK_APPFLOW_EXPERIMENTAL,
     OPTION_ALLOW_REMOVE_WALLPAPER,
     OPTION_ALLOW_ALWAYS_SOFTWARE_RENDER,
     OPTION_ENABLE_HWCODEC,

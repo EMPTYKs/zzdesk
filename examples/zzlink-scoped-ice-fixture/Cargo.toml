@@ -1,0 +1,14 @@
+[package]
+name = "zzlink-scoped-ice-fixture"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+resolver = "2"
+
+[dependencies]
+webrtc-ice = { path = "../../libs/zzlink-scoped-ice-stack/ice" }
+webrtc-util = { path = "../../libs/zzlink-scoped-ice-stack/util" }
+tokio = { version = "1.32.0", features = ["macros","rt-multi-thread","net","time"] }
+async-trait = "0.1"

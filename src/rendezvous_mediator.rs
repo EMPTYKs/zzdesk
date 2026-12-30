@@ -339,6 +339,8 @@ impl RendezvousMediator {
         check_zombie();
         let server = new_server();
         tokio::spawn(crate::rtc_signaling::listener(server.clone()));
+        #[cfg(feature="zzlink-ice-quic-experimental")]
+        tokio::spawn(crate::rtc_signaling::initial_quic_listener(server.clone()));
         if config::option2bool("stop-service", &Config::get_option("stop-service")) {
             crate::test_rendezvous_server();
         }

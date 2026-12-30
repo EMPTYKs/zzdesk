@@ -93,8 +93,11 @@ pub struct ConnectionMeta {
     pub is_kcp: bool,
     /// Set only by the actual relay socket entry, not by rendezvous peer claims.
     pub(crate) relay_transport: bool,
-    /// Only present after authenticated dedicated RTC signaling.
+    /// Only present after an authenticated dedicated signed invitation.
     pub rtc_peer_id: Option<String>,
+    /// Initial QUIC is already pinned at TLS, but ordinary application key
+    /// negotiation is still mandatory; no fallback to unsecured login.
+    pub(crate) initial_quic:bool,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -245,11 +248,11 @@ pub async fn create_tcp_connection(
     };
     // Before the handshake, so its read is bounded too; lifted again at authorization.
     stream.set_max_packet_length(MAX_UNAUTHORIZED_MESSAGE);
-    let allow_zzlink=crate::zzlink::bootstrap::host_available()
+    let allow_zzlink=crate::zzlink::bootstrap::host_owner_available()
         && meta.relay_transport && !meta.is_kcp && meta.rtc_peer_id.is_none()
         && meta.control_permissions.is_none() && meta.controlled_context.is_none()
         && !Config::is_proxy();
-    if meta.relay_transport && crate::zzlink::bootstrap::host_requested(){
+    if meta.relay_transport && crate::zzlink::bootstrap::host_owner_requested(){
         log::info!("ZZLink migration: host relay eligible={}, listener_ready={}",allow_zzlink,crate::rtc_signaling::handover_listener_ready());
     }
     let prepared=tokio::select! {
@@ -258,6 +261,7 @@ pub async fn create_tcp_connection(
             bail!("evicted to make room for a newer unauthenticated connection");
         }
     };
+    if meta.initial_quic && !stream.is_secured(){bail!("initial QUIC application KX required");}
     let (stream,zzlink_bridge)=match prepared {
         Some(prepared)=>{let (stream,owner)=crate::zzlink::virtual_stream::wrap(stream,prepared,false)?;(stream,Some(owner))},
         None=>(stream,None),

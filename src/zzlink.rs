@@ -10,6 +10,8 @@ use hbb_common::{
 };
 use std::future::Future;
 
+#[cfg(feature="zzlink-quic-experimental")]
+pub(crate) use quic_candidate::appflow_v4::session::{OwnerFlow,OwnerContext,wire_from_message as appflow_wire_from_message};
 const MIXED_DEADLINE: Duration = Duration::from_secs(12);
 const MAX_GRACE: Duration = Duration::from_secs(10);
 
@@ -322,7 +324,7 @@ pub(crate) mod virtual_stream;
 #[cfg(test)]
 pub(crate) use virtual_stream::start_real_rtc_fixture;
 
-#[cfg(test)]
+#[cfg(any(test,feature="zzlink-quic-experimental"))]
 mod candidate_discovery_lab;
 
 // Staged private candidate admission; not connected to the public listener yet.
@@ -332,3 +334,16 @@ mod attachment_registry;
 pub(crate) mod bootstrap;
 
 pub(crate) mod owner_control;
+
+// Compile-gated independent transport; no default public dial path.
+#[cfg(feature = "zzlink-quic-experimental")]
+#[allow(dead_code)]
+pub(crate) mod quic_candidate;
+
+#[cfg(feature = "zzlink-quic-experimental")]
+mod quic_network;
+#[cfg(feature="zzlink-quic-experimental")]
+mod quic_appflow_health;
+
+#[cfg(feature="zzlink-quic-experimental")]
+mod quic_quality;

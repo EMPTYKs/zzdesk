@@ -29,6 +29,23 @@ pub(crate) fn host_available()->bool{
 pub(crate) fn controller_available()->bool{
     production_available()&&crate::get_webrtc_requested()&&!hbb_common::config::Config::is_proxy()
 }
+// QUIC uses the existing authenticated logical owner but has a wholly
+// independent data path. Do not change the legacy RTC listener predicates.
+pub(crate) fn host_owner_requested()->bool{
+    #[cfg(feature="zzlink-quic-experimental")]
+    if super::quic_candidate::host_enabled(){return true;}
+    host_requested()
+}
+pub(crate) fn host_owner_available()->bool{
+    #[cfg(feature="zzlink-quic-experimental")]
+    if super::quic_candidate::host_enabled(){return true;}
+    host_available()
+}
+pub(crate) fn controller_owner_available()->bool{
+    #[cfg(feature="zzlink-quic-experimental")]
+    if super::quic_candidate::controller_enabled(){return true;}
+    controller_available()
+}
 pub(crate) fn selected(offered:u32,eligible:bool)->u32 {
     if offered==VERSION&&eligible {VERSION}else{0}
 }

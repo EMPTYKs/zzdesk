@@ -2622,6 +2622,14 @@ pub fn main_get_hard_option(key: String) -> SyncReturn<String> {
 }
 
 pub fn main_get_buildin_option(key: String) -> SyncReturn<String> {
+    // Build-time capability, not a saved option: a legacy package must not
+    // show an experimental transport which it cannot execute.
+    if key == "zzlink-quic-build-capability" {
+        return SyncReturn(if cfg!(feature="zzlink-quic-experimental") {"Y"} else {""}.to_owned());
+    }
+    if key == "zzlink-appflow-build-capability" {
+        return SyncReturn(if cfg!(feature="zzlink-quic-experimental") {"Y"} else {""}.to_owned());
+    }
     SyncReturn(get_builtin_option(&key))
 }
 

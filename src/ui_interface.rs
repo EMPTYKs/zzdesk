@@ -1377,15 +1377,50 @@ pub fn get_user_default_option(key: String) -> String {
     UserDefaultConfig::load().get(&key)
 }
 
+// A mobile device's local public-key fingerprint exists independently of
+// rendezvous registration. Displaying it does not assert server confirmation.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+fn mobile_local_fingerprint(public_key: Vec<u8>) -> String {
+    if public_key.len() != hbb_common::sodiumoxide::crypto::sign::PUBLICKEYBYTES {
+        return String::new();
+    }
+    crate::common::pk_to_fingerprint(public_key)
+}
+
 pub fn get_fingerprint() -> String {
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    if Config::get_key_confirmed() {
-        return crate::common::pk_to_fingerprint(Config::get_key_pair().1);
-    } else {
-        return "".to_owned();
+    {
+        // Reuse the one existing persistent identity, initializing it through
+        // the same key-pair cache when a new install has no local identity yet.
+        // Never set key_confirmed or start the controlled-device service here.
+        return mobile_local_fingerprint(Config::get_key_pair().1);
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     return ipc::get_fingerprint();
+}
+
+#[cfg(test)]
+mod mobile_fingerprint_tests {
+    use super::mobile_local_fingerprint;
+    use hbb_common::sodiumoxide::crypto::sign;
+
+    #[test]
+    fn local_fingerprint_is_available_without_registration_or_service() {
+        hbb_common::sodiumoxide::init().unwrap();
+        let (pk, _) = sign::gen_keypair();
+        let key = pk.0.to_vec();
+        let fingerprint = mobile_local_fingerprint(key.clone());
+        assert_eq!(fingerprint, crate::common::pk_to_fingerprint(key.clone()));
+        assert_eq!(fingerprint.split_whitespace().count(), 16);
+        assert_eq!(mobile_local_fingerprint(key), fingerprint);
+    }
+
+    #[test]
+    fn invalid_public_key_never_yields_a_fingerprint() {
+        for n in [0, 1, 31, 33, 64] {
+            assert!(mobile_local_fingerprint(vec![0; n]).is_empty());
+        }
+    }
 }
 
 #[inline]

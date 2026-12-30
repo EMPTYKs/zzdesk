@@ -4120,7 +4120,7 @@ dependencies = [
  "tokio",
  "waitgroup",
  "webrtc-srtp",
- "webrtc-util",
+ "webrtc-util 0.11.0 (git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b)",
 ]
 
 [[package]]
@@ -6984,7 +6984,7 @@ source = "git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d
 dependencies = [
  "bytes",
  "thiserror 1.0.61",
- "webrtc-util",
+ "webrtc-util 0.11.0 (git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b)",
 ]
 
 [[package]]
@@ -6998,7 +6998,7 @@ dependencies = [
  "rand 0.8.5",
  "serde 1.0.228",
  "thiserror 1.0.61",
- "webrtc-util",
+ "webrtc-util 0.11.0 (git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b)",
 ]
 
 [[package]]
@@ -7870,6 +7870,23 @@ dependencies = [
 [[package]]
 name = "stun"
 version = "0.8.0"
+dependencies = [
+ "base64 0.22.1",
+ "crc",
+ "lazy_static",
+ "md-5",
+ "rand 0.8.5",
+ "ring",
+ "subtle",
+ "thiserror 1.0.61",
+ "tokio",
+ "url",
+ "webrtc-util 0.11.0",
+]
+
+[[package]]
+name = "stun"
+version = "0.8.0"
 source = "git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b#e4e17990ea8342192d7164d3a8cadc48ef083d5b"
 dependencies = [
  "base64 0.22.1",
@@ -7882,7 +7899,7 @@ dependencies = [
  "thiserror 1.0.61",
  "tokio",
  "url",
- "webrtc-util",
+ "webrtc-util 0.11.0 (git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b)",
 ]
 
 [[package]]
@@ -8754,6 +8771,25 @@ dependencies = [
 [[package]]
 name = "turn"
 version = "0.10.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "futures",
+ "log",
+ "md-5",
+ "portable-atomic",
+ "rand 0.8.5",
+ "ring",
+ "stun 0.8.0",
+ "thiserror 1.0.61",
+ "tokio",
+ "tokio-util",
+ "webrtc-util 0.11.0",
+]
+
+[[package]]
+name = "turn"
+version = "0.10.0"
 source = "git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b#e4e17990ea8342192d7164d3a8cadc48ef083d5b"
 dependencies = [
  "async-trait",
@@ -8764,11 +8800,11 @@ dependencies = [
  "portable-atomic",
  "rand 0.8.5",
  "ring",
- "stun",
+ "stun 0.8.0 (git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b)",
  "thiserror 1.0.61",
  "tokio",
  "tokio-util",
- "webrtc-util",
+ "webrtc-util 0.11.0 (git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b)",
 ]
 
 [[package]]
@@ -9434,21 +9470,21 @@ dependencies = [
  "serde_json 1.0.118",
  "sha2",
  "smol_str",
- "stun",
+ "stun 0.8.0 (git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b)",
  "thiserror 1.0.61",
  "time 0.3.36",
  "tokio",
- "turn",
+ "turn 0.10.0 (git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b)",
  "url",
  "waitgroup",
  "webrtc-data",
  "webrtc-dtls",
- "webrtc-ice",
- "webrtc-mdns",
+ "webrtc-ice 0.13.0 (git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b)",
+ "webrtc-mdns 0.9.0 (git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b)",
  "webrtc-media",
  "webrtc-sctp",
  "webrtc-srtp",
- "webrtc-util",
+ "webrtc-util 0.11.0 (git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b)",
 ]
 
 [[package]]
@@ -9462,7 +9498,7 @@ dependencies = [
  "thiserror 1.0.61",
  "tokio",
  "webrtc-sctp",
- "webrtc-util",
+ "webrtc-util 0.11.0 (git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b)",
 ]
 
 [[package]]
@@ -9496,9 +9532,33 @@ dependencies = [
  "subtle",
  "thiserror 1.0.61",
  "tokio",
- "webrtc-util",
+ "webrtc-util 0.11.0 (git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b)",
  "x25519-dalek",
  "x509-parser",
+]
+
+[[package]]
+name = "webrtc-ice"
+version = "0.13.0"
+dependencies = [
+ "arc-swap",
+ "async-trait",
+ "crc",
+ "ipnet",
+ "log",
+ "portable-atomic",
+ "rand 0.8.5",
+ "serde 1.0.228",
+ "serde_json 1.0.118",
+ "stun 0.8.0",
+ "thiserror 1.0.61",
+ "tokio",
+ "turn 0.10.0",
+ "url",
+ "uuid",
+ "waitgroup",
+ "webrtc-mdns 0.9.0",
+ "webrtc-util 0.11.0",
 ]
 
 [[package]]
@@ -9515,15 +9575,26 @@ dependencies = [
  "rand 0.8.5",
  "serde 1.0.228",
  "serde_json 1.0.118",
- "stun",
+ "stun 0.8.0 (git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b)",
  "thiserror 1.0.61",
  "tokio",
- "turn",
+ "turn 0.10.0 (git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b)",
  "url",
  "uuid",
  "waitgroup",
- "webrtc-mdns",
- "webrtc-util",
+ "webrtc-mdns 0.9.0 (git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b)",
+ "webrtc-util 0.11.0 (git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b)",
+]
+
+[[package]]
+name = "webrtc-mdns"
+version = "0.9.0"
+dependencies = [
+ "log",
+ "socket2 0.5.10",
+ "thiserror 1.0.61",
+ "tokio",
+ "webrtc-util 0.11.0",
 ]
 
 [[package]]
@@ -9535,7 +9606,7 @@ dependencies = [
  "socket2 0.5.10",
  "thiserror 1.0.61",
  "tokio",
- "webrtc-util",
+ "webrtc-util 0.11.0 (git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b)",
 ]
 
 [[package]]
@@ -9564,7 +9635,7 @@ dependencies = [
  "rand 0.8.5",
  "thiserror 1.0.61",
  "tokio",
- "webrtc-util",
+ "webrtc-util 0.11.0 (git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b)",
 ]
 
 [[package]]
@@ -9586,7 +9657,26 @@ dependencies = [
  "subtle",
  "thiserror 1.0.61",
  "tokio",
- "webrtc-util",
+ "webrtc-util 0.11.0 (git+https://github.com/rustdesk-org/webrtc?rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b)",
+]
+
+[[package]]
+name = "webrtc-util"
+version = "0.11.0"
+dependencies = [
+ "async-trait",
+ "bitflags 1.3.2",
+ "bytes",
+ "ipnet",
+ "lazy_static",
+ "libc",
+ "log",
+ "nix 0.26.4",
+ "portable-atomic",
+ "rand 0.8.5",
+ "thiserror 1.0.61",
+ "tokio",
+ "winapi 0.3.9",
 ]
 
 [[package]]
@@ -10770,7 +10860,7 @@ dependencies = [
 
 [[package]]
 name = "zzdesk"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "android-wakelock",
  "android_logger",
@@ -10837,6 +10927,8 @@ dependencies = [
  "piet-coregraphics",
  "portable-pty",
  "qrcode-generator",
+ "quinn",
+ "rcgen",
  "rdev",
  "remote_printer",
  "repng",
@@ -10844,6 +10936,7 @@ dependencies = [
  "ringbuf",
  "rubato",
  "rust-pulsectl",
+ "rustls",
  "samplerate",
  "sciter-rs",
  "scrap",
@@ -10873,6 +10966,8 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
+ "webrtc-ice 0.13.0",
+ "webrtc-util 0.11.0",
  "winapi 0.3.9",
  "windows 0.61.1",
  "windows-service",
@@ -10890,7 +10985,7 @@ dependencies = [
 
 [[package]]
 name = "zzdesk-portable-packer"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "brotli",
  "dirs 5.0.1",

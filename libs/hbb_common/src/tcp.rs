@@ -23,8 +23,14 @@ use tokio_util::codec::Framed;
 
 pub trait TcpStreamTrait: AsyncRead + AsyncWrite + Unpin {
     fn direct_peer_addr(&self) -> Option<SocketAddr>;
+    /// Downcast is only for explicit, already verified transport capabilities.
+    /// It never establishes a direct peer address or authorization.
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
 }
 pub struct DynTcpStream(pub Box<dyn TcpStreamTrait + Send + Sync>);
+#[path="tcp_appflow.rs"]
+mod appflow;
+pub use appflow::{AppFlowDelivery,AppFlowFuture,AppFlowHandle,AppFlowIo,AppFlowOutbound,AppFlowRead,AppFlowSend,AppFlowTransport};
 
 /// The newest key exchange version this build speaks. Version 0 is the original scheme, and
 /// what an absent field means: one key for both directions. Version 1 splits the exchanged key
@@ -179,6 +185,50 @@ impl FramedStream {
         self.0.get_ref().0.as_ref().direct_peer_addr()
     }
 
+    /// Access a concrete, privately constructed transport without hiding an
+    /// auxiliary object in a global registry. Ordinary streams are unchanged.
+    pub fn downcast_transport_mut<T: 'static>(&mut self) -> Option<&mut T> {
+        self.0.get_mut().0.as_mut().as_any_mut().downcast_mut::<T>()
+    }
+
+    fn appflow_io(&mut self)->Option<&mut AppFlowIo>{self.downcast_transport_mut::<AppFlowIo>()}
+    fn appflow_handle(&mut self)->Option<AppFlowHandle>{self.appflow_io().and_then(|io|io.handle())}
+    /// Only the root authenticated owner may install a negotiated adapter on
+    /// the explicitly wrapped logical pipe, never a normal physical socket.
+    pub fn install_appflow(&mut self,adapter:Box<dyn AppFlowTransport>)->ResultType<()>{
+        if !self.is_secured(){bail!("application flow requires the existing secured owner");}
+        self.appflow_io().ok_or_else(||anyhow::anyhow!("application flow logical pipe unavailable"))?.install(adapter)
+    }
+    pub fn appflow_installed(&mut self)->bool{self.appflow_handle().is_some()}
+    pub async fn accept_appflow_message(&mut self)->ResultType<()>{
+        let Some(handle)=self.appflow_handle() else{return Ok(());};
+        let Some(origin)=self.appflow_io().and_then(|io|io.delivery())else{return Ok(());};
+        // Keep the local delivery marker until acceptance succeeds. If the
+        // caller cancels, a later read fails closed rather than ACKing or
+        // consuming a new record out of sequence.
+        {
+            let mut adapter=handle.lock().await;
+            if let Err(e)=adapter.accepted(origin).await{adapter.revoke();return Err(e);}
+        }
+        if let Some(io)=self.appflow_io(){io.clear_delivery();}
+        Ok(())
+    }
+    pub async fn detach_appflow(&mut self)->ResultType<()>{
+        let Some(handle)=self.appflow_handle()else{return Ok(());};
+        if self.appflow_io().is_some_and(|io|io.has_pending_delivery())||!handle.lock().await.can_detach(){
+            bail!("application flow cannot detach an unresolved/committed owner");
+        }
+        if let Some(io)=self.appflow_io(){io.detach();}
+        Ok(())
+    }    fn deny_appflow_mutation(&mut self)->bool{
+        if let Some(io)=self.appflow_io(){
+            if io.handle().is_some(){io.invalidate();return true;}
+        }
+        false
+    }
+    pub fn from_appflow_pipe(stream:impl TcpStreamTrait+Send+Sync+'static,addr:SocketAddr)->Self{
+        Self::from(AppFlowIo::new(stream),addr)
+    }
     pub fn set_send_timeout(&mut self, ms: u64) {
         self.3 = ms;
     }
@@ -193,6 +243,7 @@ impl FramedStream {
     }
 
     pub fn set_raw(&mut self) {
+        if self.deny_appflow_mutation(){return;}
         self.0.codec_mut().set_raw();
         self.2 = None;
     }
@@ -203,42 +254,105 @@ impl FramedStream {
 
     #[inline]
     pub async fn send(&mut self, msg: &impl Message) -> ResultType<()> {
-        self.send_raw(msg.write_to_bytes()?).await
+        let bytes=msg.write_to_bytes()?;
+        if let Some(handle)=self.appflow_handle(){
+            return self.send_appflow(handle,AppFlowOutbound::Typed(bytes)).await;
+        }
+        self.send_legacy_raw(bytes).await
     }
 
     #[inline]
     pub async fn send_raw(&mut self, msg: Vec<u8>) -> ResultType<()> {
-        let mut msg = msg;
-        if let Some(key) = self.2.as_mut() {
-            msg = key.enc(&msg);
+        if let Some(handle)=self.appflow_handle(){
+            return self.send_appflow(handle,AppFlowOutbound::Raw(msg)).await;
         }
-        self.send_bytes(bytes::Bytes::from(msg)).await?;
-        Ok(())
+        self.send_legacy_raw(msg).await
+    }
+
+    async fn send_appflow(&mut self,handle:AppFlowHandle,message:AppFlowOutbound)->ResultType<()>{
+        if self.appflow_io().is_some_and(|io|io.invalid()){
+            handle.lock().await.revoke();bail!("application flow owner invalid");
+        }
+        // No legacy write awaits while holding the adapter mutex.
+        let disposition={
+            let mut adapter=handle.lock().await;
+            match adapter.send(message).await{
+                Ok(v)=>v,Err(e)=>{adapter.revoke();return Err(e);}
+            }
+        };
+        match disposition{
+            AppFlowSend::Accepted=>Ok(()),
+            AppFlowSend::Legacy(bytes)=>{
+                let result=self.send_legacy_raw(bytes).await;
+                let mut adapter=handle.lock().await;
+                let notified=adapter.legacy_sent(result.is_ok());
+                if result.is_err()||notified.is_err(){adapter.revoke();}
+                result.and(notified)
+            }
+        }
+    }
+
+    async fn send_legacy_raw(&mut self,mut msg:Vec<u8>)->ResultType<()>{
+        if let Some(key)=self.2.as_mut(){msg=key.enc(&msg);}
+        self.send_legacy_bytes(Bytes::from(msg)).await
     }
 
     #[inline]
     pub async fn send_bytes(&mut self, bytes: Bytes) -> ResultType<()> {
-        if self.3 > 0 {
-            super::timeout(self.3, self.0.send(bytes)).await??;
-        } else {
-            self.0.send(bytes).await?;
+        // Arbitrary unencrypted bytes cannot bypass an activated app owner.
+        if let Some(handle)=self.appflow_handle(){
+            handle.lock().await.revoke();bail!("application flow raw bytes prohibited");
         }
+        self.send_legacy_bytes(bytes).await
+    }
+
+    async fn send_legacy_bytes(&mut self,bytes:Bytes)->ResultType<()>{
+        if self.3>0{super::timeout(self.3,self.0.send(bytes)).await??;}
+        else{self.0.send(bytes).await?;}
         Ok(())
     }
 
-    #[inline]
-    pub async fn next(&mut self) -> Option<Result<BytesMut, Error>> {
-        let mut res = self.0.next().await;
-        if let Some(Ok(bytes)) = res.as_mut() {
-            if let Some(key) = self.2.as_mut() {
-                if let Err(err) = key.dec(bytes) {
-                    return Some(Err(err));
-                }
+    async fn next_legacy(&mut self)->Option<Result<BytesMut,Error>>{
+        let mut res=self.0.next().await;
+        if let Some(Ok(bytes))=res.as_mut(){
+            if let Some(key)=self.2.as_mut(){
+                if let Err(err)=key.dec(bytes){return Some(Err(err));}
             }
         }
         res
     }
 
+    #[inline]
+    pub async fn next(&mut self)->Option<Result<BytesMut,Error>>{
+        let Some(handle)=self.appflow_handle()else{return self.next_legacy().await;};
+        if self.appflow_io().is_some_and(|io|io.invalid()||io.has_pending_delivery()){
+            handle.lock().await.revoke();
+            return Some(Err(Error::new(ErrorKind::InvalidData,"application flow previous delivery unresolved")));
+        }
+        let mut adapter=handle.lock().await;
+        // Old logical owner controls and the independent app carrier may
+        // arrive concurrently. Both reads are cancellation-safe; after
+        // selecting a record there is no await before marking delivery.
+        let (origin,result)=tokio::select!{
+            result=adapter.receive()=>(AppFlowDelivery::Flow,result),
+            result=self.next_legacy()=>(AppFlowDelivery::Legacy,result),
+        };
+        match result{
+            Some(Ok(bytes))=>{
+                if origin==AppFlowDelivery::Legacy{
+                    if let Err(e)=adapter.legacy_received(&bytes){
+                        adapter.revoke();return Some(Err(Error::new(ErrorKind::InvalidData,e.to_string())));
+                    }
+                }
+                if let Some(io)=self.appflow_io(){
+                    if let Err(e)=io.mark_delivery(origin){adapter.revoke();return Some(Err(Error::new(ErrorKind::InvalidData,e.to_string())));}
+                }
+                Some(Ok(bytes))
+            }
+            Some(Err(e))=>{adapter.revoke();Some(Err(e))}
+            None=>{adapter.revoke();None}
+        }
+    }
     #[inline]
     pub async fn next_timeout(&mut self, ms: u64) -> Option<Result<BytesMut, Error>> {
         if let Ok(res) = super::timeout(ms, self.next()).await {
@@ -249,6 +363,7 @@ impl FramedStream {
     }
 
     pub fn set_key(&mut self, key: Key) {
+        if self.deny_appflow_mutation(){return;}
         self.2 = Some(Encrypt::new(key));
     }
 
@@ -258,6 +373,7 @@ impl FramedStream {
         is_initiator: bool,
         t: &KxTranscript,
     ) -> ResultType<()> {
+        if self.deny_appflow_mutation(){bail!("application flow cannot replace logical keys");}
         self.2 = Some(Encrypt::new_split(key, is_initiator, t)?);
         Ok(())
     }
@@ -354,6 +470,9 @@ impl AsyncWrite for DynTcpStream {
 }
 
 impl<R: AsyncRead + AsyncWrite + Unpin + 'static> TcpStreamTrait for R {
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
     fn direct_peer_addr(&self) -> Option<SocketAddr> {
         (self as &dyn std::any::Any)
             .downcast_ref::<tokio::net::TcpStream>()

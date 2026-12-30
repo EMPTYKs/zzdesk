@@ -1,0 +1,3 @@
+[workspace]
+resolver = "2"
+members = ["ice", "util", "stun", "turn", "mdns"]

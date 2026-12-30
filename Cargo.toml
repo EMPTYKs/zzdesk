@@ -1,6 +1,6 @@
 [package]
 name = "zzdesk"
-version = "1.0.2"
+version = "1.0.3"
 authors = ["ZZDesk <info@zzdesk.com>"]
 edition = "2021"
 build= "build.rs"
@@ -21,6 +21,10 @@ name = "service"
 path = "src/service.rs"
 
 [features]
+# Independent opt-in build; requires modern Rust, old feature graph stays unchanged.
+zzlink-quic-experimental = ["dep:quinn", "dep:rcgen", "dep:rustls"]
+# Separate build gate for the ICE-only QUIC lane; existing experiment unchanged.
+zzlink-ice-quic-experimental = ["zzlink-quic-experimental", "dep:zzlink-scoped-ice", "dep:zzlink-scoped-ice-util"]
 inline = []
 use_samplerate = ["samplerate", "libsamplerate-sys"]
 use_rubato = ["rubato"]
@@ -50,6 +54,9 @@ screencapturekit = ["cpal/screencapturekit"]
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
+quinn = { version = "=0.11.9", default-features = false, features = ["runtime-tokio", "rustls-ring"], optional = true }
+rcgen = { version = "=0.13.2", optional = true }
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "ring"], optional = true }
 async-trait = "0.1"
 scrap = { path = "libs/scrap", features = ["wayland"] }
 hbb_common = { path = "libs/hbb_common", features = ["webrtc"] }
@@ -221,13 +228,17 @@ x11rb-randr = { package = "x11rb", version = "0.13", features = ["randr"] }
 openssl = { version = "0.10", features = ["vendored"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
+# Isolate Android-only scoped ICE; the original WebRTC and desktop dependency
+# graph remains the exact pinned git stack. See libs/zzlink-scoped-ice-stack.
+zzlink-scoped-ice = { package = "webrtc-ice", path = "libs/zzlink-scoped-ice-stack/ice", optional = true }
+zzlink-scoped-ice-util = { package = "webrtc-util", path = "libs/zzlink-scoped-ice-stack/util", optional = true, default-features = false, features = ["conn", "vnet", "sync"] }
 android_logger = "0.13"
 jni = "0.21"
 android-wakelock = { git = "https://github.com/rustdesk-org/android-wakelock" }
 
 [workspace]
 members = ["libs/scrap", "libs/hbb_common", "libs/base", "libs/enigo", "libs/clipboard", "libs/virtual_display", "libs/virtual_display/dylib", "libs/portable", "libs/remote_printer"]
-exclude = ["vdi/host"]
+exclude = ["vdi/host", "libs/zzlink-scoped-ice-stack", "libs/zzlink-scoped-ice-stack/ice", "libs/zzlink-scoped-ice-stack/util", "libs/zzlink-scoped-ice-stack/mdns", "libs/zzlink-scoped-ice-stack/stun", "libs/zzlink-scoped-ice-stack/turn"]
 
 # Patch libxdo-sys to use a stub implementation that doesn't require libxdo
 # This allows building and running on systems without libxdo installed (e.g., Wayland-only)

@@ -859,6 +859,7 @@ dependencies = [
  "quinn-proto",
  "quinn-udp",
  "rcgen",
+ "ring",
  "rustls",
  "time",
  "tokio",

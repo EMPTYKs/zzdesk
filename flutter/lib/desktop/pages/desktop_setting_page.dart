@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:zzdesk/common.dart';
 import 'package:zzdesk/common/relay_fallback_delay.dart';
+import 'package:zzdesk/common/zzlink_appflow_option.dart';
 import 'package:zzdesk/common/widgets/audio_input.dart';
 import 'package:zzdesk/common/widgets/brand_icon.dart';
 import 'package:zzdesk/common/widgets/app_design.dart';
@@ -480,6 +481,7 @@ class _GeneralState extends State<_General> {
         if (!isWeb) record(context),
         if (!isWeb) WaylandCard(),
         other(),
+        if (!isWeb) zzlinkSettings(),
         if (!bind.isIncomingOnly()) keyboardShortcuts(),
       ],
     ).marginOnly(bottom: _kListViewBottomMargin);
@@ -609,15 +611,6 @@ class _GeneralState extends State<_General> {
         ),
       if (!isWeb && !outgoingOnly)
         _OptionCheckBox(context, 'Adaptive bitrate', kOptionEnableAbr),
-      if (!isWeb && !outgoingOnly)
-        Tooltip(
-          message: translate('Responsive weak-network mode tip'),
-          child: _OptionCheckBox(
-            context,
-            'Responsive weak-network mode (Experimental)',
-            kOptionAllowZzlinkResponsiveQos,
-          ),
-        ),
       if (!isWeb) wallpaper(),
       if (!isWeb && !incomingOnly) ...[
         _OptionCheckBox(
@@ -776,6 +769,61 @@ class _GeneralState extends State<_General> {
       ));
     }
     return _Card(title: 'Other', children: children);
+  }
+
+  // A presentation-only grouping. Keep every option's original role,
+  // feature-capability, prerequisite, storage and managed-policy checks.
+  Widget zzlinkSettings() {
+    final incomingOnly = bind.isIncomingOnly();
+    final outgoingOnly = bind.isOutgoingOnly();
+    final children = <Widget>[
+      if (!isWeb && !incomingOnly &&
+          (mainGetLocalBoolOptionSync(kOptionEnableUdpPunch) ||
+              mainGetLocalBoolOptionSync(kOptionEnableIpv6Punch) ||
+              (mainGetLocalBoolOptionSync(kOptionEnableWebrtc) &&
+                  mainGetLocalBoolOptionSync(kOptionEnableTcpPunch))))
+        _OptionCheckBox(
+          context,
+          zzlinkSchedulerLabel,
+          kOptionAllowZzlink,
+          isServer: false,
+        ),
+      if (!isWeb && !incomingOnly &&
+          bind.mainGetBuildinOption(key: 'zzlink-quic-build-capability') == 'Y' &&
+          mainGetBoolOptionSync(kOptionAllowZzlinkMigration))
+        _OptionCheckBox(
+          context,
+          'QUIC direct (experimental)',
+          kOptionAllowZzlinkQuic,
+          isServer: true,
+          update: (_) => setState(() {}),
+        ),
+      if (!isWeb && !incomingOnly &&
+          canShowZzlinkAppflow(
+            nativeCapability: bind.mainGetBuildinOption(
+                key: 'zzlink-appflow-build-capability'),
+            migration: mainGetBoolOptionSync(kOptionAllowZzlinkMigration),
+            quic: mainGetBoolOptionSync(kOptionAllowZzlinkQuic),
+          ))
+        _OptionCheckBox(
+          context,
+          zzlinkAppflowLabel,
+          kOptionAllowZzlinkAppflow,
+          isServer: true,
+        ),
+      if (!isWeb && !outgoingOnly)
+        Tooltip(
+          message: translate('Responsive weak-network mode tip'),
+          child: _OptionCheckBox(
+            context,
+            'Responsive weak-network mode (Experimental)',
+            kOptionAllowZzlinkResponsiveQos,
+          ),
+        ),
+    ];
+    return children.isEmpty
+        ? const SizedBox.shrink()
+        : _Card(title: zzlinkSettingsTitle, children: children);
   }
 
   Widget wallpaper() {
@@ -1009,22 +1057,14 @@ class _GeneralState extends State<_General> {
         update: (_) => setState(() {}),
       ),
       if (!isWeb &&
-          (mainGetLocalBoolOptionSync(kOptionEnableUdpPunch) ||
-              mainGetLocalBoolOptionSync(kOptionEnableIpv6Punch) ||
-              (mainGetLocalBoolOptionSync(kOptionEnableWebrtc) &&
-                  mainGetLocalBoolOptionSync(kOptionEnableTcpPunch))))
-        _OptionCheckBox(
-          context,
-          'ZZLink (Experimental)',
-          kOptionAllowZzlink,
-          isServer: false,
-        ),
-      if (!isWeb && mainGetLocalBoolOptionSync(kOptionEnableWebrtc))
+          (mainGetLocalBoolOptionSync(kOptionEnableWebrtc) ||
+              bind.mainGetBuildinOption(key: 'zzlink-quic-build-capability') == 'Y'))
         _OptionCheckBox(
           context,
           'Relay to direct handover (experimental)',
           kOptionAllowZzlinkMigration,
           isServer: true,
+          update: (_) => setState(() {}),
         ),
       () {
         final enabled = mainGetLocalBoolOptionSync(kOptionEnableUdpPunch) ||

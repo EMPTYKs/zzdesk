@@ -546,3 +546,24 @@ fn call_document_storage(request: &str) -> hbb_common::ResultType<String> {
     }
     Ok(result?)
 }
+
+// Local application helper for explicit per-socket QUIC network binding and
+// DNS. No process-wide binding, no network permission changes.
+pub fn quic_network_request(request:&str)->hbb_common::ResultType<String>{
+    use hbb_common::anyhow::anyhow;
+    let context=APPLICATION_CONTEXT.read().unwrap().clone()
+        .ok_or_else(||anyhow!("Android application context unavailable"))?;
+    let jvm=JVM.read().unwrap();
+    let jvm=jvm.as_ref().ok_or_else(||anyhow!("Android VM unavailable"))?;
+    let mut env=jvm.attach_current_thread_as_daemon()?;
+    let result=env.with_local_frame(4,|env|->JniResult<String>{
+        let request=env.new_string(request)?;
+        let value=env.call_method(&context,"rustQuicNetwork",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            &[JValue::Object(&JObject::from(request))])?.l()?;
+        let text=JString::from(value);let text=env.get_string(&text)?;
+        Ok(text.into())
+    });
+    if result.is_err()&&env.exception_check()?{env.exception_clear()?;}
+    Ok(result?)
+}

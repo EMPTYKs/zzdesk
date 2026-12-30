@@ -110,6 +110,8 @@ pub struct Remote<T: InvokeUiSession> {
     trusted_device: crate::trusted_devices::client::Session,
     zzlink_bridge:Option<crate::zzlink::virtual_stream::BridgeHandle>,
     zzlink_owner:Option<crate::zzlink::owner_control::ControllerOwner>,
+    #[cfg(feature="zzlink-quic-experimental")]
+    zzlink_flow:Option<crate::zzlink::OwnerFlow>,
     zzlink_endpoint:Option<(String,String,String)>,
 }
 
@@ -169,6 +171,7 @@ impl<T: InvokeUiSession> Remote<T> {
             trusted_device: Default::default(),
             zzlink_bridge:None,
             zzlink_owner:None,
+            #[cfg(feature="zzlink-quic-experimental")] zzlink_flow:None,
             zzlink_endpoint:None,
         }
     }
@@ -176,6 +179,7 @@ impl<T: InvokeUiSession> Remote<T> {
     pub async fn io_loop(&mut self, key: &str, token: &str, round: u32) {
         self.zzlink_bridge.take();
         self.zzlink_owner.take();
+        #[cfg(feature="zzlink-quic-experimental")] self.zzlink_flow.take();
         self.zzlink_endpoint.take();
         // A reconnect reuses the session, and desktop hosts announce keyboard permission only
         // when it is off: a revoke from the previous connection must not outlive it.
@@ -213,6 +217,7 @@ impl<T: InvokeUiSession> Remote<T> {
             ConnType::default()
         };
 
+        let initial_started=Instant::now();
         match Client::start(
             &self.handler.get_id(),
             key,
@@ -223,6 +228,7 @@ impl<T: InvokeUiSession> Remote<T> {
         .await
         {
             Ok(((mut peer, direct, pk, kcp, stream_type,zzlink_bridge), (feedback, rendezvous_server))) => {
+                let initial_elapsed_ms=initial_started.elapsed().as_millis();
                 self.zzlink_bridge=zzlink_bridge;
                 log::info!("ZZLink migration: application bridge negotiated={}",self.zzlink_bridge.is_some());
                 if self.zzlink_bridge.is_some(){
@@ -274,6 +280,12 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                     self.handle_disconnected(round);
                     return;
+                }
+                // Final selected application transport, not an earlier losing
+                // physical contender's provisional connection result. No ID/IP.
+                if conn_type==ConnType::DEFAULT_CONN {
+                    log::info!("ZZLink initial selected transport={} direct={} secured={} elapsed_ms={}",
+                        stream_type,direct,is_secured,initial_elapsed_ms);
                 }
                 self.handler.update_direct(Some(direct));
                 if conn_type == ConnType::DEFAULT_CONN || conn_type == ConnType::VIEW_CAMERA {
@@ -337,6 +349,10 @@ impl<T: InvokeUiSession> Remote<T> {
                                         if !self.handle_msg_from_peer(bytes, &mut peer).await {
                                             break
                                         }
+                                        #[cfg(feature="zzlink-quic-experimental")]
+                                        if let Err(e)=self.accept_and_drive_appflow(&mut peer).await{
+                                            self.handler.on_establish_connection_error(e.to_string());break;
+                                        }
                                     }
                                 }
                             } else {
@@ -378,14 +394,18 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         _ = status_timer.tick() => {
+                            #[cfg(feature="zzlink-quic-experimental")]
+                            if let Err(e)=self.poll_owner_appflow(&mut peer).await{
+                                self.handler.on_establish_connection_error(e.to_string());break;
+                            }
                             if let Some(bridge)=self.zzlink_bridge.as_ref(){
-                                if let Ok(Some((route,ipv6)))=time::timeout(Duration::from_millis(100),bridge.confirmed_route_details()).await{
+                                if let Ok(Some((route,ipv6,quic)))=time::timeout(Duration::from_millis(100),bridge.confirmed_route_details()).await{
                                     let now_direct=route==crate::zzlink::virtual_stream::Route::Direct;
                                     if now_direct!=reported_direct{
                                         reported_direct=now_direct;
-                                        log::info!("ZZLink migration: confirmed route={}",if now_direct{"WebRTC direct"}else{"relay fallback"});
+                                        log::info!("ZZLink migration: confirmed route={}",if now_direct{if quic{"QUIC direct"}else{"WebRTC direct"}}else{"relay fallback"});
                                         self.handler.update_direct(Some(now_direct));
-                                        self.handler.update_connection_route(is_secured,now_direct,if now_direct{if ipv6{"WebRTC/IPv6"}else{"WebRTC"}}else{stream_type});
+                                        self.handler.update_connection_route(is_secured,now_direct,if now_direct{if quic{"QUIC"}else if ipv6{"WebRTC/IPv6"}else{"WebRTC"}}else{stream_type});
                                     }
                                 }
                             }
@@ -1727,8 +1747,36 @@ impl<T: InvokeUiSession> Remote<T> {
         return false;
     }
 
+    #[cfg(feature="zzlink-quic-experimental")]
+    async fn accept_and_drive_appflow(&mut self,peer:&mut Stream)->hbb_common::ResultType<()>{
+        peer.accept_appflow_message().await?;
+        if let Some(flow)=self.zzlink_flow.as_mut(){if flow.pending(){flow.drive(peer).await?;}}
+        Ok(())
+    }
+    #[cfg(feature="zzlink-quic-experimental")]
+    async fn poll_owner_appflow(&mut self,peer:&mut Stream)->hbb_common::ResultType<()>{
+        if !self.is_connected||!peer.is_secured(){return Ok(());}
+        if self.zzlink_flow.is_none(){
+            if let (Some(owner),Some(bridge))=(self.zzlink_owner.as_ref(),self.zzlink_bridge.as_ref()){
+                if let Some(context)=owner.appflow_context(){
+                    self.zzlink_flow=crate::zzlink::OwnerFlow::controller_begin(peer,bridge.clone(),context).await?;
+                }
+            }
+        }
+        if let Some(flow)=self.zzlink_flow.as_mut(){if flow.pending(){flow.drive(peer).await?;}}
+        Ok(())
+    }
     async fn handle_msg_from_peer(&mut self, data: &[u8], peer: &mut Stream) -> bool {
         if let Ok(msg_in) = Message::parse_from_bytes(&data) {
+            #[cfg(feature="zzlink-quic-experimental")]
+            if let Some(wire)=crate::zzlink::appflow_wire_from_message(&msg_in){
+                if self.is_connected&&peer.is_secured()&&self.zzlink_bridge.is_some(){
+                    if let Some(flow)=self.zzlink_flow.as_mut(){
+                        if let Err(e)=flow.on_wire(wire){log::warn!("ZZLink appflow controller activation: {}",e);return false;}
+                    }
+                }
+                return true;
+            }
             match msg_in.union {
                 Some(message::Union::VideoFrame(vf)) => {
                     if !self.first_frame {
@@ -1860,7 +1908,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         self.is_connected = true;
                         if self.zzlink_owner.is_none() && self.zzlink_bridge.is_some()
                             && self.handler.is_default() && peer.is_secured()
-                            && crate::zzlink::bootstrap::controller_available()
+                            && crate::zzlink::bootstrap::controller_owner_available()
                         {
                             let (owner,hello)=crate::zzlink::owner_control::ControllerOwner::begin();
                             if peer.send(&hello).await.is_ok(){
@@ -2332,11 +2380,13 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(misc::Union::ZzlinkOwnerControl(data))=>{
                         if self.is_connected && peer.is_secured() && self.zzlink_bridge.is_some() {
                             if let Some(owner)=self.zzlink_owner.as_mut(){
+                                #[cfg(feature="zzlink-quic-experimental")]
+                                if owner.receive_quic_answer(&data){return true;}
                                 if owner.welcome(&data).is_ok(){
                                     if let (Some((host,key,target)),Some(bridge))=(self.zzlink_endpoint.clone(),self.zzlink_bridge.clone()){
                                         let duration=crate::rtc_signaling::requested_attempt_ms(false,Client::relay_fallback_delay_ms());
                                         log::info!("ZZLink migration: owner welcome accepted; scheduling persistent rate-limited background candidates");
-                                        if owner.start_candidate(host,key,target,bridge,duration).is_err(){
+                                        if owner.start_candidate(host,key,target,bridge,duration,self.sender.clone()).is_err(){
                                             log::info!("ZZLink migration: background candidate could not be started");
                                         }
                                     }

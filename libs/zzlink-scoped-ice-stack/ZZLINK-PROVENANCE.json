@@ -1,0 +1,17 @@
+{
+  "upstream": "https://github.com/rustdesk-org/webrtc",
+  "rev": "e4e17990ea8342192d7164d3a8cadc48ef083d5b",
+  "identical_files": 253,
+  "modified_files": [
+    "util/src/vnet/net.rs"
+  ],
+  "additional_files": [
+    "util/ZZLINK-PATCH-NOTES.md",
+    "util/src/vnet/net/scoped_network_test.rs"
+  ],
+  "sha256": {
+    "util/src/vnet/net.rs": "f441c83b602048d222513aca533dda1b1a661cd27bd5298d2965b8e74bbc9c85",
+    "util/ZZLINK-PATCH-NOTES.md": "3e86aeeacff71b9fffcd869a73e64f0ef5fdb9c31c3859002374ed61512e8932",
+    "util/src/vnet/net/scoped_network_test.rs": "0d14090ba467477be8fb8f9227253bbbd097b8e304093380f9ee34e02ca24ebc"
+  }
+}

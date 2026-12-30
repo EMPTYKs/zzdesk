@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:zzdesk/common/widgets/app_design.dart';
+import 'package:zzdesk/common/zzlink_appflow_option.dart';
 import 'package:zzdesk/common/widgets/default_server_override.dart';
 import 'package:zzdesk/common/widgets/setting_widgets.dart';
 import 'package:zzdesk/common/widgets/brand_icon.dart';
@@ -470,26 +471,6 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                 });
               },
       ),
-      if (isAndroid && !outgoingOnly)
-        SettingsTile.switchTile(
-          title: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(translate('Responsive weak-network mode (Experimental)')),
-              Text(
-                translate('Responsive weak-network mode tip'),
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
-          ),
-          initialValue: mainGetBoolOptionSync(kOptionAllowZzlinkResponsiveQos),
-          onToggle: isOptionFixed(kOptionAllowZzlinkResponsiveQos)
-              ? null
-              : (v) async {
-                  await mainSetBoolOption(kOptionAllowZzlinkResponsiveQos, v);
-                  if (mounted) setState(() {});
-                },
-        ),
       SettingsTile.switchTile(
         title: Text(translate('Enable recording session')),
         initialValue: _enableRecordSession,
@@ -750,6 +731,74 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     final disabledSettings = bind.isDisableSettings();
     final hideSecuritySettings =
         bind.mainGetBuildinOption(key: kOptionHideSecuritySetting) == 'Y';
+    // Preserve the original controlled-host security visibility for QoS and
+    // outgoing/local visibility for the other native options.
+    final zzlinkTiles = <AbstractSettingsTile>[
+      if (!incomingOnly &&
+          (_enableUdpPunch ||
+              _enableIpv6Punch ||
+              (_enableWebrtc && _enableTcpPunch)))
+        SettingsTile.switchTile(
+          title: Text(translate(zzlinkSchedulerLabel)),
+          initialValue: mainGetLocalBoolOptionSync(kOptionAllowZzlink),
+          onToggle: isOptionFixed(kOptionAllowZzlink)
+              ? null
+              : (v) async {
+                  await mainSetLocalBoolOption(kOptionAllowZzlink, v);
+                  if (mounted) setState(() {});
+                },
+        ),
+      if (!incomingOnly &&
+          bind.mainGetBuildinOption(key: 'zzlink-quic-build-capability') == 'Y' &&
+          mainGetBoolOptionSync(kOptionAllowZzlinkMigration))
+        SettingsTile.switchTile(
+          title: Text(translate('QUIC direct (experimental)')),
+          initialValue: mainGetBoolOptionSync(kOptionAllowZzlinkQuic),
+          onToggle: isOptionFixed(kOptionAllowZzlinkQuic)
+              ? null
+              : (v) async {
+                  await mainSetBoolOption(kOptionAllowZzlinkQuic, v);
+                  if (mounted) setState(() {});
+                },
+        ),
+      if (!incomingOnly &&
+          canShowZzlinkAppflow(
+            nativeCapability: bind.mainGetBuildinOption(
+                key: 'zzlink-appflow-build-capability'),
+            migration: mainGetBoolOptionSync(kOptionAllowZzlinkMigration),
+            quic: mainGetBoolOptionSync(kOptionAllowZzlinkQuic),
+          ))
+        SettingsTile.switchTile(
+          title: Text(translate(zzlinkAppflowLabel)),
+          initialValue: mainGetBoolOptionSync(kOptionAllowZzlinkAppflow),
+          onToggle: isOptionFixed(kOptionAllowZzlinkAppflow)
+              ? null
+              : (v) async {
+                  await mainSetBoolOption(kOptionAllowZzlinkAppflow, v);
+                  if (mounted) setState(() {});
+                },
+        ),
+      if (isAndroid && !disabledSettings && !outgoingOnly && !hideSecuritySettings)
+        SettingsTile.switchTile(
+          title: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(translate('Responsive weak-network mode (Experimental)')),
+              Text(
+                translate('Responsive weak-network mode tip'),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+          ),
+          initialValue: mainGetBoolOptionSync(kOptionAllowZzlinkResponsiveQos),
+          onToggle: isOptionFixed(kOptionAllowZzlinkResponsiveQos)
+              ? null
+              : (v) async {
+                  await mainSetBoolOption(kOptionAllowZzlinkResponsiveQos, v);
+                  if (mounted) setState(() {});
+                },
+        ),
+    ];
     final nativeTitle = mobileIosLargeTitleEnabled(context);
     final settings = SettingsList(
       contentPadding: const EdgeInsets.fromLTRB(
@@ -893,20 +942,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                         },
                 ),
               if (!incomingOnly &&
-                  (_enableUdpPunch ||
-                      _enableIpv6Punch ||
-                      (_enableWebrtc && _enableTcpPunch)))
-                SettingsTile.switchTile(
-                  title: Text(translate('ZZLink (Experimental)')),
-                  initialValue: mainGetLocalBoolOptionSync(kOptionAllowZzlink),
-                  onToggle: isOptionFixed(kOptionAllowZzlink)
-                      ? null
-                      : (v) async {
-                          await mainSetLocalBoolOption(kOptionAllowZzlink, v);
-                          if (mounted) setState(() {});
-                        },
-                ),
-              if (!incomingOnly && _enableWebrtc)
+                  (_enableWebrtc ||
+                      bind.mainGetBuildinOption(key: 'zzlink-quic-build-capability') == 'Y'))
                 SettingsTile.switchTile(
                   title: Text(translate('Relay to direct handover (experimental)')),
                   initialValue: mainGetBoolOptionSync(kOptionAllowZzlinkMigration),
@@ -986,6 +1023,10 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                   },
                 ),
             ]),
+        if (zzlinkTiles.isNotEmpty)
+          BrandMobileSettingsSection(
+              title: Text(translate(zzlinkSettingsTitle)),
+              tiles: zzlinkTiles),
         if (isAndroid)
           BrandMobileSettingsSection(
               title: Text(translate('Hardware Codec')),

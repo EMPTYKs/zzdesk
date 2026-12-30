@@ -29,11 +29,18 @@ const CAP_DURATION:u64=2;
 // Kept separate from ordinary RTC. Existing entry points request only
 // CAP_DURATION. Handover is not advertised until the owner bridge is wired.
 const CAP_HANDOVER:u64=4;
+const CAP_INITIAL_QUIC:u64=8;
+#[cfg(feature="zzlink-ice-quic-experimental")]
+#[path="rtc_initial_quic.rs"]
+mod initial_quic;
+#[cfg(feature="zzlink-ice-quic-experimental")]
+pub(crate) use initial_quic::{InitialQuicSignal,connect_initial_quic,initial_quic_listener,initial_quic_available,race_initial_quic};
 const HANDOVER_MAGIC:&[u8;4]=b"ZZL1";
 const HANDOVER_LEN:usize=4+4+32;
 fn valid_requested_capability(caps:u64)->bool {
-    caps & !(CAP_DURATION|CAP_HANDOVER)==0
-        && (caps & CAP_HANDOVER==0 || caps & CAP_DURATION!=0)
+    caps & !(CAP_DURATION|CAP_HANDOVER|CAP_INITIAL_QUIC)==0
+        && (caps & (CAP_HANDOVER|CAP_INITIAL_QUIC)==0 || caps & CAP_DURATION!=0)
+        && (caps & CAP_INITIAL_QUIC==0 || cfg!(feature="zzlink-ice-quic-experimental") && caps & CAP_HANDOVER==0)
 }
 #[allow(dead_code)]
 fn handover_payload(route_hint:&[u8;32], requested_ms:u64)->ResultType<Bytes> {
@@ -469,7 +476,7 @@ impl Session {
         target: Option<&str>,
         open_nonce: Option<&Bytes>,
     ) -> ResultType<Self> {
-        Self::invite_for_purpose(ch,m,target,open_nonce,None)
+        Self::invite_for_purpose(ch,m,target,open_nonce,None,false)
     }
 
     /// The caller supplies a hint belonging to a live authorized owner. A
@@ -479,13 +486,13 @@ impl Session {
         ch:&Channel,m:&RtcControl,target:Option<&str>,open_nonce:Option<&Bytes>,
         expected_route_hint:&[u8;32],
     )->ResultType<HandoverInvitation>{
-        let session=Self::invite_for_purpose(ch,m,target,open_nonce,Some(expected_route_hint))?;
+        let session=Self::invite_for_purpose(ch,m,target,open_nonce,Some(expected_route_hint),false)?;
         Ok(HandoverInvitation { session, route_hint:*expected_route_hint })
     }
 
     fn invite_for_purpose(
         ch:&Channel,m:&RtcControl,target:Option<&str>,open_nonce:Option<&Bytes>,
-        expected_route_hint:Option<&[u8;32]>,
+        expected_route_hint:Option<&[u8;32]>,expected_initial:bool,
     )->ResultType<Self>{
         if m.kind != INVITE
             || m.role != ch.role
@@ -514,7 +521,15 @@ impl Session {
             bail!("RTC invitation peer identity mismatch");
         }
         let max_requested=(ch.role==CONTROLLER).then_some(ch.requested_open_ms);
-        let attempt_ms=if let Some(hint)=expected_route_hint {
+        let attempt_ms=if expected_initial{
+            if ch.capabilities&(CAP_DURATION|CAP_INITIAL_QUIC)!=(CAP_DURATION|CAP_INITIAL_QUIC)
+                || m.payload.len()!=8 || !m.payload.starts_with(b"ZZQI") || expected_route_hint.is_some(){
+                bail!("initial QUIC signed invitation purpose mismatch");
+            }
+            let ms=u32::from_be_bytes(m.payload[4..].try_into()?) as u64;
+            if !(ATTEMPT_MS..=30_000).contains(&ms)||max_requested.is_some_and(|max|ms>max){bail!("invalid initial QUIC duration");}
+            ms
+        }else if let Some(hint)=expected_route_hint {
             handover_attempt_ms(&m.payload,ch.capabilities,hint,max_requested)?
         } else {
             // The regular login path never accepts a handover invitation even
@@ -685,6 +700,7 @@ struct RtcIceDiagnostics {
     controller:bool,local:IceCandidateCounts,remote:IceCandidateCounts,
     local_sent:u32,remote_added:u32,local_complete:bool,signed_sdp_ready:bool,verified_direct:bool,
     preferred_local_class:Option<hbb_common::webrtc::DirectIceClass>,ranked_local_batches:u32,
+    selected_local_class:Option<hbb_common::webrtc::DirectIceClass>,
     adaptive:Option<adaptive::Attempt>,
     current_nat_sample:Option<hbb_common::webrtc::NatMappingSample>,
     // Evidence is scoped to one owner attempt; no persistent peer history.
@@ -879,6 +895,7 @@ async fn negotiate_profile(
                 let (addr,class)=guard.stream().selected_direct_route().await.ok_or_else(||anyhow!("RTC nominated peer address unavailable"))?;
                 if !valid_candidate_addr(addr){bail!("unsafe RTC nominated address");}
                 diagnostics.verified_direct=true;
+                diagnostics.selected_local_class=Some(class);
                 if !host_only{candidate_quality::remember(history_key,class);}
                 return Ok(guard.adopt());
             }

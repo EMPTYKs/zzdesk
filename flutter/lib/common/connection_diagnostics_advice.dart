@@ -15,6 +15,7 @@ class ConnectionDiagnosticsAdvice {
     'UDP',
     'UDP/KCP',
     'IPv6',
+    'QUIC',
     'WebRTC',
     'WebRTC/IPv6',
     'WebSocket',

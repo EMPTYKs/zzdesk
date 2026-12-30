@@ -854,6 +854,10 @@ impl Client {
         let rtc_target = authenticated_rtc_eligible(crate::get_webrtc_requested(),normal_context,
             interface.is_policy_relay(),Config::is_proxy(),config::is_incoming_only()).then(||
                 (rendezvous_server.clone(), key.to_owned(), peer.to_owned()));
+        #[cfg(feature="zzlink-ice-quic-experimental")]
+        let initial_quic_target=authenticated_rtc_eligible(crate::rtc_signaling::initial_quic_available(),normal_context,
+            interface.is_policy_relay(),Config::is_proxy(),config::is_incoming_only()).then(||
+                (rendezvous_server.clone(),key.to_owned(),peer.to_owned()));
         let has_webrtc_offerer = webrtc_offerer.is_some();
         let legacy_owner = legacy_owns_relay(interface.is_force_relay(), try_udp,
             has_webrtc_offerer, tcp_punch_allowed());
@@ -939,6 +943,7 @@ impl Client {
                 udp_deadline.into_iter().chain(ipv6_deadline).collect(),
             ).await
         };
+        let existing=async {
         let Some((host, rtc_key, rtc_peer)) = rtc_target else {return native.await;};
         let sole_rtc=!crate::get_tcp_punch_enabled() && !crate::get_udp_punch_enabled()
             && !crate::get_ipv6_punch_enabled();
@@ -959,7 +964,17 @@ impl Client {
             return crate::zzlink::race_mixed(native, rtc, ready, grace_ms, |v| v.0.1).await;
         }
         race_authenticated_rtc(native,rtc,ready,sole_rtc,grace_ms,|v|v.0.1).await
-
+        };
+        #[cfg(feature="zzlink-ice-quic-experimental")]
+        if let Some((host,key,peer))=initial_quic_target {
+            let quic=async move{
+                let (conn,pk)=crate::rtc_signaling::connect_initial_quic(&host,&key,&peer).await?;
+                log::info!("Authenticated independent initial QUIC direct connection established");
+                Ok(((conn,true,pk,None,"QUIC",None),(0,String::new()),true))
+            };
+            return crate::rtc_signaling::race_initial_quic(existing,quic).await;
+        }
+        existing.await
     }
 
     fn is_expected_webrtc_ice_candidate(ice: &IceCandidate, session_key: &str) -> bool {
@@ -2079,10 +2094,26 @@ impl Client {
     }
 
     fn handover_eligible(interface:&impl Interface,conn_type:ConnType,token:&str,direct:bool,direct_only:bool,conn:&Stream)->bool {
-        crate::zzlink::bootstrap::controller_available()
+        let eligible = crate::zzlink::bootstrap::controller_owner_available()
             && conn_type==ConnType::DEFAULT_CONN && token.is_empty() && !direct && !direct_only
             && !conn.is_webrtc() && !interface.is_policy_relay() && !Config::is_proxy()
-            && interface.get_switch_code().is_empty() && interface.get_lch().read().unwrap().other_server.is_none()
+            && interface.get_switch_code().is_empty() && interface.get_lch().read().unwrap().other_server.is_none();
+        // Diagnose the exact mobile eligibility predicates without exposing IDs,
+        // endpoints, tokens, passwords, or any configuration value. This is not
+        // a policy override; the original short-circuit decision is unchanged.
+        #[cfg(target_os="android")]
+        if !eligible && !direct && !conn.is_webrtc() {
+            log::info!("ZZLink Android eligibility: migration={} quic_requested={} quic_compiled={} webrtc_requested={} owner_available={} normal_session={} token_present={} direct_only={} policy_relay={} proxy={} switch_code_present={} other_server={}",
+                crate::zzlink::bootstrap::production_available(),
+                crate::ui_interface::get_option(base::config::keys::OPTION_ALLOW_ZZLINK_QUIC_EXPERIMENTAL)=="Y",
+                cfg!(feature="zzlink-quic-experimental"),
+                crate::get_webrtc_requested(),
+                crate::zzlink::bootstrap::controller_owner_available(),
+                conn_type==ConnType::DEFAULT_CONN,!token.is_empty(),direct_only,
+                interface.is_policy_relay(),Config::is_proxy(),!interface.get_switch_code().is_empty(),
+                interface.get_lch().read().unwrap().other_server.is_some());
+        }
+        eligible
     }
     fn wrap_handover(conn:Stream,prepared:Option<crate::zzlink::bootstrap::Prepared>)->ResultType<(Stream,Option<crate::zzlink::virtual_stream::BridgeHandle>)>{
         match prepared {

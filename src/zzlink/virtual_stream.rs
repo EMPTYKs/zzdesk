@@ -19,6 +19,15 @@ use hbb_common::{
 };
 use std::{collections::BTreeMap, io, pin::Pin, task::{Context, Poll},sync::{Arc,atomic::{AtomicBool,Ordering}}};
 
+#[cfg(feature="zzlink-quic-experimental")]
+#[path="quic_recovery.rs"]
+mod quic_recovery;
+#[cfg(feature="zzlink-quic-experimental")]
+#[path="quic_appflow_bridge.rs"]
+mod appflow_bridge;
+#[cfg(feature="zzlink-quic-experimental")]
+use super::quic_candidate::appflow_v4::{Class as FlowClass,adapter::{Path as FlowPath,RoutePermit,carrier_identity,is_carrier},runtime::CarrierBridge};
+
 const DOMAIN: &[u8] = b"ZZLink/VirtualStream/v1\0";
 const HEAD: usize = DOMAIN.len() + 32 + 8 + 1 + 8 + 4;
 const CHUNK: usize = 8 * 1024;
@@ -78,18 +87,47 @@ const KEEPALIVE:u8=9;
 const PROBE:u8=10;
 const PONG:u8=11;
 const REJECT:u8=12;
+#[cfg(feature="zzlink-quic-experimental")]
+const Q_PING:u8=13;
+#[cfg(feature="zzlink-quic-experimental")]
+const Q_PONG:u8=14;
+fn control_shape(code:u8,seq:u64)->bool{
+    #[cfg(feature="zzlink-quic-experimental")]
+    if matches!(code,Q_PING|Q_PONG){return seq!=0;}
+    (READY..=REJECT).contains(&code)&&seq==0
+}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Phase{Idle,Prepared(u64,Route),Committing(u64,Route)}
 struct Coordination {
     leader:bool,enforce_options:bool,phase:Phase,phase_since:Instant,
-    ready_sent:bool,peer_ready:bool,attempted:bool,fallback:bool,fallback_sent:bool,
+    ready_sent_epoch:u64,peer_ready_epoch:u64,attempted:bool,fallback:bool,fallback_sent:bool,
     confirmed:Route,last_direct_rx:Instant,last_direct_ping:Instant,last_relay_ping:Instant,
+    #[cfg(feature="zzlink-quic-experimental")]
+    quic_quality:super::quic_quality::Quality,
+    #[cfg(feature="zzlink-quic-experimental")]
+    quic_report:(Instant,usize,usize),
+    #[cfg(feature="zzlink-quic-experimental")]
+    quic_ack_progress:quic_recovery::AckProgress,
+    #[cfg(feature="zzlink-quic-experimental")]
+    quic_phase_retry:quic_recovery::ControlRetry,
+    #[cfg(feature="zzlink-quic-experimental")]
+    quic_fallback_retry:quic_recovery::ControlRetry,
 }
 impl Coordination{
     fn new(leader:bool)->Self{
         let now=Instant::now();
-        Self{leader,enforce_options:false,phase:Phase::Idle,phase_since:now,ready_sent:false,peer_ready:false,attempted:false,
-            fallback:false,fallback_sent:false,confirmed:Route::Relay,last_direct_rx:now,last_direct_ping:now,last_relay_ping:now}
+        Self{leader,enforce_options:false,phase:Phase::Idle,phase_since:now,ready_sent_epoch:0,peer_ready_epoch:0,attempted:false,
+            fallback:false,fallback_sent:false,confirmed:Route::Relay,last_direct_rx:now,last_direct_ping:now,last_relay_ping:now,
+            #[cfg(feature="zzlink-quic-experimental")]
+            quic_quality:super::quic_quality::Quality::new(now),
+            #[cfg(feature="zzlink-quic-experimental")]
+            quic_report:(now,0,0),
+            #[cfg(feature="zzlink-quic-experimental")]
+            quic_ack_progress:quic_recovery::AckProgress::default(),
+            #[cfg(feature="zzlink-quic-experimental")]
+            quic_phase_retry:quic_recovery::ControlRetry::default(),
+            #[cfg(feature="zzlink-quic-experimental")]
+            quic_fallback_retry:quic_recovery::ControlRetry::default()}
     }
 }
 
@@ -106,7 +144,7 @@ impl Packet {
             Payload::Data(data) if !data.is_empty() && data.len() <= CHUNK => (1u8, data.as_ref()),
             Payload::Data(_) => bail!("invalid virtual stream chunk"),
             Payload::Ack => (2u8, b"".as_slice()),
-            Payload::Control(code) if (READY..=REJECT).contains(code) && self.seq==0 => (3u8,std::slice::from_ref(code)),
+            Payload::Control(code) if control_shape(*code,self.seq) => (3u8,std::slice::from_ref(code)),
             Payload::Control(_) => bail!("invalid virtual control"),
         };
         let mut out = Vec::with_capacity(HEAD + data.len());
@@ -134,7 +172,7 @@ impl Packet {
         let payload=match kind {
             1 if n>0 && n<=CHUNK => Payload::Data(Bytes::copy_from_slice(input)),
             2 if n==0 => Payload::Ack,
-            3 if n==1 && seq==0 && (READY..=REJECT).contains(&input[0])=>Payload::Control(input[0]),
+            3 if n==1 && control_shape(input[0],seq)=>Payload::Control(input[0]),
             _ => bail!("invalid virtual stream packet"),
         };
         Ok(Self{epoch,seq,payload})
@@ -152,9 +190,17 @@ struct Snapshot {
     active: Route,
     confirmed:Option<Route>,
     direct_ipv6:bool,
+    direct_quic:bool,
+    #[cfg(feature="zzlink-quic-experimental")]
+    direct_appflow:bool,
+    #[cfg(all(test,feature="zzlink-quic-experimental"))]
+    appflow_file_queue:usize,
+    #[cfg(feature="zzlink-quic-experimental")]
+    quic_quality:(u64,u64),
     epoch: u64,
     relay_alive: bool,
     direct_alive: bool,
+    can_attach:bool,
     pending_frames: usize,
     pending_bytes: usize,
     incoming_frames: usize,
@@ -168,18 +214,27 @@ struct Snapshot {
 enum Command {
     // Test controller represents the verified control-plane permit. No
     // automatic fallback to another peer, unauthorized lane, or future epoch.
-    Attach(Stream,bool,oneshot::Sender<ResultType<()>>),
+    Attach(Stream,bool,bool,oneshot::Sender<ResultType<()>>),
     Prepare(Route,u64,oneshot::Sender<ResultType<()>>),
     Activate(u64,oneshot::Sender<ResultType<()>>),
     DropLane(Route,oneshot::Sender<()>),
     HoldAcks(bool,oneshot::Sender<()>),
     Snapshot(oneshot::Sender<Snapshot>),
+    #[cfg(feature="zzlink-quic-experimental")]
+    AttachAppFlow(RoutePermit,CarrierBridge,oneshot::Sender<ResultType<()>>),
+    #[cfg(all(test,feature="zzlink-quic-experimental"))]
+    HoldAppFlowFile(bool,oneshot::Sender<()>),
 }
 
 #[derive(Clone)]
-pub struct BridgeHandle(mpsc::Sender<Command>,Arc<AtomicBool>);
+pub struct BridgeHandle(mpsc::Sender<Command>,Arc<AtomicBool>,Arc<std::sync::Mutex<Option<SessionId>>>);
 impl BridgeHandle {
-    pub(crate) fn authorize(&self){self.1.store(true,Ordering::Release);}
+    pub(crate) fn authorize(&self,owner:SessionId)->ResultType<()>{
+        if owner==[0;32]{bail!("invalid authorized bridge owner");}
+        let mut binding=self.2.lock().map_err(|_|anyhow!("bridge owner binding unavailable"))?;
+        if binding.is_some_and(|bound|bound!=owner){bail!("bridge owner already bound");}
+        *binding=Some(owner);self.1.store(true,Ordering::Release);Ok(())
+    }
     pub(crate) fn revoke(&self){self.1.store(false,Ordering::Release);}
     pub(crate) fn owner_active(&self)->bool{self.1.load(Ordering::Acquire)&&!self.0.is_closed()}
     pub(crate) async fn confirmed_route(&self)->Option<Route>{
@@ -187,17 +242,47 @@ impl BridgeHandle {
         self.0.send(Command::Snapshot(tx)).await.ok()?;
         rx.await.ok()?.confirmed
     }
-    pub(crate) async fn confirmed_route_details(&self)->Option<(Route,bool)>{
+    #[cfg(feature="zzlink-quic-experimental")]
+    pub(super) async fn quic_route_state(&self)->Option<(Route,u64,bool,bool)>{
+        let (tx,rx)=oneshot::channel();
+        self.0.send(Command::Snapshot(tx)).await.ok()?;
+        let s=rx.await.ok()?;
+        Some((s.confirmed?,s.epoch,s.direct_quic,s.can_attach))
+    }
+    #[cfg(feature="zzlink-quic-experimental")]
+    pub(super) async fn appflow_permit(&self,owner:SessionId)->Option<(RoutePermit,Arc<AtomicBool>)>{
+        if owner==[0;32]||!self.owner_active()||self.2.lock().ok().and_then(|b|*b)!=Some(owner){return None;}
+        let (tx,rx)=oneshot::channel();
+        self.0.send(Command::Snapshot(tx)).await.ok()?;
+        let s=rx.await.ok()?;
+        if s.confirmed!=Some(Route::Direct)||!s.direct_appflow{return None;}
+        Some((RoutePermit::new(owner,s.epoch,FlowPath::Quic),self.1.clone()))
+    }
+    #[cfg(feature="zzlink-quic-experimental")]
+    pub(super) async fn attach_appflow(&self,permit:RoutePermit,channels:CarrierBridge)->ResultType<()>{
+        let (tx,rx)=oneshot::channel();self.0.send(Command::AttachAppFlow(permit,channels,tx)).await?;rx.await??;Ok(())
+    }    #[cfg(all(test,feature="zzlink-quic-experimental"))]
+    async fn fixture_hold_appflow_file(&self,hold:bool){
+        let (tx,rx)=oneshot::channel();self.0.send(Command::HoldAppFlowFile(hold,tx)).await.unwrap();rx.await.unwrap();
+    }    pub(super) async fn can_attach_candidate(&self)->bool{
+        let (tx,rx)=oneshot::channel();
+        if self.0.send(Command::Snapshot(tx)).await.is_err(){return false;}
+        rx.await.map(|s|s.can_attach).unwrap_or(false)
+    }
+    pub(crate) async fn confirmed_route_details(&self)->Option<(Route,bool,bool)>{
         let (tx,rx)=oneshot::channel();
         self.0.send(Command::Snapshot(tx)).await.ok()?;
         let snapshot=rx.await.ok()?;
-        Some((snapshot.confirmed?,snapshot.direct_ipv6))
+        Some((snapshot.confirmed?,snapshot.direct_ipv6,snapshot.direct_quic))
     }
 
     pub(crate) async fn attach(&self, candidate:Stream)->ResultType<()> {
+        self.attach_transport(candidate,false).await
+    }
+    pub(super) async fn attach_transport(&self, candidate:Stream,quic:bool)->ResultType<()> {
         let (tx,rx)=oneshot::channel();
         let ipv6=candidate.webrtc_remote_ipv6().await.unwrap_or(false);
-        self.0.send(Command::Attach(candidate,ipv6,tx)).await?;
+        self.0.send(Command::Attach(candidate,ipv6,quic,tx)).await?;
         rx.await??;
         Ok(())
     }
@@ -231,9 +316,21 @@ impl BridgeHandle {
 }
 
 const LANE_QUEUE:usize=64;
+#[cfg(feature="zzlink-quic-experimental")]
+const CONTROL_QUEUE:usize=32;
+#[cfg(feature="zzlink-quic-experimental")]
+const CONTROL_BURST:usize=8;
 struct Lane {
     tx:mpsc::Sender<Vec<u8>>,
     rx:mpsc::Receiver<Result<BytesMut,io::Error>>,
+    #[cfg(feature="zzlink-quic-experimental")]
+    control_tx:Option<mpsc::Sender<Vec<u8>>>,
+    #[cfg(feature="zzlink-quic-experimental")]
+    control_rx:Option<mpsc::Receiver<Result<BytesMut,io::Error>>>,
+    #[cfg(feature="zzlink-quic-experimental")]
+    control_burst:usize,
+    #[cfg(feature="zzlink-quic-experimental")]
+    appflow:Option<appflow_bridge::ClassLane>,
     task:tokio::task::JoinHandle<()>,
 }
 impl Drop for Lane {
@@ -242,7 +339,7 @@ impl Drop for Lane {
 impl Lane {
     fn spawn(mut stream:Stream)->Self {
         stream.set_send_timeout(SEND_DEADLINE_MS);
-        stream.set_max_packet_length(HEAD+CHUNK+64);
+        stream.set_max_packet_length((HEAD+CHUNK+64).max(24*1024));
         let (tx,mut outbound)=mpsc::channel::<Vec<u8>>(LANE_QUEUE);
         let (inbound,rx)=mpsc::channel(LANE_QUEUE);
         let task=tokio::spawn(async move {
@@ -265,17 +362,117 @@ impl Lane {
                 }
             }
         });
-        Self{tx,rx,task}
+        Self{tx,rx,task,
+            #[cfg(feature="zzlink-quic-experimental")] control_tx:None,
+            #[cfg(feature="zzlink-quic-experimental")] control_rx:None,
+            #[cfg(feature="zzlink-quic-experimental")] control_burst:0,
+            #[cfg(feature="zzlink-quic-experimental")] appflow:None,
+        }
     }
+
+    /// Actual negotiated QUIC v3 has an exporter-bound second stream for
+    /// bridge ACK and control only. Both directions and both classes progress
+    /// independently; if either physical stream fails, close the lane as a
+    /// unit and let the existing authorized route replay recover.
+    #[cfg(feature="zzlink-quic-experimental")]
+    fn spawn_quic(mut stream:Stream)->Self {
+        stream.set_max_packet_length((HEAD+CHUNK+64).max(24*1024));
+        let Stream::Tcp(primary)=&mut stream else{return Self::spawn(stream);};
+        if !primary.is_secured(){return Self::spawn(stream);}
+        let side=super::quic_candidate::take_control_stream(primary);
+        let appflow=super::quic_candidate::take_appflow_streams(primary).map(appflow_bridge::ClassLane::start);
+        let (tx,outbound)=mpsc::channel::<Vec<u8>>(LANE_QUEUE);
+        let (inbound,rx)=mpsc::channel(LANE_QUEUE);
+        if let Some(mut side)=side {
+            // Control record is at most HEAD+one byte before encryption.
+            // Independent bounded channels prevent data-plane queue HOL.
+            side.codec_mut().set_max_packet_length(HEAD+64);
+            let (control_tx,control_outbound)=mpsc::channel::<Vec<u8>>(CONTROL_QUEUE);
+            let (control_inbound,control_rx)=mpsc::channel(CONTROL_QUEUE);
+            let task=tokio::spawn(async move {
+                let Stream::Tcp(primary)=&mut stream else{return;};
+                tokio::select!{
+                    _=Self::drive_quic(primary,outbound,inbound,Some(false))=>{},
+                    _=Self::drive_quic(&mut side,control_outbound,control_inbound,Some(true))=>{},
+                }
+            });
+            hbb_common::log::info!("ZZLink QUIC lane: independently keyed control stream admitted");
+            return Self{tx,rx,task,control_tx:Some(control_tx),control_rx:Some(control_rx),control_burst:0,appflow};
+        }
+        // Legacy owner/2 or a fixture without concrete QUIC transport:
+        // preserve the original single-stream full-duplex wire.
+        let task=tokio::spawn(async move{
+            let Stream::Tcp(primary)=&mut stream else{return;};
+            Self::drive_quic(primary,outbound,inbound,None).await;
+        });
+        Self{tx,rx,task,control_tx:None,control_rx:None,control_burst:0,appflow}
+    }
+
+    #[cfg(feature="zzlink-quic-experimental")]
+    async fn drive_quic(stream:&mut FramedStream,mut outbound:mpsc::Receiver<Vec<u8>>,
+        inbound:mpsc::Sender<Result<BytesMut,io::Error>>,expected_control:Option<bool>){
+        use hbb_common::futures::{SinkExt,StreamExt};
+        let FramedStream(framed,_,Some(key),_)=stream else{return;};
+        let mut outbound_key=key.clone();
+        let mut inbound_key=key.clone();
+        let (mut sink,mut source)=framed.split();
+        let send=async {
+            while let Some(data)=outbound.recv().await {
+                if expected_control.is_some_and(|v|transport_control_class(&data)!=Some(v)){
+                    hbb_common::log::warn!("ZZLink QUIC lane: wrong outbound stream class");
+                    break;
+                }
+                let encrypted=Bytes::from(outbound_key.enc(&data));
+                if !matches!(timeout(Duration::from_millis(SEND_DEADLINE_MS),sink.send(encrypted)).await,Ok(Ok(()))){
+                    hbb_common::log::info!("ZZLink QUIC lane: framed send failed or timed out");
+                    break;
+                }
+            }
+        };
+        let receive=async {
+            while let Some(packet)=source.next().await {
+                let decoded=packet.and_then(|mut bytes|{
+                    inbound_key.dec(&mut bytes)?;
+                    if expected_control.is_some_and(|v|transport_control_class(&bytes)!=Some(v)){
+                        return Err(io::Error::new(io::ErrorKind::InvalidData,"QUIC wrong inbound stream class"));
+                    }
+                    Ok(bytes)
+                });
+                let failed=decoded.is_err();
+                if inbound.send(decoded).await.is_err(){break;}
+                if failed{
+                    hbb_common::log::info!("ZZLink QUIC lane: framed receive failed");
+                    break;
+                }
+            }
+        };
+        // Cancel the other direction on closure. Never retry an uncertain
+        // encrypted frame on the same physical stream/key.
+        tokio::select!{_=send=>{},_=receive=>{}}
+    }
+}
+/// Classify only authenticated virtual packet envelope types. Never inspect
+/// or reorder opaque application payload bytes. Full session, epoch,
+/// sequence and length validation still happens in Packet::decode.
+#[cfg(feature="zzlink-quic-experimental")]
+fn transport_control_class(bytes:&[u8])->Option<bool>{
+    if is_carrier(bytes){return Some(false);}
+    if bytes.len()<HEAD||bytes.len()>HEAD+CHUNK||!bytes.starts_with(DOMAIN){return None;}
+    match bytes[DOMAIN.len()+32+8]{1=>Some(false),2|3=>Some(true),_=>None}
 }
 
 struct Bridge {
     session:SessionId,
     authorization:Arc<AtomicBool>,
+    owner_binding:Arc<std::sync::Mutex<Option<SessionId>>>,
     coordination:Option<Coordination>,
     relay:Option<Lane>,
     direct:Option<Lane>,
     direct_ipv6:bool,
+    direct_quic:bool,
+    repeat_allowed:bool,
+    #[cfg(feature="zzlink-quic-experimental")]
+    carrier:Option<appflow_bridge::CarrierState>,
     // Epoch mapping retained through the short lab session, bounded. Old
     // authorized receive lanes remain valid while sends use the new permit.
     // Production needs negotiated retirement after cumulative sequence ACKs.
@@ -299,7 +496,9 @@ impl Bridge {
             bail!("virtual bridge physical lanes must be encrypted");
         }
         Ok(Self{
-            session,authorization:Arc::new(AtomicBool::new(false)),coordination:None,relay:Some(Lane::spawn(relay)),direct:direct.map(Lane::spawn),direct_ipv6:false,routes:vec![Route::Relay],active_epoch:0,
+            session,authorization:Arc::new(AtomicBool::new(false)),owner_binding:Arc::new(std::sync::Mutex::new(None)),coordination:None,relay:Some(Lane::spawn(relay)),direct:direct.map(Lane::spawn),direct_ipv6:false,direct_quic:false,repeat_allowed:false,
+            #[cfg(feature="zzlink-quic-experimental")] carrier:None,
+            routes:vec![Route::Relay],active_epoch:0,
             pending:BTreeMap::new(),incoming:BTreeMap::new(),
             next_send:0,acked:0,next_recv:0,write_offset:0,hold_acks:false,
             relay_frames:0,direct_frames:0,replayed:0,duplicate:0,
@@ -320,8 +519,15 @@ impl Bridge {
                 Some(c) if c.confirmed==self.active() && self.alive(self.active())=>Some(c.confirmed),
                 None if self.alive(self.active())=>Some(self.active()),
                 _=>None,
-            },direct_ipv6:self.direct_ipv6,epoch:self.epoch(),relay_alive:self.relay.is_some(),
-            direct_alive:self.direct.is_some(),pending_frames:self.pending.len(),
+            },direct_ipv6:self.direct_ipv6,direct_quic:self.direct_quic,
+            #[cfg(feature="zzlink-quic-experimental")]
+            direct_appflow:self.direct.as_ref().is_some_and(|l|l.appflow.is_some()),
+            #[cfg(all(test,feature="zzlink-quic-experimental"))]
+            appflow_file_queue:self.direct.as_ref().and_then(|l|l.appflow.as_ref()).map_or(0,|a|a.file_queue_used()),
+            #[cfg(feature="zzlink-quic-experimental")]
+            quic_quality:self.coordination.as_ref().map(|c|c.quic_quality.metrics()).unwrap_or_default(),
+            epoch:self.epoch(),relay_alive:self.relay.is_some(),
+            direct_alive:self.direct.is_some(),can_attach:self.candidate_slot_available(),pending_frames:self.pending.len(),
             pending_bytes:self.pending.values().map(Bytes::len).sum(),
             incoming_frames:self.incoming.len(),incoming_bytes:self.incoming.values().map(Bytes::len).sum(),
             relay_frames:self.relay_frames,direct_frames:self.direct_frames,
@@ -329,15 +535,30 @@ impl Bridge {
         }
     }
 
+    fn candidate_slot_available(&self)->bool{
+        self.relay.is_some()&&self.direct.is_none()&&self.active()==Route::Relay
+            &&self.coordination.as_ref().map_or(true,|c|c.confirmed==Route::Relay&&c.phase==Phase::Idle)
+            &&(self.epoch()==0||self.repeat_allowed)
+            &&self.epoch().saturating_add(2)<MAX_EPOCHS as u64
+    }
     async fn send_packet(&mut self,route:Route,packet:Packet)->bool {
+        #[cfg(feature="zzlink-quic-experimental")]
+        let control=!matches!(&packet.payload,Payload::Data(_));
         let encoded=match packet.encode(&self.session) {Ok(data)=>data,Err(_)=>return false};
         let lane=self.lane(route);
         let Some(stream)=lane.as_mut() else {return false;};
-        if stream.tx.try_send(encoded).is_err() {
+        #[cfg(feature="zzlink-quic-experimental")]
+        let target=if control{stream.control_tx.as_ref().unwrap_or(&stream.tx)}else{&stream.tx};
+        #[cfg(not(feature="zzlink-quic-experimental"))]
+        let target=&stream.tx;
+        if target.try_send(encoded).is_err() {
             // A timed-out encrypted send has an uncertain wire outcome;
             // never reuse that lane's encryption counters. Retain the
             // logical sequence bytes for a coordinated replay on another lane.
             lane.take();
+            if self.direct_quic {
+                hbb_common::log::info!("ZZLink QUIC lane: outbound queue unavailable route={:?}",route);
+            }
             return false;
         }
         true
@@ -397,14 +618,55 @@ impl Bridge {
         let replay:Vec<_>=self.pending.iter().map(|(seq,data)|(*seq,data.clone())).collect();
         for (seq,data) in replay {self.send_data(seq,data,true).await;}
         if !self.alive(route) && self.coordination.is_none() {bail!("candidate failed during replay");}
-        if let Some(c)=self.coordination.as_mut(){if route==Route::Direct{c.last_direct_rx=Instant::now();}}
+        if let Some(c)=self.coordination.as_mut(){
+            #[cfg(feature="zzlink-quic-experimental")]
+            {
+                c.quic_ack_progress.reset();
+                c.quic_fallback_retry=quic_recovery::ControlRetry::default();
+            }
+            if route==Route::Direct{c.last_direct_rx=Instant::now();}
+            else if self.repeat_allowed{
+                c.ready_sent_epoch=0;c.peer_ready_epoch=0;c.attempted=false;
+                c.fallback=false;c.fallback_sent=false;
+            }
+        }
         self.send_ack().await;
         Ok(())
     }
 
-    async fn receive(&mut self,route:Route,bytes:BytesMut)->ResultType<()> {
+    #[cfg(feature="zzlink-quic-experimental")]
+    fn receive_appflow(&mut self,route:Route,physical:FlowClass,bytes:BytesMut)->ResultType<()>{
+        let (_,epoch)=carrier_identity(&bytes)?;
+        if usize::try_from(epoch).ok().and_then(|i|self.routes.get(i))!=Some(&route){
+            bail!("v4 carrier route epoch not prepared");
+        }
+        let Some(carrier)=self.carrier.as_mut()else{bail!("v4 carrier before owner activation");};
+        let future=epoch>carrier.permit().epoch();
+        carrier.inbound(physical,bytes,future)?;
+        if route==Route::Direct&&!future{if let Some(c)=self.coordination.as_mut(){c.last_direct_rx=Instant::now();}}
+        Ok(())
+    }
+    #[cfg(feature="zzlink-quic-experimental")]
+    fn pump_appflow(&mut self)->ResultType<()>{
+        if self.carrier.is_none(){return Ok(());}
+        let route=self.active();let epoch=self.epoch();
+        let confirmed=self.coordination.as_ref().map_or(self.alive(route),|c|c.confirmed==route&&self.alive(route));
+        if !confirmed{return Ok(());}
+        let path=if route==Route::Relay{FlowPath::Relay}else if self.direct.as_ref().is_some_and(|l|l.appflow.is_some()){FlowPath::Quic}else{FlowPath::Shared};
+        let carrier=self.carrier.as_mut().unwrap();
+        if epoch>carrier.permit().epoch(){carrier.route_changed(RoutePermit::new(carrier.permit().session(),epoch,path))?;}
+        let lane=match route{Route::Relay=>self.relay.as_mut(),Route::Direct=>self.direct.as_mut()};
+        if let Some(lane)=lane{carrier.pump(lane)?;}Ok(())
+    }    async fn receive(&mut self,route:Route,bytes:BytesMut)->ResultType<()> {
+        #[cfg(feature="zzlink-quic-experimental")]
+        if is_carrier(&bytes){
+            if route==Route::Direct&&self.direct.as_ref().is_some_and(|l|l.appflow.is_some()){
+                bail!("v4 class carrier arrived on primary QUIC lane");
+            }
+            return self.receive_appflow(route,FlowClass::Control,bytes);
+        }
         let packet=Packet::decode(&self.session,&bytes)?;
-        if let Payload::Control(code)=packet.payload {return self.control_receive(route,packet.epoch,code).await;}
+        if let Payload::Control(code)=packet.payload {return self.control_receive(route,packet.epoch,code,packet.seq).await;}
         if usize::try_from(packet.epoch).ok().and_then(|epoch|self.routes.get(epoch))!=Some(&route) {
             bail!("uncommitted virtual stream epoch or lane");
         }
@@ -442,7 +704,36 @@ impl Bridge {
 
     fn phase(&self)->Phase{self.coordination.as_ref().map(|c|c.phase).unwrap_or(Phase::Idle)}
     fn phase_set(&mut self,phase:Phase){
-        if let Some(c)=self.coordination.as_mut(){c.phase=phase;c.phase_since=Instant::now();}
+        if let Some(c)=self.coordination.as_mut(){
+            let now=Instant::now();
+            #[cfg(feature="zzlink-quic-experimental")]
+            if c.phase!=phase {
+                // Retry budget belongs to the exact phase/epoch. Repeating
+                // an idempotent COMMIT never renews its own budget.
+                c.quic_phase_retry.begin(now.into_std());
+            }
+            c.phase=phase;c.phase_since=now;
+        }
+    }
+    fn phase_retry_due(&self,now:Instant)->bool{
+        let c=self.coordination.as_ref().unwrap();
+        #[cfg(feature="zzlink-quic-experimental")]
+        if self.direct_quic {
+            return c.quic_phase_retry.state(now.into_std())==quic_recovery::Retry::Due;
+        }
+        now.duration_since(c.phase_since)>Duration::from_secs(3)
+    }
+    fn phase_retry_exhausted(&self,#[allow(unused_variables)] now:Instant)->bool{
+        #[cfg(feature="zzlink-quic-experimental")]
+        if self.direct_quic {
+            return self.coordination.as_ref().unwrap().quic_phase_retry.state(now.into_std())==quic_recovery::Retry::Exhausted;
+        }
+        false
+    }
+    fn phase_retry_record(&mut self,phase:Phase,#[allow(unused_variables)] now:Instant){
+        #[cfg(feature="zzlink-quic-experimental")]
+        if self.direct_quic {self.coordination.as_mut().unwrap().quic_phase_retry.record(now.into_std());}
+        self.phase_set(phase);
     }
     async fn control_send(&mut self,lane:Route,epoch:u64,code:u8)->bool{
         self.send_packet(lane,Packet{epoch,seq:0,payload:Payload::Control(code)}).await
@@ -453,7 +744,23 @@ impl Bridge {
         self.direct.take();
         if let Some(c)=self.coordination.as_mut(){c.attempted=true;c.phase=Phase::Idle;c.phase_since=Instant::now();}
     }
-    async fn control_receive(&mut self,lane:Route,epoch:u64,code:u8)->ResultType<()>{
+    #[cfg(feature="zzlink-quic-experimental")]
+    async fn quality_send(&mut self,lane:Route,epoch:u64,code:u8,seq:u64)->bool{
+        self.send_packet(lane,Packet{epoch,seq,payload:Payload::Control(code)}).await
+    }
+    async fn control_receive(&mut self,lane:Route,epoch:u64,code:u8,#[allow(unused_variables)] seq:u64)->ResultType<()>{
+        #[cfg(feature="zzlink-quic-experimental")]
+        if matches!(code,Q_PING|Q_PONG){
+            if !self.direct_quic || epoch!=self.epoch() || self.active()!=Route::Direct{return Ok(());}
+            let Some(c)=self.coordination.as_mut()else{return Ok(());};
+            let now=Instant::now();
+            if lane==Route::Direct{c.last_direct_rx=now;}
+            if code==Q_PONG{
+                let channel=if lane==Route::Direct{super::quic_quality::Lane::Direct}else{super::quic_quality::Lane::Relay};
+                c.quic_quality.pong(channel,seq,now);
+            }else{self.quality_send(lane,epoch,Q_PONG,seq).await;}
+            return Ok(());
+        }
         let leader=self.coordination.as_ref().ok_or_else(||anyhow!("unnegotiated bridge control"))?.leader;
         if lane==Route::Direct{
             if !matches!(code,PROBE|PONG)||self.routes.get(epoch as usize)!=Some(&Route::Direct){bail!("invalid direct lane control");}
@@ -464,8 +771,8 @@ impl Bridge {
         let phase=self.phase();
         match code{
             KEEPALIVE=>{},
-            READY if epoch==1=>{
-                self.coordination.as_mut().unwrap().peer_ready=true;
+            READY if epoch==self.epoch().saturating_add(1)&&(epoch==1||self.repeat_allowed)=>{
+                self.coordination.as_mut().unwrap().peer_ready_epoch=epoch;
             }
             PREPARE_DIRECT|PREPARE_RELAY if !leader=>{
                 let route=if code==PREPARE_DIRECT{Route::Direct}else{Route::Relay};
@@ -535,23 +842,92 @@ impl Bridge {
     async fn drive_control(&mut self)->ResultType<()>{
         let Some(c)=self.coordination.as_ref() else{return Ok(());};
         let now=Instant::now();let leader=c.leader;
-        let allowed=self.authorization.load(Ordering::Acquire) && (!c.enforce_options ||
-            if leader{crate::zzlink::bootstrap::host_requested()}else{crate::zzlink::bootstrap::controller_available()});
+        let old_allowed=if leader{crate::zzlink::bootstrap::host_requested()}else{crate::zzlink::bootstrap::controller_available()};
+        #[cfg(feature="zzlink-quic-experimental")]
+        let path_allowed=if self.direct_quic {
+            if leader{super::quic_candidate::host_enabled()}else{super::quic_candidate::controller_enabled()}
+        }else{old_allowed};
+        #[cfg(not(feature="zzlink-quic-experimental"))]
+        let path_allowed=old_allowed;
+        let allowed=self.authorization.load(Ordering::Acquire)&&(!c.enforce_options||path_allowed);
         if !allowed && self.direct.is_some(){self.direct.take();}
         if self.relay.is_some() && now.duration_since(c.last_relay_ping)>=Duration::from_secs(15){
             self.coordination.as_mut().unwrap().last_relay_ping=now;
             self.control_send(Route::Relay,self.epoch(),KEEPALIVE).await;
         }
-        if self.direct.is_some() && allowed && !self.coordination.as_ref().unwrap().ready_sent{
-            let sent=self.control_send(Route::Relay,1,READY).await;
-            self.coordination.as_mut().unwrap().ready_sent=sent;
+        let upcoming=self.epoch().saturating_add(1);
+        if self.direct.is_some() && allowed && self.active()==Route::Relay && self.phase()==Phase::Idle
+            && self.coordination.as_ref().unwrap().confirmed==Route::Relay
+            && (upcoming==1||self.repeat_allowed)
+            && self.coordination.as_ref().unwrap().ready_sent_epoch!=upcoming{
+            if self.control_send(Route::Relay,upcoming,READY).await{
+                self.coordination.as_mut().unwrap().ready_sent_epoch=upcoming;
+            }
+        }
+        #[cfg(feature="zzlink-quic-experimental")]
+        if self.direct_quic && self.active()==Route::Direct && self.direct.is_some(){
+            let epoch=self.epoch();
+            let pending=!self.pending.is_empty();
+            let c=self.coordination.as_mut().unwrap();
+            if c.confirmed==Route::Direct {
+                // Pending bytes without an advancing cumulative ACK reveal
+                // one-way/application delivery stalls even while reverse
+                // control traffic makes the authenticated direct lane live.
+                c.quic_ack_progress.observe(now.into_std(),epoch,self.acked,pending);
+                let verified=self.relay.is_some()&&c.quic_quality.fresh_healthy_relay(now);
+                // Active v4 uses independent logical acceptance ACKs rather
+                // than old byte-stream pending counters. Only fully queued
+                // Input, not file/media congestion or a preceding fence,
+                // can trigger the existing coordinated early fallback.
+                if !c.fallback&&self.carrier.as_mut().is_some_and(|flow|
+                    flow.input_stalled(now.into_std(),epoch,allowed,verified)){
+                    hbb_common::log::info!("ZZLink QUIC v4: authenticated input acceptance ACK stalled; fresh healthy relay, coordinated fallback");
+                    c.fallback=true;
+                }
+                if !c.fallback {
+                    if let Some(reason)=c.quic_ack_progress.fallback_reason(now.into_std(),c.last_direct_rx.into_std(),verified){
+                        match reason {
+                            quic_recovery::StallReason::ReceiveSilent=>hbb_common::log::info!("ZZLink QUIC: direct receive stalled with pending data and fresh authenticated relay; early coordinated fallback"),
+                            quic_recovery::StallReason::DeliveryAckStalled=>hbb_common::log::info!("ZZLink QUIC: direct cumulative delivery ACK stalled despite live receive; fresh authenticated relay, early coordinated fallback"),
+                        }
+                        c.fallback=true;
+                    }
+                }
+            }else{
+                c.quic_ack_progress.reset();
+            }
         }
         if self.active()==Route::Direct && self.direct.is_some(){
             let c=self.coordination.as_ref().unwrap();
-            if now.duration_since(c.last_direct_rx)>Duration::from_secs(8){self.direct.take();}
-            else if now.duration_since(c.last_direct_ping)>=Duration::from_secs(2){
-                self.coordination.as_mut().unwrap().last_direct_ping=now;
-                self.control_send(Route::Direct,self.epoch(),PROBE).await;
+            if now.duration_since(c.last_direct_rx)>Duration::from_secs(8){
+                if self.direct_quic {hbb_common::log::info!("ZZLink QUIC lane: authenticated receive liveness expired");}
+                self.direct.take();
+            }
+            else {
+                #[cfg(feature="zzlink-quic-experimental")]
+                let measured=self.direct_quic&&c.confirmed==Route::Direct;
+                #[cfg(not(feature="zzlink-quic-experimental"))]
+                let measured=false;
+                if measured{
+                    #[cfg(feature="zzlink-quic-experimental")]
+                    {
+                        use super::quic_quality::Lane;
+                        let relay_alive=self.relay.is_some();
+                        let (d,r,poor,metrics)={
+                            let q=&mut self.coordination.as_mut().unwrap().quic_quality;
+                            (q.probe(Lane::Direct,now),if relay_alive{q.probe(Lane::Relay,now)}else{None},q.degraded(now)&&q.fresh_healthy_relay(now),q.metrics())
+                        };
+                        if let Some(seq)=d{self.quality_send(Route::Direct,self.epoch(),Q_PING,seq).await;}
+                        if let Some(seq)=r{self.quality_send(Route::Relay,self.epoch(),Q_PING,seq).await;}
+                        if poor&&relay_alive&&!self.coordination.as_ref().unwrap().fallback{
+                            hbb_common::log::info!("ZZLink QUIC: sustained measured route degradation direct_rtt={}ms relay_rtt={}ms; coordinated fallback",metrics.0,metrics.1);
+                            self.coordination.as_mut().unwrap().fallback=true;
+                        }
+                    }
+                }else if now.duration_since(c.last_direct_ping)>=Duration::from_secs(2){
+                    self.coordination.as_mut().unwrap().last_direct_ping=now;
+                    self.control_send(Route::Direct,self.epoch(),PROBE).await;
+                }
             }
         }
         let phase=self.phase();
@@ -559,11 +935,12 @@ impl Bridge {
             match phase{
                 Phase::Idle=>{
                     let c=self.coordination.as_ref().unwrap();
-                    if self.active()==Route::Relay && self.epoch()==0 && allowed && self.direct.is_some() && c.peer_ready && !c.attempted {
-                        self.prepare(Route::Direct,1)?;
+                    if self.active()==Route::Relay && (self.epoch()==0||self.repeat_allowed) && allowed && self.direct.is_some()
+                        && c.peer_ready_epoch==upcoming && !c.attempted && self.epoch().saturating_add(2)<MAX_EPOCHS as u64 {
+                        self.prepare(Route::Direct,upcoming)?;
                         self.coordination.as_mut().unwrap().attempted=true;
-                        self.phase_set(Phase::Prepared(1,Route::Direct));
-                        if !self.control_send(Route::Relay,1,PREPARE_DIRECT).await{self.abandon_direct(1);}
+                        self.phase_set(Phase::Prepared(upcoming,Route::Direct));
+                        if !self.control_send(Route::Relay,upcoming,PREPARE_DIRECT).await{self.abandon_direct(upcoming);}
                     }else if self.active()==Route::Direct && (self.direct.is_none()||c.fallback||!allowed) && self.relay.is_some(){
                         let epoch=self.epoch()+1;
                         self.prepare(Route::Relay,epoch)?;
@@ -575,22 +952,45 @@ impl Bridge {
                     if route==Route::Direct && (self.direct.is_none()||!allowed||now.duration_since(self.coordination.as_ref().unwrap().phase_since)>Duration::from_secs(3)){
                         self.control_send(Route::Relay,epoch,ABORT).await;
                         self.abandon_direct(epoch);
-                    }else if route==Route::Relay && now.duration_since(self.coordination.as_ref().unwrap().phase_since)>Duration::from_secs(3){
-                        self.phase_set(phase);
+                    }else if route==Route::Relay && self.phase_retry_due(now){
+                        self.phase_retry_record(phase,now);
                         self.control_send(Route::Relay,epoch,PREPARE_RELAY).await;
+                    }else if route==Route::Relay&&self.phase_retry_exhausted(now)&&!self.alive(self.active()){
+                        // No confirmed surviving route: let the ordinary
+                        // application reconnect, never guess/reuse an epoch.
+                        bail!("QUIC relay prepare retry exhausted with no active lane");
                     }
                 }
                 Phase::Committing(epoch,_)=>{
-                    if now.duration_since(self.coordination.as_ref().unwrap().phase_since)>Duration::from_secs(3) && self.relay.is_some(){
-                        self.phase_set(phase);
+                    if self.phase_retry_due(now) && self.relay.is_some(){
+                        self.phase_retry_record(phase,now);
                         self.control_send(Route::Relay,epoch,COMMIT).await;
+                    }else if self.phase_retry_exhausted(now)&&!self.alive(self.active()){
+                        bail!("QUIC commit retry exhausted with no active lane");
                     }
                 }
             }
-        }else if self.active()==Route::Direct && (self.direct.is_none()||!allowed)
-            && !self.coordination.as_ref().unwrap().fallback_sent && self.relay.is_some(){
-            let sent=self.control_send(Route::Relay,self.epoch(),FALLBACK).await;
-            self.coordination.as_mut().unwrap().fallback_sent=sent;
+        }else if self.active()==Route::Direct && (self.direct.is_none()||!allowed||self.coordination.as_ref().unwrap().fallback)
+            && self.relay.is_some(){
+            let should_send=!self.coordination.as_ref().unwrap().fallback_sent;
+            #[cfg(feature="zzlink-quic-experimental")]
+            let should_send=if self.direct_quic {
+                match self.coordination.as_ref().unwrap().quic_fallback_retry.state(now.into_std()){
+                    quic_recovery::Retry::Due=>true,
+                    quic_recovery::Retry::Waiting=>false,
+                    quic_recovery::Retry::Exhausted=>{
+                        if self.direct.is_none(){bail!("QUIC fallback request retry exhausted with no active lane");}
+                        false
+                    }
+                }
+            }else{should_send};
+            if should_send {
+                let sent=self.control_send(Route::Relay,self.epoch(),FALLBACK).await;
+                let c=self.coordination.as_mut().unwrap();
+                c.fallback_sent=sent;
+                #[cfg(feature="zzlink-quic-experimental")]
+                if self.direct_quic{c.quic_fallback_retry.record(now.into_std());}
+            }
         }
         Ok(())
     }
@@ -598,11 +998,32 @@ impl Bridge {
         let (mut reader,mut writer)=tokio::io::split(local);
         let mut input=[0u8;CHUNK];
         let mut tick=tokio::time::interval(Duration::from_millis(250));
+        let mut appflow_tick=tokio::time::interval(Duration::from_millis(5));
+        appflow_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             self.drive_control().await?;
             if self.relay.is_none() && self.direct.is_none() {break;}
-            let snapshot=self.snapshot();
+            #[cfg(feature="zzlink-quic-experimental")]
+            if let Err(e)=self.pump_appflow(){
+                if e.is::<appflow_bridge::PhysicalEnded>(){let route=self.active();self.lane(route).take();}
+                else{return Err(e);}
+            }            let snapshot=self.snapshot();
+            #[cfg(feature="zzlink-quic-experimental")]
+            if self.direct_quic && snapshot.confirmed==Some(Route::Direct) {
+                if let (Some(c),Some(lane))=(&mut self.coordination,&self.direct) {
+                    let now=Instant::now();
+                    let (report_at,peak_pending,peak_outbound)=&mut c.quic_report;
+                    *peak_pending=(*peak_pending).max(snapshot.pending_bytes);
+                    *peak_outbound=(*peak_outbound).max(LANE_QUEUE.saturating_sub(lane.tx.capacity()));
+                    if now.duration_since(*report_at)>=Duration::from_secs(5){
+                        let (direct,relay)=c.quic_quality.metrics();
+                        hbb_common::log::info!("ZZLink QUIC bridge: direct_app_rtt_ewma_ms={} relay_app_rtt_ewma_ms={} peak_pending_bytes={} peak_outbound_frames={} pending_frames={}",
+                            direct,relay,*peak_pending,*peak_outbound,snapshot.pending_frames);
+                        c.quic_report=(now,0,0);
+                    }
+                }
+            }
             let read_enabled=self.alive(self.active())
                 && snapshot.pending_frames<WINDOW_FRAMES && snapshot.pending_bytes<=WINDOW-CHUNK;
             let front=self.incoming.get(&self.next_recv).map(|b|b.slice(self.write_offset..));
@@ -610,13 +1031,18 @@ impl Bridge {
                 OwnerClosed,
                 Tick,
                 Control(Option<Command>),
-                Physical(Route,Option<Result<BytesMut,io::Error>>),
+                Physical(Route,Option<Result<LanePacket,io::Error>>),
                 Read(io::Result<usize>),
                 Write(io::Result<usize>),
             }
+            #[cfg(feature="zzlink-quic-experimental")]
+            let appflow_enabled=self.carrier.is_some();
+            #[cfg(not(feature="zzlink-quic-experimental"))]
+            let appflow_enabled=false;
             let event=tokio::select!{
                 _=&mut closed=>Event::OwnerClosed,
                 _=tick.tick()=>Event::Tick,
+                _=appflow_tick.tick(),if appflow_enabled=>Event::Tick,
                 c=command.recv()=>Event::Control(c),
                 f=read_lane(&mut self.relay)=>Event::Physical(Route::Relay,f),
                 f=read_lane(&mut self.direct)=>Event::Physical(Route::Direct,f),
@@ -625,12 +1051,23 @@ impl Bridge {
             };
             match event {
                 Event::Tick=>{},
-                Event::Control(Some(Command::Attach(candidate,ipv6,answer)))=>{
-                    let result=if self.direct.is_some() || !candidate.is_secured()
+                Event::Control(Some(Command::Attach(candidate,ipv6,quic,answer)))=>{
+                    let result=if self.direct.is_some() || ((quic||self.repeat_allowed)&&!self.candidate_slot_available()) || !candidate.is_secured()
                         || (self.coordination.is_some() && !self.authorization.load(Ordering::Acquire)) {
                         Err(anyhow!("invalid candidate attachment"))
                     } else {
-                        self.direct=Some(Lane::spawn(candidate));self.direct_ipv6=ipv6;
+                        #[cfg(feature="zzlink-quic-experimental")]
+                        let lane=if quic{Lane::spawn_quic(candidate)}else{Lane::spawn(candidate)};
+                        #[cfg(not(feature="zzlink-quic-experimental"))]
+                        let lane=Lane::spawn(candidate);
+                        self.direct=Some(lane);self.direct_ipv6=ipv6;self.direct_quic=quic;
+                        if quic{self.repeat_allowed=true;}
+                        #[cfg(feature="zzlink-quic-experimental")]
+                        if quic{if let Some(c)=self.coordination.as_mut(){
+                            let now=Instant::now();
+                            c.quic_quality=super::quic_quality::Quality::new(now);
+                            c.quic_report=(now,0,0);
+                        }}
                         Ok(())
                     };
                     let _=answer.send(result);
@@ -653,9 +1090,32 @@ impl Bridge {
                     let _=answer.send(());
                 }
                 Event::Control(Some(Command::Snapshot(answer)))=>{let _=answer.send(self.snapshot());}
-                Event::OwnerClosed|Event::Control(None)=>break,
-                Event::Physical(route,Some(Ok(bytes)))=>self.receive(route,bytes).await?,
-                Event::Physical(route,_)=>{self.lane(route).take();}
+                #[cfg(feature="zzlink-quic-experimental")]
+                Event::Control(Some(Command::AttachAppFlow(permit,channels,answer)))=>{
+                    let s=self.snapshot();
+                    let result=if self.carrier.is_none()&&self.authorization.load(Ordering::Acquire)&&
+                        self.owner_binding.lock().ok().and_then(|b|*b)==Some(permit.session())&&permit.epoch()==s.epoch&&s.confirmed==Some(Route::Direct)&&s.direct_appflow{
+                        self.carrier=Some(appflow_bridge::CarrierState::new(channels,permit));Ok(())
+                    }else{Err(anyhow!("v4 carrier owner/route unavailable"))};
+                    let _=answer.send(result);
+                }
+                #[cfg(all(test,feature="zzlink-quic-experimental"))]
+                Event::Control(Some(Command::HoldAppFlowFile(hold,answer)))=>{
+                    if let Some(v4)=self.direct.as_mut().and_then(|l|l.appflow.as_mut()){v4.hold_file(hold);}
+                    let _=answer.send(());
+                }                Event::OwnerClosed|Event::Control(None)=>break,
+                Event::Physical(route,Some(Ok(LanePacket::Bridge(bytes))))=>self.receive(route,bytes).await?,
+                #[cfg(feature="zzlink-quic-experimental")]
+                Event::Physical(route,Some(Ok(LanePacket::AppFlow(class,bytes))))=>self.receive_appflow(route,class,bytes)?,
+                Event::Physical(route,event)=>{
+                    if self.direct_quic {
+                        match event {
+                            Some(Err(error))=>hbb_common::log::info!("ZZLink QUIC lane: ended route={:?} kind={:?}",route,error.kind()),
+                            _=>hbb_common::log::info!("ZZLink QUIC lane: ended or closed route={:?}",route),
+                        }
+                    }
+                    self.lane(route).take();
+                }
                 Event::Read(Ok(0))=>break,
                 Event::Read(Ok(n))=>{
                     let seq=self.next_send;
@@ -686,9 +1146,57 @@ impl Bridge {
     }
 }
 
-async fn read_lane(lane:&mut Option<Lane>)->Option<Result<BytesMut,io::Error>> {
+enum LanePacket{
+    Bridge(BytesMut),
+    #[cfg(feature="zzlink-quic-experimental")]
+    AppFlow(FlowClass,BytesMut),
+}
+async fn read_lane(lane:&mut Option<Lane>)->Option<Result<LanePacket,io::Error>> {
     match lane {
-        Some(stream)=>stream.rx.recv().await,
+        Some(stream)=>{
+            #[cfg(feature="zzlink-quic-experimental")]
+            if let (Some(control),Some(classes))=(stream.control_rx.as_mut(),stream.appflow.as_mut()){
+                // Prioritize immediately ready bridge control, then use a
+                // fair select so app class or old owner primary traffic
+                // cannot permanently starve each other.
+                if stream.control_burst<CONTROL_BURST{
+                    match control.try_recv(){
+                        Ok(v)=>{stream.control_burst+=1;return Some(v.map(LanePacket::Bridge));}
+                        Err(mpsc::error::TryRecvError::Disconnected)=>return None,
+                        Err(mpsc::error::TryRecvError::Empty)=>{}
+                    }
+                }
+                let (out,is_control)=tokio::select!{
+                    v=control.recv()=>(v.map(|v|v.map(LanePacket::Bridge)),true),
+                    v=stream.rx.recv()=>(v.map(|v|v.map(LanePacket::Bridge)),false),
+                    v=classes.next()=>(v.map(|(class,v)|v.map(|b|LanePacket::AppFlow(class,b))),false),
+                };
+                if is_control{stream.control_burst=stream.control_burst.saturating_add(1);}else{stream.control_burst=0;}
+                return out;
+            }
+            #[cfg(feature="zzlink-quic-experimental")]
+            if let Some(control)=stream.control_rx.as_mut(){
+                // Prefer ACK/liveness/control when available, but bound the
+                // priority burst to prevent a valid busy control path from
+                // starving opaque data delivery. Closed either side means
+                // the whole direct lane is dead.
+                if stream.control_burst>=CONTROL_BURST{
+                    match stream.rx.try_recv(){
+                        Ok(v)=>{stream.control_burst=0;return Some(v.map(LanePacket::Bridge));}
+                        Err(mpsc::error::TryRecvError::Disconnected)=>return None,
+                        Err(mpsc::error::TryRecvError::Empty)=>{}
+                    }
+                }
+                let (v,is_control)=tokio::select!{
+                    biased;
+                    v=control.recv()=>(v,true),
+                    v=stream.rx.recv()=>(v,false),
+                };
+                if is_control{stream.control_burst=stream.control_burst.saturating_add(1);}else{stream.control_burst=0;}
+                return v.map(|v|v.map(LanePacket::Bridge));
+            }
+            stream.rx.recv().await.map(|v|v.map(LanePacket::Bridge))
+        },
         None=>std::future::pending().await,
     }
 }
@@ -707,7 +1215,7 @@ pub(crate) fn wrap(physical:Stream, prepared:super::bootstrap::Prepared,controll
     let session=prepared.session;
     let (app,local)=tokio::io::duplex(DUPLEX_CAPACITY);
     let (close,closed)=oneshot::channel();
-    let mut stream=Stream::Tcp(FramedStream::from(AppPipe{io:app,closed:Some(close)},"127.0.0.1:0".parse()?));
+    let mut stream=Stream::Tcp(FramedStream::from_appflow_pipe(AppPipe{io:app,closed:Some(close)},"127.0.0.1:0".parse()?));
     stream.set_negotiated_key(prepared.key,controller,&KxTranscript{
         initiator_pk:&prepared.initiator,responder_pk:&prepared.responder,advertised:1,picked:1,
     })?;
@@ -720,10 +1228,11 @@ pub(crate) fn wrap(physical:Stream, prepared:super::bootstrap::Prepared,controll
     let mut coordination=Coordination::new(!controller);coordination.enforce_options=true;
     bridge.coordination=Some(coordination);
     let authorization=bridge.authorization.clone();
+    let binding=bridge.owner_binding.clone();
     tokio::spawn(async move {
         if let Err(error)=bridge.run(local,rx,closed).await {hbb_common::log::debug!("ZZLink virtual stream closed: {}",error);}
     });
-    Ok((stream,BridgeHandle(tx,authorization)))
+    Ok((stream,BridgeHandle(tx,authorization,binding)))
 }
 
 #[cfg(test)]
@@ -731,3 +1240,22 @@ pub(crate) fn wrap(physical:Stream, prepared:super::bootstrap::Prepared,controll
 mod tests;
 #[cfg(test)]
 pub(crate) use tests::start_real_rtc_fixture;
+
+/// Deterministic test-only route actor; it never opens a network socket.
+#[cfg(all(test,feature="zzlink-quic-experimental"))]
+pub(super) fn fixture_retry_bridge(owner:SessionId)->BridgeHandle{
+    let (tx,mut rx)=mpsc::channel(4);
+    let auth=Arc::new(AtomicBool::new(true));
+    let binding=Arc::new(std::sync::Mutex::new(Some(owner)));
+    tokio::spawn(async move{
+        while let Some(cmd)=rx.recv().await{
+            if let Command::Snapshot(reply)=cmd {
+                let _=reply.send(Snapshot{active:Route::Relay,confirmed:Some(Route::Relay),direct_ipv6:false,
+                    direct_quic:false,direct_appflow:false,appflow_file_queue:0,quic_quality:(0,0),epoch:0,
+                    relay_alive:true,direct_alive:false,can_attach:true,pending_frames:0,pending_bytes:0,
+                    incoming_frames:0,incoming_bytes:0,relay_frames:0,direct_frames:0,replayed:0,duplicate:0});
+            }
+        }
+    });
+    BridgeHandle(tx,auth,binding)
+}

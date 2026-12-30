@@ -1,0 +1,348 @@
+//! Owner-scoped adaptive QUIC retry scheduling.
+//!
+//! Never persist peer endpoint or NAT guesses. The authenticated owner nonce
+//! and (where available) opaque network epoch belong only to this live
+//! scheduler; an epoch change invalidates observations but never grants more
+//! attempts. The legacy path order and host-side 2+1 offer cap remain intact.
+use std::time::Duration;
+use hbb_common::tokio::time::Instant;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Race {
+    Independent,
+    ParallelRtc,
+}
+
+/// Receipt of an authenticated cancellation acknowledgement from the exact
+/// current ICE attempt, after its host worker has joined without dispatching
+/// an admission candidate. A missing receipt does *not* imply old peer,
+/// network failure, or clean retirement. `waited` is time already spent after
+/// sending cancellation, so waiting for a legacy peer does not add delay.
+#[derive(Clone, Copy, Default)]
+pub(super) struct CancellationMeasurement {
+    pub(super) waited: Duration,
+    pub(super) verified: bool,
+}
+
+/// A generation-bound reservation for one scheduler decision. The attempt
+/// number is also the pre-existing path mode selector (1=short ICE, 2=raw,
+/// 3=extended ICE on capable platforms). No endpoints are carried here.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Attempt {
+    owner: [u8;32],
+    generation: u64,
+    round: u8,
+}
+impl Attempt {
+    pub(super) fn round(self) -> u8 { self.round }
+}
+
+pub(super) enum Outcome {
+    PreAdmissionFailed(CancellationMeasurement),
+    NetworkChanged(CancellationMeasurement),
+    /// The actual application bridge confirmed direct then returned to relay.
+    /// No new attempt is permitted until that coordinated return is proved.
+    CoordinatedRelayRecovery,
+    /// Revocation, a losing race, or uncertain/failed owner admission.
+    Stop,
+}
+
+/// `E` is an opaque per-network epoch, not a persisted NAT fingerprint.
+/// Desktop backends may return None; absence never proves equality across
+/// attempts. Even then a fresh authenticated retirement receipt is valid for
+/// its own attempt only, and there are no historical RTT/cache decisions.
+pub(super) struct Strategy<E> {
+    owner: [u8;32],
+    epoch: Option<E>,
+    generation: u64,
+    used: u8,
+    budget: u8,
+    active: Option<Attempt>,
+    stopped: bool,
+    delay: Duration,
+    race: Race,
+    cycle_started: Instant,
+    clean_final_retirement: bool,
+}
+impl<E: Clone + Eq> Strategy<E> {
+    pub(super) fn new(owner: [u8;32], epoch: Option<E>, budget: u8, race: Race) -> Self {
+        Self {
+            owner, epoch, generation:0, used:0, budget:budget.min(3), active:None,
+            stopped:owner==[0;32]||budget==0, delay:Duration::ZERO, race,
+            cycle_started:Instant::now(), clean_final_retirement:false,
+        }
+    }
+
+    /// Refresh from the *same* live platform snapshot immediately before a
+    /// new attempt and after a failed attempt. A disappearance/change of a
+    /// known network invalidates all observations and pending permits; a
+    /// never-observed desktop epoch remains conservative.
+    pub(super) fn observe_network(&mut self, owner:[u8;32], epoch:Option<E>) -> bool {
+        if owner!=self.owner || self.stopped { return false; }
+        // Initial capture is not a network change; preserve the first race.
+        if self.used==0 && self.active.is_none() && self.epoch.is_none() {
+            self.epoch=epoch;
+            return true;
+        }
+        if self.epoch!=epoch && (self.epoch.is_some()||epoch.is_some()) {
+            self.epoch=epoch;
+            self.invalidate_network();
+        }
+        true
+    }
+
+    fn invalidate_network(&mut self) {
+        self.generation=self.generation.wrapping_add(1);
+        self.active=None;
+        self.clean_final_retirement=false;
+        // A new network can have different latency and mapping behaviour.
+        // Keep the existing long reconnect cooldown and total offer budget.
+        self.delay=Duration::from_secs(5);
+    }
+
+    pub(super) fn pending_delay(&self, owner:[u8;32]) -> Option<Duration> {
+        (owner==self.owner&&!self.stopped&&self.used<self.budget&&self.active.is_none())
+            .then_some(self.delay)
+    }
+    pub(super) fn generation(&self)->u64 { self.generation }
+    pub(super) fn exhausted(&self)->bool {
+        !self.stopped && self.active.is_none() && self.used>=self.budget
+    }
+
+    /// One bounded first rollover acceleration, never based on packet loss,
+    /// guessed NAT behaviour or an unverified cancellation. A complete long
+    /// cycle has already spent at least 35 seconds; keep a further 7–9 sec
+    /// quiet interval. Subsequent cycles and lost ACKs use legacy backoff.
+    pub(super) fn rollover_delay(&self, cycle:u64, hint:[u8;32], missing:u8) -> Duration {
+        let eligible=self.exhausted() && self.clean_final_retirement &&
+            self.generation==0 && self.race==Race::Independent;
+        rollover_delay_for(cycle,hint,missing,self.cycle_started.elapsed(),eligible)
+    }
+
+    // Only a clean retired independent owner with an old *known* epoch can
+    // advance a scheduled retry. Missing receipts and unknown epochs never
+    // permit acceleration. The signed host admission and cycle cap remain.
+    #[cfg(any(target_os="android",test))]
+    pub(super) fn rollover_epoch(&self)->Option<E>{
+        if self.exhausted()&&self.clean_final_retirement&&self.race==Race::Independent{
+            self.epoch.clone()
+        }else{None}
+    }
+    #[cfg(target_os="android")]
+    pub(super) fn cycle_age(&self)->Duration{self.cycle_started.elapsed()}
+
+    /// A shared recovery delay also gates the legacy WebRTC race.
+    pub(super) fn elapsed(&mut self, duration:Duration) {
+        self.delay=self.delay.saturating_sub(duration);
+    }
+
+    pub(super) fn begin(&mut self, owner:[u8;32]) -> Option<Attempt> {
+        self.pending_delay(owner)?;
+        self.clean_final_retirement=false;
+        self.used+=1;
+        let permit=Attempt{owner,generation:self.generation,round:self.used};
+        self.active=Some(permit);
+        self.delay=Duration::ZERO;
+        Some(permit)
+    }
+
+    /// Never use a historical result to alter a new network generation or a
+    /// different owner. An unknown epoch does not allow any cross-attempt RTT
+    /// reuse: every reduced cooldown comes from the receipt of this permit.
+    pub(super) fn complete(&mut self, permit:Attempt, result:Outcome) -> bool {
+        if self.stopped||self.active!=Some(permit)||permit.owner!=self.owner||permit.generation!=self.generation {
+            return false;
+        }
+        self.active=None;
+        self.clean_final_retirement=false;
+        match result {
+            Outcome::Stop => { self.stopped=true; self.delay=Duration::ZERO; }
+            Outcome::NetworkChanged(receipt) => {
+                self.epoch=None; self.invalidate_network();
+                // The receipt wait has already elapsed; do not accelerate a
+                // changed network based on latency observed on an old path.
+                self.delay=self.delay.saturating_sub(receipt.waited.min(Duration::from_millis(700)));
+            }
+            Outcome::CoordinatedRelayRecovery => {
+                // Keep the previous conservative host re-admission gap.
+                self.delay=Duration::from_secs(3);
+            }
+            Outcome::PreAdmissionFailed(receipt) => {
+                self.clean_final_retirement=receipt.verified && self.used==3 && self.budget==3;
+                let base=match self.race {Race::Independent=>Duration::from_secs(3),Race::ParallelRtc=>Duration::from_secs(5)};
+                let waited=receipt.waited.min(Duration::from_millis(700));
+                // The measured signed response includes relay RTT + host task
+                // retirement. Retire only the exact attempt, then allow an
+                // additional 2× elapsed+100ms with a conservative floor and
+                // ceiling. No lower-delay action without an authenticated
+                // receipt. For a legacy peer preserve the full original gap
+                // including the optional receipt wait time.
+                self.delay=if receipt.verified {
+                    (waited.saturating_mul(2)+Duration::from_millis(100))
+                        .clamp(Duration::from_millis(250),Duration::from_millis(1500))
+                        .min(base.saturating_sub(waited))
+                } else { base.saturating_sub(waited) };
+            }
+        }
+        true
+    }
+}
+
+fn rollover_delay_for(cycle:u64,hint:[u8;32],missing:u8,elapsed:Duration,eligible:bool)->Duration {
+    let jitter=u16::from_be_bytes([hint[0],hint[1]]) as u64;
+    if cycle==0 && missing==0 && eligible && elapsed>=Duration::from_secs(35) {
+        Duration::from_secs(7)+Duration::from_millis(jitter%2_001)
+    } else {
+        let seconds=20_u64.saturating_mul(cycle.saturating_add(1)).min(60);
+        Duration::from_secs(seconds)+Duration::from_millis(jitter%5_001)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const OWNER:[u8;32]=[1;32];
+    fn ms(x:u64)->Duration {Duration::from_millis(x)}
+    fn failure(wait:u64,verified:bool)->Outcome {
+        Outcome::PreAdmissionFailed(CancellationMeasurement{waited:ms(wait),verified})
+    }
+
+    #[test]
+    fn adaptive_authenticated_retirement_and_legacy_latency() {
+        for race in [Race::Independent,Race::ParallelRtc] {
+            let base=if race==Race::ParallelRtc{5000}else{3000};
+            let mut s=Strategy::new(OWNER,Some(1u8),3,race);
+            assert_eq!(s.pending_delay(OWNER),Some(ms(0)));
+            let a=s.begin(OWNER).unwrap();
+            assert!(s.complete(a,failure(50,true)));
+            assert_eq!(s.pending_delay(OWNER),Some(ms(250)));
+            let b=s.begin(OWNER).unwrap();assert_eq!(b.round(),2);
+            assert!(s.complete(b,failure(600,false)));
+            assert_eq!(s.pending_delay(OWNER),Some(ms(base-600)));
+            let c=s.begin(OWNER).unwrap();assert_eq!(c.round(),3);
+            assert!(s.complete(c,failure(600,true)));
+            assert_eq!(s.pending_delay(OWNER),None);
+        }
+    }
+
+    #[test]
+    fn epoch_wake_requires_known_epoch_and_clean_independent_retirement(){
+        for race in [Race::Independent,Race::ParallelRtc]{
+            for epoch in [None,Some(7u8)]{
+                for signed in [false,true]{
+                    let mut s=Strategy::new(OWNER,epoch,3,race);
+                    for _ in 0..3{
+                        let a=s.begin(OWNER).unwrap();
+                        assert!(s.complete(a,failure(100,signed)));
+                    }
+                    assert_eq!(s.rollover_epoch(),
+                        if race==Race::Independent&&signed{epoch}else{None});
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn changed_network_invalidates_receipt_without_refilling_owner_budget() {
+        let mut s=Strategy::new(OWNER,Some(1u8),3,Race::Independent);
+        let a=s.begin(OWNER).unwrap();
+        assert!(s.observe_network(OWNER,Some(2)));
+        assert!(!s.complete(a,failure(1,true)));
+        assert_eq!(s.pending_delay(OWNER),Some(ms(5000)));
+        let b=s.begin(OWNER).unwrap();assert_eq!(b.round(),2);
+        assert!(s.complete(b,Outcome::NetworkChanged(CancellationMeasurement{waited:ms(50),verified:true})));
+        assert_eq!(s.pending_delay(OWNER),Some(ms(4950)));
+        let c=s.begin(OWNER).unwrap();assert_eq!(c.round(),3);
+        assert!(s.complete(c,Outcome::CoordinatedRelayRecovery));
+        assert!(s.begin(OWNER).is_none());
+    }
+
+    #[test]
+    fn unknown_epoch_and_other_owners_never_reuse_old_results() {
+        let mut s=Strategy::<u8>::new(OWNER,None,2,Race::Independent);
+        assert!(s.begin([2;32]).is_none());assert!(!s.observe_network([2;32],Some(1)));
+        let a=s.begin(OWNER).unwrap();assert!(s.begin(OWNER).is_none());
+        assert!(s.complete(a,failure(400,true)));
+        assert_eq!(s.pending_delay(OWNER),Some(ms(900)));
+        let b=s.begin(OWNER).unwrap();
+        assert!(!s.complete(a,failure(1,true)));
+        assert!(s.complete(b,failure(0,false)));
+        assert_eq!(s.pending_delay(OWNER),None);
+    }
+
+    #[test]
+    fn first_successful_or_uncertain_admission_stops_all_retries() {
+        let mut s=Strategy::<u8>::new(OWNER,None,3,Race::ParallelRtc);
+        let a=s.begin(OWNER).unwrap();assert!(s.complete(a,Outcome::Stop));
+        assert!(s.begin(OWNER).is_none());assert!(!s.observe_network(OWNER,Some(1)));
+        let invalid=Strategy::<u8>::new([0;32],None,3,Race::Independent);
+        assert!(invalid.pending_delay([0;32]).is_none());
+    }
+
+    #[test]
+    fn initial_epoch_does_not_delay_first_race_and_recovery_is_not_double_counted() {
+        let mut s=Strategy::new(OWNER,None,3,Race::ParallelRtc);
+        assert!(s.observe_network(OWNER,Some(1u8)));
+        assert_eq!(s.pending_delay(OWNER),Some(ms(0)));
+        let a=s.begin(OWNER).unwrap();
+        assert!(s.complete(a,Outcome::CoordinatedRelayRecovery));
+        assert_eq!(s.pending_delay(OWNER),Some(ms(3000)));
+        s.elapsed(ms(3000));
+        assert_eq!(s.pending_delay(OWNER),Some(ms(0)));
+        assert!(s.observe_network(OWNER,Some(2u8)));
+        assert_eq!(s.pending_delay(OWNER),Some(ms(5000)));
+    }
+}
+
+#[cfg(test)]
+mod persistent_retry_tests {
+    use super::*;
+    #[test]
+    fn exhaustion_is_not_uncertain_admission_or_revocation() {
+        let owner=[7;32];
+        let mut s=Strategy::<u8>::new(owner,None,3,Race::Independent);
+        for _ in 0..3{
+            let p=s.begin(owner).unwrap();
+            assert!(!s.exhausted());
+            assert!(s.complete(p,Outcome::PreAdmissionFailed(CancellationMeasurement::default())));
+        }
+        assert!(s.exhausted());
+        let mut stopped=Strategy::<u8>::new(owner,None,3,Race::ParallelRtc);
+        let p=stopped.begin(owner).unwrap();
+        assert!(stopped.complete(p,Outcome::Stop));
+        assert!(!stopped.exhausted());
+    }
+}
+
+#[cfg(test)]
+mod fast_rollover_tests {
+    use super::*;
+    const OWNER:[u8;32]=[17;32];
+    #[test]
+    fn bounded_acceleration_requires_long_clean_independent_first_cycle() {
+        for n in [0u16, 1, 2000, 5000, 65535] {
+            let mut hint=OWNER;
+            hint[..2].copy_from_slice(&n.to_be_bytes());
+            let early=rollover_delay_for(0,hint,0,Duration::from_secs(35),true);
+            assert!(early>=Duration::from_secs(7) && early<=Duration::from_secs(9));
+            let normal=rollover_delay_for(0,hint,0,Duration::from_secs(34),true);
+            assert!(normal>=Duration::from_secs(20));
+            assert_eq!(normal,rollover_delay_for(0,hint,0,Duration::from_secs(42),false));
+            assert_eq!(normal,rollover_delay_for(0,hint,1,Duration::from_secs(42),true));
+            assert!(rollover_delay_for(1,hint,0,Duration::from_secs(42),true)>=Duration::from_secs(40));
+            assert!(rollover_delay_for(2,hint,0,Duration::from_secs(42),true)>=Duration::from_secs(60));
+        }
+    }
+    #[test]
+    fn only_exact_final_verified_retirement_earns_eligibility() {
+        let mut s=Strategy::<u8>::new(OWNER,None,3,Race::Independent);
+        let f=||Outcome::PreAdmissionFailed(CancellationMeasurement{waited:Duration::from_millis(34),verified:true});
+        for _ in 0..2 { let p=s.begin(OWNER).unwrap();assert!(s.complete(p,f()));assert!(!s.clean_final_retirement); }
+        let p=s.begin(OWNER).unwrap();assert!(s.complete(p,f()));assert!(s.clean_final_retirement && s.exhausted());
+        assert!(s.observe_network(OWNER,Some(2)));assert!(!s.clean_final_retirement);
+        let mut uncertain=Strategy::<u8>::new(OWNER,None,3,Race::Independent);
+        for _ in 0..2 {let p=uncertain.begin(OWNER).unwrap();assert!(uncertain.complete(p,f()));}
+        let p=uncertain.begin(OWNER).unwrap();assert!(uncertain.complete(p,Outcome::PreAdmissionFailed(Default::default())));
+        assert!(!uncertain.clean_final_retirement);
+    }
+}

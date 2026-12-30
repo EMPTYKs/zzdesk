@@ -41,6 +41,9 @@ use webrtc::peer_connection::RTCPeerConnection;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use bytes::{Buf, BufMut, Bytes, BytesMut};
+// The independent QUIC lab uses the exact locked ICE and Conn primitives
+// without introducing another WebRTC/ICE dependency or changing its behavior.
+pub use ::webrtc::{ice as zzlink_ice, util as zzlink_ice_util};
 use percent_encoding::percent_decode_str;
 use tokio::sync::{mpsc, watch, Mutex, Semaphore};
 use tokio::time::{timeout, timeout_at, Instant};
@@ -531,6 +534,12 @@ impl WebRTCStream {
             .iter()
             .filter_map(|url| url.strip_prefix("stun:").map(str::to_owned))
             .collect()
+    }
+
+    /// Only existing configured UDP STUN destinations, no added providers.
+    pub fn configured_udp_stun_servers() -> Vec<String> {
+        Self::get_ice_servers().into_iter().flat_map(|s|s.urls)
+            .filter_map(|url|url.strip_prefix("stun:").map(str::to_owned)).collect()
     }
 
     /// Observe mapping behavior through existing UDP STUN configuration.
