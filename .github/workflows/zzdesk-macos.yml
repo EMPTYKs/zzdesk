@@ -17,7 +17,8 @@ concurrency:
   cancel-in-progress: true
 env:
   FLUTTER_VERSION: '3.44.9'
-  RUST_VERSION: '1.81'
+  # The locked quinn-proto dependency requires Rust >=1.85.
+  RUST_VERSION: '1.101.0'
   VCPKG_COMMIT_ID: '9e593bb18ea69cc5095e012465dcd675a822ed0d'
   VCPKG_BINARY_SOURCES: 'clear;x-gha,readwrite'
   X_VCPKG_ASSET_SOURCES: 'x-azurl,https://vcpkg.storage.devdiv.microsoft.com/assets,readwrite'
@@ -134,13 +135,39 @@ jobs:
           sed -i "s/platform :osx, '.*'/platform :osx, '12.3'/" flutter/macos/Podfile
           sed -i 's/osx_minimum_system_version = "[0-9]*\.[0-9]*"/osx_minimum_system_version = "12.3"/' Cargo.toml
           sed -i 's/MACOSX_DEPLOYMENT_TARGET = [0-9]*\.[0-9]*;/MACOSX_DEPLOYMENT_TARGET = 12.3;/' flutter/macos/Runner.xcodeproj/project.pbxproj
+          # Compile the same existing, runtime-opt-in ZZLink QUIC feature as Windows/Android.
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("build.py")
+          source = path.read_text()
+          old = "MACOSX_DEPLOYMENT_TARGET=12.3 cargo build --locked --features {features} --release"
+          new = "MACOSX_DEPLOYMENT_TARGET=12.3 cargo build --locked --features {features},zzlink-ice-quic-experimental --release"
+          assert source.count(old) == 1, "unexpected macOS build entry"
+          path.write_text(source.replace(old, new))
+          PY
           grep -F 'MACOSX_DEPLOYMENT_TARGET=12.3 cargo build' build.py
+          grep -F 'zzlink-ice-quic-experimental --release' build.py
           grep -F "platform :osx, '12.3'" flutter/macos/Podfile
           grep -F 'osx_minimum_system_version = "12.3"' Cargo.toml
           grep -F 'MACOSX_DEPLOYMENT_TARGET = 12.3;' flutter/macos/Runner.xcodeproj/project.pbxproj
           flutter config --enable-macos-desktop --no-enable-swift-package-manager
           (cd flutter && flutter pub get --enforce-lockfile)
           python3 build.py --flutter --hwcodec --unix-file-copy-paste --screencapturekit
+          # Verify Cargo actually compiled this feature in the release library, not merely the UI.
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          manifests = list(Path("target/release/.fingerprint").glob("zzdesk-*/lib-libzzdesk.json"))
+          features = []
+          for manifest in manifests:
+              record = json.loads(manifest.read_text())
+              raw = record.get("features", [])
+              features.append(json.loads(raw) if isinstance(raw, str) else raw)
+          selected = [f for f in features if "zzlink-ice-quic-experimental" in f]
+          assert selected, "ZZLink QUIC feature missing from release library"
+          Path("BUILD_FEATURES.txt").write_text("\n".join(sorted(selected[0])) + "\n")
+          print("Verified built features:", selected[0])
+          PY
       - name: Verify and package app (zip + dmg)
         run: |
           APP="flutter/build/macos/Build/Products/Release/ZZDesk.app"
@@ -198,5 +225,6 @@ jobs:
             smoke-test.log
             SHA256SUMS.txt
             SOURCE_COMMIT.txt
+            BUILD_FEATURES.txt
           if-no-files-found: warn
           retention-days: 30
