@@ -3,12 +3,18 @@ name: ZZDesk iOS Manual
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: zzdesk-ios-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   FLUTTER_VERSION: "3.24.5"
-  RUST_VERSION: "1.75"
-  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
-  VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
-  X_VCPKG_ASSET_SOURCES: "x-azurl,https://vcpkg.storage.devdiv.microsoft.com/assets,readwrite"
+  ZZDESK_RUST: "1.75"
+  ZZDESK_VCPKG_COMMIT: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  COCOAPODS_DISABLE_STATS: "true"
 
 jobs:
   generate-bridge:
@@ -20,77 +26,69 @@ jobs:
     name: Build ZZDesk iOS (unsigned)
     needs: [generate-bridge]
     runs-on: macos-latest
+    timeout-minutes: 180
     steps:
       - name: Checkout source code
         uses: actions/checkout@v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Restore bridge files
-        uses: actions/download-artifact@master
+        uses: actions/download-artifact@v4
         with:
           name: bridge-artifact
           path: ./
 
-      - name: Install flutter
+      - name: Install Flutter
         uses: subosito/flutter-action@v2
         with:
-          channel: "stable"
+          channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
+          cache: false
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: ${{ env.RUST_VERSION }}
-          targets: aarch64-apple-ios
-          components: "rustfmt"
+      # Use the same pinned toolchain, NASM and explicit iPhoneOS triplet as
+      # the previously successful Codemagic recipe, without using its quota.
+      - name: Validate toolchain and install native dependencies
+        run: bash .github/scripts/codemagic-ios.sh prepare
 
-      - name: Cache Rust
-        uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: rustdesk-lib-cache
-          cache-on-failure: true
+      - name: Compile ARM64 native library
+        run: bash .github/scripts/codemagic-ios.sh native
 
-      - name: Setup vcpkg with Github Actions cache storage
-        uses: lukka/run-vcpkg@v11
-        with:
-          vcpkgDirectory: /Users/runner/work/zzdesk/zzdesk/vcpkg
-          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
-          doNotCache: false
+      - name: Build and verify unsigned IPA
+        run: bash .github/scripts/codemagic-ios.sh package
 
-      - name: Install vcpkg dependencies
-        env:
-          VCPKG_ROOT: /Users/runner/work/zzdesk/zzdesk/vcpkg
+      - name: Verify archive provenance and iOS device platform
         run: |
-          brew install nasm && $VCPKG_ROOT/vcpkg install --triplet arm64-ios --x-install-root="$VCPKG_ROOT/installed"
+          APP=flutter/build/ios/iphoneos/Runner.app
+          test -s dist/ZZDesk-ios-unsigned.ipa
+          test "$(cat dist/SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
+          (cd dist && shasum -a 256 -c SHA256SUMS.txt)
+          unzip -tq dist/ZZDesk-ios-unsigned.ipa
+          EXE=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP/Info.plist")
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")" = com.zzk.zzdesk
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Info.plist")" = "$(sed -n 's/^version: \([^+]*\)+.*/\1/p' flutter/pubspec.yaml)"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP/Info.plist")" = "$(sed -n 's/^version: [^+]*+\(.*\)/\1/p' flutter/pubspec.yaml)"
+          xcrun lipo -archs "$APP/$EXE" | grep -Fx arm64
+          xcrun otool -l "$APP/$EXE" | awk '
+            $1 == "cmd" && $2 == "LC_VERSION_MIN_IPHONEOS" { ios++ }
+            $1 == "cmd" && $2 ~ /^LC_VERSION_MIN_/ && $2 != "LC_VERSION_MIN_IPHONEOS" { bad++ }
+            $1 == "platform" {
+              p=toupper($2)
+              if (p == "2" || p == "IOS" || p == "PLATFORM_IOS") ios++
+              else bad++
+            }
+            END { if (bad || !ios) exit 1 }'
+          echo "Verified unsigned ARM64 iOS device archive"
+          ls -lh dist/ZZDesk-ios-unsigned.ipa
 
-      - name: Install dependencies
-        run: |
-          brew install nasm yasm automake autoconf libtool
-          python3 -m pip install --break-system-packages setuptools
-
-      - name: Patch flutter dropdown menu
-        run: cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff $(dirname $(dirname $(which flutter))) && cd $(dirname $(dirname $(which flutter))) && if [[ "3.24.5" == ${{env.FLUTTER_VERSION}} ]]; then git apply flutter_3.24.4_dropdown_menu_enableFilter.diff; fi
-
-      - name: Build rustdesk lib with cargo
-        run: |
-          cargo build --locked --features flutter,hwcodec --release --target aarch64-apple-ios --lib
-        env:
-            VCPKG_ROOT: /Users/runner/work/zzdesk/zzdesk/vcpkg
-
-      - name: Build flutter
-        run: |
-          cd flutter && flutter pub get --enforce-lockfile && flutter build ios --release --no-codesign --dart-define=APP_NAME=ZZDesk
-
-      - name: Package unsigned ipa
-        run: |
-          mkdir -p Payload
-          cp -r flutter/build/ios/iphoneos/Runner.app Payload/
-          zip -r ZZDesk.ipa Payload
-
-      - name: Upload unsigned ipa
+      - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
           name: ZZDesk-ios-unsigned-ipa
-          path: ZZDesk.ipa
+          path: |
+            dist/ZZDesk-ios-unsigned.ipa
+            dist/SHA256SUMS.txt
+            dist/SOURCE_COMMIT.txt
+          if-no-files-found: error
+          retention-days: 30
