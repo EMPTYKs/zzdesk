@@ -4,7 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_test/flutter_test.dart' hide isMacOS;
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 import 'package:zzdesk/common.dart';
@@ -28,6 +28,13 @@ import 'package:zzdesk/models/platform_model.dart';
 class _LayoutClient extends Fake implements ZzdeskImpl {
   _LayoutClient({this.full = false});
   final bool full;
+  // This fixture represents a Mac with the existing permissions granted.
+  @override
+  bool mainIsCanScreenRecording({required bool prompt, dynamic hint}) => true;
+  @override
+  bool mainIsProcessTrusted({required bool prompt, dynamic hint}) => true;
+  @override
+  bool mainIsCanInputMonitoring({required bool prompt, dynamic hint}) => true;
   @override
   int getDoubleClickTime({dynamic hint}) => 500;
   @override
@@ -128,6 +135,172 @@ class _LayoutClient extends Fake implements ZzdeskImpl {
 }
 
 void main() {
+  testWidgets('macOS workspace caption drag and click boundaries',
+      (tester) async {
+    isTest = true;
+    platformFFI.setBindingForTesting(_LayoutClient(full: true));
+    await initGlobalFFI();
+    const native = MethodChannel('window_manager');
+    const uniLinks = MethodChannel('uni_links/events');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    var maximized = false;
+    messenger.setMockMethodCallHandler(native, (call) async {
+      calls.add(call);
+      if (call.method == 'isMaximized') return maximized;
+      if (call.method == 'isFullScreen') return false;
+      if (call.method == 'maximize') maximized = true;
+      if (call.method == 'unmaximize') maximized = false;
+      return null;
+    });
+    messenger.setMockMethodCallHandler(uniLinks, (call) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(native, null));
+    addTearDown(() => messenger.setMockMethodCallHandler(uniLinks, null));
+    final interval = VisibilityDetectorController.instance.updateInterval;
+    VisibilityDetectorController.instance.updateInterval = Duration.zero;
+    addTearDown(
+        () => VisibilityDetectorController.instance.updateInterval = interval);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 800);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    stateGlobal.isPortrait.value = false;
+    stateGlobal.showTabBar.value = true;
+    stateGlobal.isMaximized.value = false;
+    peerCardUiType.value = PeerUiType.grid;
+    gFFI.recentPeersModel.peers = [
+      Peer.fromJson({
+        'id': '864209731',
+        'platform': 'Windows',
+        'alias': 'Home-PC',
+        'username': 'demo',
+        'hostname': 'workstation',
+      })
+        ..online = true,
+    ];
+    gFFI.serverModel.serverId.text = '123 456 789';
+    gFFI.serverModel.serverPasswd.text = 'demo-only';
+    await tester.pumpWidget(GetMaterialApp(
+        theme: MyTheme.lightTheme,
+        home: ChangeNotifierProvider.value(
+            value: gFFI.peerTabModel, child: const DesktopTabPage())));
+    await tester.pumpAndSettle();
+
+    Future<void> mouseDrag(Offset start) async {
+      final mouse =
+          await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+      await mouse.addPointer(location: start);
+      await mouse.down(start);
+      await mouse.moveBy(const Offset(-34, 24));
+      await tester.pump();
+      await mouse.up();
+      await mouse.removePointer();
+      await tester.pumpAndSettle();
+    }
+
+    int methodCount(String method) =>
+        calls.where((call) => call.method == method).length;
+    final logo = find.byWidgetPredicate((widget) =>
+        widget is Image &&
+        widget.image is AssetImage &&
+        (widget.image as AssetImage).assetName == 'assets/icon.png');
+    expect(logo, findsOneWidget);
+    expect(tester.getRect(logo).left, 108);
+    expect(tester.getSize(logo), const Size(38, 38));
+    // macOS keeps its AppKit controls; never generate Flutter lookalikes.
+    expect(find.byTooltip('Minimize'), findsNothing);
+    expect(find.byTooltip('Maximize'), findsNothing);
+
+    for (final size in [
+      const Size(1280, 800),
+      const Size(650, 480),
+      const Size(420, 360),
+    ]) {
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'Viewport $size');
+      // The actual main title bar is 68dp including its divider. Test
+      // top, middle and lower blank space and the far-right whitespace.
+      for (final point in [
+        Offset(size.width / 2, 4),
+        Offset(size.width / 2, 33),
+        Offset(size.width - 4, 64),
+        tester.getCenter(logo),
+      ]) {
+        calls.clear();
+        await mouseDrag(point);
+        expect(methodCount('startDragging'), 1,
+            reason: 'Caption $point at $size');
+        expect(
+            calls.where((call) =>
+                call.method == 'setMovable' &&
+                (call.arguments as Map)['isMovable'] == false),
+            isNotEmpty);
+      }
+      // The original reserved native-button area is not a Flutter drag
+      // target, even when a native event falls through to the Flutter view.
+      calls.clear();
+      await mouseDrag(const Offset(36, 16));
+      expect(methodCount('startDragging'), 0);
+    }
+
+    tester.view.physicalSize = const Size(1280, 800);
+    await tester.pumpAndSettle();
+    calls.clear();
+    await tester.tapAt(const Offset(640, 4));
+    await tester.pumpAndSettle();
+    expect(methodCount('maximize'), 0);
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 550)));
+    calls.clear();
+    await tester.tapAt(const Offset(640, 4));
+    await tester.tapAt(const Offset(640, 4));
+    await tester.pumpAndSettle();
+    expect(methodCount('maximize'), 1);
+    expect(maximized, isTrue);
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 550)));
+    calls.clear();
+    await tester.tapAt(const Offset(640, 64));
+    await tester.tapAt(const Offset(640, 64));
+    await tester.pumpAndSettle();
+    expect(methodCount('unmaximize'), 1);
+    expect(maximized, isFalse);
+
+    // Actual workspace controls remain outside the caption, including the
+    // sidebar, address field and actions. Exercise normal navigation.
+    final home = find.byKey(const ValueKey('workspace-nav-Home'));
+    final settings = find.byKey(const ValueKey('workspace-nav-Settings'));
+    final field = find.descendant(
+        of: find.byType(RawAutocomplete<Peer>),
+        matching: find.byType(TextField));
+    calls.clear();
+    await mouseDrag(tester.getCenter(home));
+    await mouseDrag(tester.getCenter(field));
+    expect(methodCount('startDragging'), 0);
+    await tester.tap(field);
+    await tester.enterText(field, 'demo123');
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, 'demo123');
+    await tester.tap(settings);
+    await tester.pumpAndSettle();
+    expect(find.byType(DesktopSettingPage), findsOneWidget);
+    await tester.tap(home);
+    await tester.pumpAndSettle();
+    final more = find.byKey(const ValueKey('desktop-home-more'));
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    expect(find.text('Transfer file'), findsOneWidget);
+    await tester.tapAt(const Offset(36, 16));
+    await tester.pumpAndSettle();
+    expect(methodCount('startDragging'), 0);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    // The peers view has a deferred online refresh after navigation.
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: !isMacOS);
   testWidgets(
       'full desktop production home displays four fictional devices and unique settings',
       (tester) async {

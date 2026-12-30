@@ -182,6 +182,14 @@ jobs:
           Path("BUILD_FEATURES.txt").write_text("\n".join(sorted(features)) + "\n")
           print("Verified native dylib features:", ", ".join(sorted(features)))
           PY
+      - name: Test macOS workspace caption interaction
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd flutter
+          flutter test --no-pub --concurrency=1 test/desktop_home_visual_test.dart --plain-name 'macOS workspace caption drag and click boundaries' --reporter expanded | tee "$RUNNER_TEMP/zzdesk-macos-caption-test.log"
+          grep -F 'All tests passed!' "$RUNNER_TEMP/zzdesk-macos-caption-test.log"
+
       - name: Verify and package app (zip + dmg)
         run: |
           APP="flutter/build/macos/Build/Products/Release/ZZDesk.app"

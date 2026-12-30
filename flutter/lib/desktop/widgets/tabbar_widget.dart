@@ -615,15 +615,24 @@ class _DesktopTabState extends State<DesktopTab>
   Widget _buildBar() {
     final isIncomingHomePage = bind.isIncomingOnly() && isInHomePage();
     final workspaceNav = _brandMainBar && widget.useWorkspaceNavigation;
+    final macWorkspaceCaption = workspaceNav && isMacOS;
     return Row(
+      // The macOS caption includes the padding above/below the logo.
+      // Other platforms retain the original centered row constraints.
+      crossAxisAlignment: macWorkspaceCaption
+          ? CrossAxisAlignment.stretch
+          : CrossAxisAlignment.center,
       children: [
+        // Leave the existing native traffic-light reservation outside
+        // Flutter's caption gesture, without changing its size or position.
+        if (macWorkspaceCaption) const SizedBox(width: 78),
         Expanded(
             child: GestureDetector(
-                // The workspace moved navigation out of this caption. Its
-                // Spacer has no hit-testable content; keep the blank Windows
-                // caption as a real drag/double-click target. System buttons
-                // are siblings and the original resize edges remain outside.
-                behavior: workspaceNav && isWindows
+                // Workspace navigation moved below the caption. Its Spacer
+                // has no hit-testable content; explicitly receive blank
+                // caption drags and double-clicks on both desktop platforms.
+                // Native resize edges and window actions remain outside.
+                behavior: workspaceNav && (isWindows || isMacOS)
                     ? HitTestBehavior.opaque
                     : HitTestBehavior.deferToChild,
                 // custom double tap handler
@@ -659,7 +668,7 @@ class _DesktopTabState extends State<DesktopTab>
                 child: Row(
                   children: [
                     Offstage(
-                        offstage: !isMacOS,
+                        offstage: !isMacOS || macWorkspaceCaption,
                         child: const SizedBox(
                           width: 78,
                         )),
@@ -734,7 +743,8 @@ class _DesktopTabState extends State<DesktopTab>
           onClose: onWindowCloseButton,
           labelGetter: labelGetter,
         ).paddingOnly(
-            left: 10, right: _brandMainBar && !isMacOS && !isWindows ? 28 : 0)
+            left: macWorkspaceCaption ? 0 : 10,
+            right: _brandMainBar && !isMacOS && !isWindows ? 28 : 0)
       ],
     );
   }
