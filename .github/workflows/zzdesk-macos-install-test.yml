@@ -1,0 +1,94 @@
+name: ZZDesk macOS DMG installation test
+on:
+  workflow_dispatch:
+    inputs:
+      source_run:
+        description: Successful macOS build run ID
+        required: true
+        default: '52720489398'
+      source_sha:
+        description: Expected source commit
+        required: true
+        default: 'dc22fab2ce30feab88068ad5f68c82ed2c2bdfc7'
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/zzdesk-macos-install-test.yml'
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: zzdesk-macos-install-test
+  cancel-in-progress: false
+jobs:
+  install-test:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha || 'dc22fab2ce30feab88068ad5f68c82ed2c2bdfc7' }}
+    steps:
+      - name: Download the existing Mac artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: zzdesk-macos-arm64
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.source_run || '52720489398' }}
+          path: package
+      - name: Verify downloaded files and install from DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(uname -s)" = Darwin
+          sw_vers
+          cd package
+          test "$(cat SOURCE_COMMIT.txt)" = "$SOURCE_SHA"
+          shasum -a 256 -c SHA256SUMS.txt
+          hdiutil verify zzdesk-macos-arm64.dmg
+          MOUNT="$RUNNER_TEMP/zzdesk-test-mount"
+          INSTALL_DIR="$HOME/Applications"
+          APP="$INSTALL_DIR/ZZDesk.app"
+          mkdir -p "$MOUNT" "$INSTALL_DIR"
+          test ! -e "$APP"
+          cleanup_mount() {
+            hdiutil detach "$MOUNT" >/dev/null 2>&1 || true
+          }
+          trap cleanup_mount EXIT
+          hdiutil attach -readonly -nobrowse -mountpoint "$MOUNT" zzdesk-macos-arm64.dmg
+          test -d "$MOUNT/ZZDesk.app"
+          test "$(readlink "$MOUNT/Applications")" = /Applications
+          ditto "$MOUNT/ZZDesk.app" "$APP"
+          hdiutil detach "$MOUNT"
+          trap - EXIT
+          PLIST="$APP/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$PLIST")" = com.zzk.zzdesk
+          echo "Version: $(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$PLIST")"
+          EXE=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$PLIST")
+          for BIN in "$APP/Contents/MacOS/$EXE" "$APP/Contents/MacOS/service" "$APP/Contents/Frameworks/liblibzzdesk.dylib"; do
+            test -s "$BIN"
+            xcrun lipo -archs "$BIN" | grep -Fx arm64
+          done
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          echo "Gatekeeper assessment (ad-hoc, not notarized; may be rejected):"
+          spctl --assess --type execute --verbose=2 "$APP" || true
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          echo "EXE=$EXE" >> "$GITHUB_ENV"
+      - name: Launch the installed app through LaunchServices
+        shell: bash
+        run: |
+          set -euo pipefail
+          open -n -a "$APP"
+          PATTERN="^${APP}/Contents/MacOS/${EXE}( |$)"
+          PID=""
+          for i in {1..20}; do
+            PID="$(pgrep -f "$PATTERN" | head -n 1 || true)"
+            if [ -n "$PID" ]; then break; fi
+            sleep 1
+          done
+          test -n "$PID"
+          sleep 30
+          kill -0 "$PID"
+          ps -p "$PID" -o pid,etime,command
+          echo "INSTALL TEST OK: downloaded DMG verified, mounted, copied, unmounted, app launched and alive after 30 seconds."
+          kill "$PID" || true
