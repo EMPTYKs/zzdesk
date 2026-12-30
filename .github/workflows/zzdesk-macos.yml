@@ -18,7 +18,9 @@ concurrency:
 env:
   FLUTTER_VERSION: '3.44.9'
   RUST_VERSION: '1.81'
-  VCPKG_TAG: '2025.07.15'
+  VCPKG_COMMIT_ID: '9e593bb18ea69cc5095e012465dcd675a822ed0d'
+  VCPKG_BINARY_SOURCES: 'clear;x-gha,readwrite'
+  X_VCPKG_ASSET_SOURCES: 'x-azurl,https://vcpkg.storage.devdiv.microsoft.com/assets,readwrite'
   CARGO_INCREMENTAL: 'false'
 jobs:
   generate-bridge:
@@ -37,7 +39,7 @@ jobs:
         with:
           submodules: recursive
       - name: Set VCPKG_ROOT
-        run: echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+        run: echo "VCPKG_ROOT=$GITHUB_WORKSPACE/vcpkg" >> "$GITHUB_ENV"
       - name: Download bridge artifact (Flutter 3.44)
         uses: actions/download-artifact@v4
         with:
@@ -80,15 +82,12 @@ jobs:
             ~/.cargo/git/db/
           key: macos-arm64-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: macos-arm64-cargo-
-      - name: Setup vcpkg
-        run: |
-          git clone --depth 1 --branch "$VCPKG_TAG" https://github.com/microsoft/vcpkg "$VCPKG_ROOT"
-          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
-      - name: Cache vcpkg packages
-        uses: actions/cache@v4
+      - name: Setup vcpkg with Github Actions cache storage
+        uses: lukka/run-vcpkg@v11
         with:
-          path: ${{ runner.temp }}/vcpkg/installed
-          key: macos-arm64-vcpkg-${{ env.VCPKG_TAG }}-${{ hashFiles('vcpkg.json') }}
+          vcpkgDirectory: /Users/runner/work/zzdesk/zzdesk/vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: false
       - name: Install vcpkg dependencies (arm64-osx)
         run: |
           "$VCPKG_ROOT/vcpkg" install --triplet arm64-osx --x-install-root="$VCPKG_ROOT/installed" opus libvpx libyuv aom
