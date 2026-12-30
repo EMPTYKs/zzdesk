@@ -96,7 +96,7 @@ jobs:
             -C linker=/usr/bin/clang -C link-arg=-fapple-link-rtlib \
             "$RUNNER_TEMP/zzdesk_apple_link_probe.rs" \
             -o "$RUNNER_TEMP/zzdesk_apple_link_probe.dylib"
-          xcrun lipo -verify_arch arm64 "$RUNNER_TEMP/zzdesk_apple_link_probe.dylib"
+          xcrun lipo -archs "$RUNNER_TEMP/zzdesk_apple_link_probe.dylib" | grep -Fx arm64
       - name: Cache cargo registry
         uses: actions/cache@v4
         with:
@@ -147,11 +147,11 @@ jobs:
           test -d "$APP"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Contents/Info.plist")" = com.zzk.zzdesk
           EXE=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP/Contents/Info.plist")
-          xcrun lipo -verify_arch arm64 "$APP/Contents/MacOS/$EXE"
+          xcrun lipo -archs "$APP/Contents/MacOS/$EXE" | grep -Fx arm64
           test -s "$APP/Contents/MacOS/service"
-          xcrun lipo -verify_arch arm64 "$APP/Contents/MacOS/service"
+          xcrun lipo -archs "$APP/Contents/MacOS/service" | grep -Fx arm64
           test -s "$APP/Contents/Frameworks/liblibzzdesk.dylib"
-          xcrun lipo -verify_arch arm64 "$APP/Contents/Frameworks/liblibzzdesk.dylib"
+          xcrun lipo -archs "$APP/Contents/Frameworks/liblibzzdesk.dylib" | grep -Fx arm64
           # Ad-hoc only: no paid Developer ID, certificate or notarization.
           bash .github/scripts/sign-macos-app.sh "$APP" - flutter/macos/Runner/Release.entitlements
           echo "APP=$APP" >> "$GITHUB_ENV"
