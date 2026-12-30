@@ -34,7 +34,9 @@ const CAP_INITIAL_QUIC:u64=8;
 #[path="rtc_initial_quic.rs"]
 mod initial_quic;
 #[cfg(feature="zzlink-ice-quic-experimental")]
-pub(crate) use initial_quic::{InitialQuicSignal,connect_initial_quic,initial_quic_listener,initial_quic_available,race_initial_quic};
+pub(crate) use initial_quic::{InitialQuicSignal,connect_initial_quic,initial_quic_available,race_initial_quic};
+#[cfg(all(feature="zzlink-ice-quic-experimental",not(target_os="ios")))]
+pub(crate) use initial_quic::initial_quic_listener;
 const HANDOVER_MAGIC:&[u8;4]=b"ZZL1";
 const HANDOVER_LEN:usize=4+4+32;
 fn valid_requested_capability(caps:u64)->bool {

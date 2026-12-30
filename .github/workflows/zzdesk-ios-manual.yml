@@ -87,15 +87,22 @@ jobs:
           import json
           from pathlib import Path
           expected = {"flutter", "hwcodec", "zzlink-quic-experimental", "zzlink-ice-quic-experimental"}
-          records = []
-          for path in Path("target/aarch64-apple-ios/release/.fingerprint").glob("zzdesk-*/lib-libzzdesk.json"):
-              features = json.loads(path.read_text())["features"]
-              if isinstance(features, str):
-                  features = json.loads(features)
-              records.append(set(features))
-          verified = [record for record in records if expected <= record]
-          assert verified, "missing compiled ZZLink feature set"
-          print("Native Cargo features:", ", ".join(sorted(verified[0])))
+          manifest = Path("Cargo.toml").resolve()
+          native = Path("target/aarch64-apple-ios/release/liblibzzdesk.a").resolve()
+          messages = [json.loads(line) for line in
+                      Path("target/zzdesk-ios-cargo-artifacts.jsonl").read_text().splitlines()
+                      if line.startswith("{")]
+          assert any(m.get("reason") == "build-finished" and m.get("success") for m in messages)
+          lib = [m for m in messages if m.get("reason") == "compiler-artifact"
+                 and Path(m.get("manifest_path", "")).resolve() == manifest
+                 and m.get("target", {}).get("name") == "libzzdesk"
+                 and "staticlib" in m.get("target", {}).get("crate_types", [])
+                 and native in [Path(f).resolve() for f in m.get("filenames", [])]]
+          assert len(lib) == 1, "expected exactly one Cargo artifact for the native iOS archive"
+          features = set(lib[0]["features"])
+          assert expected <= features, f"missing Cargo features: {sorted(expected - features)}"
+          assert native.is_file() and native.stat().st_size > 0
+          print("Native Cargo features:", ", ".join(sorted(features)))
           PY
           cat dist/BUILD_FEATURES.txt
           echo "Verified unsigned ARM64 iOS device archive"

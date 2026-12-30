@@ -141,7 +141,15 @@ native)
         flutter,hwcodec|flutter,hwcodec,zzlink-ice-quic-experimental) ;;
         *) echo "Unsupported iOS feature profile" >&2; exit 2 ;;
     esac
-    cargo build --locked --features "$ZZDESK_IOS_FEATURES" --release --target aarch64-apple-ios --lib
+    if [ "$ZZDESK_IOS_FEATURES" = flutter,hwcodec,zzlink-ice-quic-experimental ]; then
+        # Cargo JSON messages expose the actual compiler artifact and its features;
+        # the internal fingerprint layout is not a stable interface.
+        mkdir -p "$repo/target"
+        cargo build --locked --features "$ZZDESK_IOS_FEATURES" --release --target aarch64-apple-ios --lib \
+            --message-format=json-render-diagnostics | tee "$repo/target/zzdesk-ios-cargo-artifacts.jsonl"
+    else
+        cargo build --locked --features "$ZZDESK_IOS_FEATURES" --release --target aarch64-apple-ios --lib
+    fi
     test -s target/aarch64-apple-ios/release/liblibzzdesk.a
     xcrun lipo -archs target/aarch64-apple-ios/release/liblibzzdesk.a | grep -w arm64
     ;;

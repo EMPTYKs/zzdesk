@@ -194,8 +194,6 @@ pub(crate) async fn initial_quic_listener(server:crate::server::ServerPtr){
         delay=(delay*2).min(60);
     }
 }
-#[cfg(target_os="ios")]
-pub(crate) async fn initial_quic_listener(_:crate::server::ServerPtr){}
 #[cfg(test)]
 mod tests{
     use super::*;
