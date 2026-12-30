@@ -1,0 +1,76 @@
+name: ZZDesk published Mac 1.0.3 signing repair diagnostic
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: zzdesk-macos-signing-repair-1.0.3
+  cancel-in-progress: false
+jobs:
+  repair-test:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the exact old published build
+        uses: actions/download-artifact@v4
+        with:
+          name: zzdesk-macos-arm64
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: '52740648034'
+          path: old
+      - name: Verify old DMG and code UUIDs, repair only signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          sw_vers
+          test "$(uname -m)" = arm64
+          test "$(cat old/SOURCE_COMMIT.txt)" = 75ad065892c4979b641bb2fa06909b9fee2d2112
+          (cd old && shasum -a 256 -c SHA256SUMS.txt)
+          echo "7850f8f05b654ed5fed5be351a833498249ffc9b41edd3903ce476e0f7995188  old/zzdesk-macos-arm64.dmg" | shasum -a 256 -c
+          grep -Fx zzlink-ice-quic-experimental old/BUILD_FEATURES.txt
+          grep -Fx zzlink-quic-experimental old/BUILD_FEATURES.txt
+          hdiutil verify old/zzdesk-macos-arm64.dmg
+          mkdir -p repaired staging
+          mount="$(mktemp -d)"
+          trap 'hdiutil detach "$mount" >/dev/null 2>&1 || true; rmdir "$mount" 2>/dev/null || true' EXIT
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" old/zzdesk-macos-arm64.dmg
+          app="$mount/ZZDesk.app"
+          xcrun dwarfdump --uuid "$app/Contents/MacOS/ZZDesk" | grep -Fi e6c17c8a-fe56-3ce4-bdbf-072faa5effab
+          xcrun dwarfdump --uuid "$app/Contents/Frameworks/FlutterMacOS.framework/Versions/A/FlutterMacOS" | grep -Fi 4c4c4491-5555-3144-a13d-98496080a6b4
+          codesign --verify --deep --strict "$app"
+          ditto "$app" staging/ZZDesk.app
+          bash .github/scripts/sign-macos-app.sh staging/ZZDesk.app - flutter/macos/Runner/Release.entitlements
+          # Verify every executable's unsigned bytes and all non-signature resources,
+          # rather than trusting a changed code-signature hash or build labels alone.
+          python3 .github/scripts/check-macos-signature-only.py "$app" staging/ZZDesk.app | tee repaired/CODE_IDENTITY.txt
+          hdiutil detach "$mount"
+          ln -s /Applications staging/Applications
+          hdiutil create -volname ZZDesk -srcfolder staging -ov -format UDZO repaired/zzdesk-macos-arm64.dmg
+          hdiutil verify repaired/zzdesk-macos-arm64.dmg
+          ditto -c -k --keepParent staging/ZZDesk.app repaired/zzdesk-macos-arm64.zip
+          (cd repaired && shasum -a 256 zzdesk-macos-arm64.dmg zzdesk-macos-arm64.zip > SHA256SUMS.txt)
+          cp old/SOURCE_COMMIT.txt old/BUILD_FEATURES.txt repaired/
+          git rev-parse HEAD > repaired/SIGNING_FIX_COMMIT.txt
+      - name: Install the repaired DMG and launch twice
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .github/scripts/test-macos-dmg-install.sh "$GITHUB_WORKSPACE/repaired/zzdesk-macos-arm64.dmg" /Applications/ZZDesk.app flutter/macos/Runner/Release.entitlements "$RUNNER_TEMP/zzdesk-repair-evidence"
+      - name: Upload repaired diagnostic package only after validation
+        uses: actions/upload-artifact@v4
+        with:
+          name: zzdesk-macos-arm64-signing-repair
+          path: repaired/
+          if-no-files-found: error
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zzdesk-macos-signing-repair-evidence
+          path: |
+            repaired/CODE_IDENTITY.txt
+            ${{ runner.temp }}/zzdesk-repair-evidence/
+          if-no-files-found: warn
