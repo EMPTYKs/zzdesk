@@ -141,7 +141,8 @@ jobs:
           path = Path("build.py")
           source = path.read_text()
           old = "MACOSX_DEPLOYMENT_TARGET=12.3 cargo build --locked --features {features} --release"
-          new = "MACOSX_DEPLOYMENT_TARGET=12.3 cargo build --locked --features {features},zzlink-ice-quic-experimental --release"
+          new = ('MACOSX_DEPLOYMENT_TARGET=12.3 cargo build --locked --features {features},zzlink-ice-quic-experimental --release'
+                 ' --message-format=json-render-diagnostics > "$RUNNER_TEMP/zzdesk-cargo-artifacts.jsonl"')
           assert source.count(old) == 1, "unexpected macOS build entry"
           path.write_text(source.replace(old, new))
           PY
@@ -153,20 +154,30 @@ jobs:
           flutter config --enable-macos-desktop --no-enable-swift-package-manager
           (cd flutter && flutter pub get --enforce-lockfile)
           python3 build.py --flutter --hwcodec --unix-file-copy-paste --screencapturekit
-          # Verify Cargo actually compiled this feature in the release library, not merely the UI.
+          # Cargo machine-readable artifact records identify the actual built library.
+          # Do not rely on the implementation-specific fingerprint directory layout.
           python3 - <<'PY'
-          import json
+          import json, os
           from pathlib import Path
-          manifests = list(Path("target/release/.fingerprint").glob("zzdesk-*/lib-libzzdesk.json"))
-          features = []
-          for manifest in manifests:
-              record = json.loads(manifest.read_text())
-              raw = record.get("features", [])
-              features.append(json.loads(raw) if isinstance(raw, str) else raw)
-          selected = [f for f in features if "zzlink-ice-quic-experimental" in f]
-          assert selected, "ZZLink QUIC feature missing from release library"
-          Path("BUILD_FEATURES.txt").write_text("\n".join(sorted(selected[0])) + "\n")
-          print("Verified built features:", selected[0])
+          manifest = Path("Cargo.toml").resolve()
+          native = Path("target/release/liblibzzdesk.dylib").resolve()
+          required = {"flutter", "hwcodec", "unix-file-copy-paste", "screencapturekit",
+                      "zzlink-quic-experimental", "zzlink-ice-quic-experimental"}
+          messages = [json.loads(line) for line in
+                      (Path(os.environ["RUNNER_TEMP"]) / "zzdesk-cargo-artifacts.jsonl").read_text().splitlines()
+                      if line.startswith("{")]
+          assert any(m.get("reason") == "build-finished" and m.get("success") for m in messages)
+          lib = [m for m in messages if m.get("reason") == "compiler-artifact"
+                 and Path(m.get("manifest_path", "")).resolve() == manifest
+                 and m.get("target", {}).get("name") == "libzzdesk"
+                 and "cdylib" in m.get("target", {}).get("crate_types", [])
+                 and native in [Path(f).resolve() for f in m.get("filenames", [])]]
+          assert len(lib) == 1, "expected exactly one Cargo artifact for the native dylib"
+          features = set(lib[0]["features"])
+          assert required <= features, f"missing Cargo features: {sorted(required - features)}"
+          assert native.is_file() and native.stat().st_size > 0
+          Path("BUILD_FEATURES.txt").write_text("\n".join(sorted(features)) + "\n")
+          print("Verified native dylib features:", ", ".join(sorted(features)))
           PY
       - name: Verify and package app (zip + dmg)
         run: |
