@@ -79,6 +79,14 @@ const ICE: u32 = 9;
 const CLOSE: u32 = 10;
 const ERROR: u32 = 11;
 const PING: u32 = 12;
+const ENROLL_CHALLENGE: u32 = 20;
+const ENROLL_PROVE: u32 = 21;
+const ENROLL_READY: u32 = 22;
+const ENROLL_PURPOSE: &[u8; 4] = b"ZRE1";
+fn mobile_auto_id(id: &str) -> bool {
+    id.len()==10 && id.bytes().all(|c| c.is_ascii_digit())
+        && id.parse::<u32>().is_ok_and(|v| (1_000_000_000..2_000_000_000).contains(&v))
+}
 const CONTROLLER: u32 = 1;
 const CONTROLLED: u32 = 2;
 const MAX_SDP: usize = 16384;
@@ -185,6 +193,35 @@ fn endpoint_with_https_port(host: &str, configured_https_port: u16) -> Option<St
         configured_https_port
     };
     Some(format!("wss://{authority}:{port}/ws/rtc"))
+}
+/// Authentication only; called after strict TLS and mobile controller/policy guards.
+fn prepare_enrollment_proof(endpoint:&str, own_id:&str, hello:&RtcControl, challenge:&RtcControl,
+    root:&sign::PublicKey, pk:&sign::PublicKey, sk:&sign::SecretKey, uuid:&[u8]) -> ResultType<RtcControl> {
+    let expected=RtcControl {
+        version:VERSION,kind:ENROLL_CHALLENGE,role:CONTROLLER,
+        peer_id:own_id.to_owned(),nonce:hello.nonce.clone(),
+        channel:challenge.channel.clone(),challenge:challenge.challenge.clone(),
+        payload:Bytes::from_static(ENROLL_PURPOSE),capabilities:CAP|hello.capabilities,
+        ..Default::default()
+    };
+    if challenge.channel.len()!=32 || challenge.challenge.len()!=32
+        || canonical(challenge)!=canonical(&expected) || !verify(challenge,root) {
+        bail!("RTC enrollment challenge not authenticated");
+    }
+    if hello.role!=CONTROLLER || !mobile_auto_id(own_id) || uuid!=pk.as_ref() || hello.capabilities & CAP_DURATION == 0 {
+        bail!("RTC enrollment local identity changed");
+    }
+    let mut payload=Vec::with_capacity(68);
+    payload.extend_from_slice(ENROLL_PURPOSE);
+    payload.extend_from_slice(uuid);
+    payload.extend_from_slice(hbb_common::sodiumoxide::crypto::hash::sha256::hash(endpoint.as_bytes()).as_ref());
+    let mut prove=RtcControl{kind:ENROLL_PROVE,peer_pk:pk.0.to_vec().into(),payload:payload.into(),..expected};
+    sign_frame(&mut prove,sk);
+    Ok(prove)
+}
+fn validate_enrollment_receipt(receipt:&RtcControl,proof:&RtcControl,root:&sign::PublicKey)->bool {
+    let expected=RtcControl{kind:ENROLL_READY,..proof.clone()};
+    canonical(receipt)==canonical(&expected) && verify(receipt,root)
 }
 fn keys() -> ResultType<(String, sign::PublicKey, sign::SecretKey)> {
     let (sk, pk) = Config::get_existing_key_pair()
@@ -298,6 +335,20 @@ impl Channel {
         role: u32,
         requested_cap:u64,
     ) -> ResultType<Self> {
+        Self::connect_identity_with_enrollment_policy(endpoint,root,own_id,pk,sk,role,requested_cap,
+            |id,sk,pk| {
+                if !cfg!(any(target_os="android",target_os="ios")) || Config::no_register_device()
+                    || Config::get_id()!=id || !Config::rtc_enrollment_identity_persisted(id,sk.as_ref(),pk.as_ref()) {
+                    return None;
+                }
+                Some(hbb_common::get_uuid())
+            }).await
+    }
+    async fn connect_identity_with_enrollment_policy(
+        endpoint:&str,root:sign::PublicKey,own_id:String,pk:sign::PublicKey,sk:sign::SecretKey,
+        role:u32,requested_cap:u64,
+        enrollment_identity:impl Fn(&str,&sign::SecretKey,&sign::PublicKey)->Option<Vec<u8>>,
+    )->ResultType<Self>{
         if !valid_requested_capability(requested_cap){bail!("RTC unsupported capability request");}
         let ws = WsFramedStream::new(endpoint, None, HANDSHAKE_MS).await?;
         let mut stream = Stream::WebSocket(ws);
@@ -329,7 +380,26 @@ impl Channel {
         };
         ch.send(hello.clone()).await?;
         log::info!("RTC signaling: HELLO sent, role={}",role);
-        let challenge = ch.recv().await?;
+        let mut challenge = ch.recv().await?;
+        if challenge.kind==ENROLL_CHALLENGE {
+            if role!=CONTROLLER || !mobile_auto_id(&ch.own_id) {
+                bail!("RTC controller enrollment not permitted");
+            }
+            let uuid=enrollment_identity(&ch.own_id,&ch.sk,&pk)
+                .ok_or_else(||anyhow!("RTC enrollment local policy or durable identity unavailable"))?;
+            let prove=prepare_enrollment_proof(endpoint,&ch.own_id,&hello,&challenge,&ch.root,&pk,&ch.sk,&uuid)?;
+            ch.send(prove.clone()).await?;
+            let receipt=ch.recv().await?;
+            if !validate_enrollment_receipt(&receipt,&prove,&ch.root) {
+                bail!("RTC enrollment receipt invalid");
+            }
+            if enrollment_identity(&ch.own_id,&ch.sk,&pk).as_deref()!=Some(uuid.as_slice()) {
+                bail!("RTC enrollment local policy changed");
+            }
+            log::info!("RTC controller-only enrollment verified");
+            // After one enrollment exchange, still require the original normal auth.
+            challenge=ch.recv().await?;
+        }
         let expected = RtcControl {
             version: VERSION,
             kind: CHALLENGE,
@@ -1240,6 +1310,101 @@ pub(crate) async fn listener(server: crate::server::ServerPtr) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn enrollment_proof_pinned_root_and_exact_identity() {
+        sodiumoxide_init_for_enrollment_test();
+        let (root,root_sk)=sign::gen_keypair();let (pk,sk)=sign::gen_keypair();let (fake,fake_sk)=sign::gen_keypair();
+        let id="1234567890";
+        let hello=RtcControl{version:VERSION,kind:HELLO,role:CONTROLLER,peer_id:id.into(),nonce:nonce(),capabilities:CAP_DURATION,..Default::default()};
+        let mut challenge=RtcControl{version:VERSION,kind:ENROLL_CHALLENGE,role:CONTROLLER,peer_id:id.into(),nonce:hello.nonce.clone(),channel:nonce(),challenge:nonce(),payload:Bytes::from_static(ENROLL_PURPOSE),capabilities:CAP|CAP_DURATION,..Default::default()};
+        sign_frame(&mut challenge,&root_sk);
+        let endpoint="wss://127.0.0.1:443/ws/rtc";
+        let proof=prepare_enrollment_proof(endpoint,id,&hello,&challenge,&root,&pk,&sk,pk.as_ref()).unwrap();
+        assert_eq!(proof.kind,ENROLL_PROVE);assert!(verify(&proof,&pk));
+        let mut receipt=RtcControl{kind:ENROLL_READY,..proof.clone()};sign_frame(&mut receipt,&root_sk);
+        assert!(validate_enrollment_receipt(&receipt,&proof,&root));
+        let mut forged=receipt.clone();sign_frame(&mut forged,&fake_sk);
+        assert!(!validate_enrollment_receipt(&forged,&proof,&root));
+        let mut altered=receipt.clone();altered.payload=Bytes::from_static(b"other endpoint");sign_frame(&mut altered,&root_sk);
+        assert!(!validate_enrollment_receipt(&altered,&proof,&root));
+        assert_eq!(&proof.payload[..4],ENROLL_PURPOSE);assert_eq!(&proof.payload[4..36],pk.as_ref());
+        assert_ne!(proof.payload,prepare_enrollment_proof("wss://127.0.0.1:444/ws/rtc",id,&hello,&challenge,&root,&pk,&sk,pk.as_ref()).unwrap().payload);
+        assert!(prepare_enrollment_proof(endpoint,id,&hello,&challenge,&fake,&pk,&sk,pk.as_ref()).is_err());
+        assert!(prepare_enrollment_proof(endpoint,id,&hello,&challenge,&root,&pk,&sk,fake.as_ref()).is_err());
+        let mut forged=challenge.clone();forged.nonce=nonce();sign_frame(&mut forged,&root_sk);
+        assert!(prepare_enrollment_proof(endpoint,id,&hello,&forged,&root,&pk,&sk,pk.as_ref()).is_err());
+        let mut forged=challenge.clone();sign_frame(&mut forged,&fake_sk);
+        assert!(prepare_enrollment_proof(endpoint,id,&hello,&forged,&root,&pk,&sk,pk.as_ref()).is_err());
+    }
+    #[cfg(feature="zzlink-ice-quic-experimental")]
+    #[tokio::test(flavor="multi_thread")]
+    #[ignore="requires explicit isolated local enrollment TLS proxy and ephemeral server pins"]
+    async fn real_controller_enrollment_over_verified_wss() -> ResultType<()> {
+        assert_eq!(std::env::var("ZZDESK_QA_ENROLLMENT").as_deref(),Ok("1"));
+        let dir=std::path::PathBuf::from(std::env::var("ZZDESK_QA_ENROLL_DIR")?);
+        assert!(dir.is_absolute()&&dir.is_dir()&&dir.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.starts_with("enrollment-wss-fixture-")));
+        let info:serde_json::Value=serde_json::from_slice(&std::fs::read(dir.join("ready.json"))?)?;
+        let backend:SocketAddr=info["ws"].as_str().unwrap().parse()?;
+        assert_eq!(backend.ip(),IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+        let root=crate::get_rs_pk(info["root"].as_str().unwrap()).unwrap();
+        let target_id=info["controlled_id"].as_str().unwrap().to_owned();
+        let controller_id=info["controller_id"].as_str().unwrap().to_owned();
+        let tp=sign::PublicKey::from_slice(&hbb_common::base64::decode(info["controlled_pk"].as_str().unwrap())?).unwrap();
+        let ts=sign::SecretKey::from_slice(&hbb_common::base64::decode(info["controlled_sk"].as_str().unwrap())?).unwrap();
+        let mut ca_params=rcgen::CertificateParams::new(Vec::<String>::new())?;
+        ca_params.is_ca=rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca_key=rcgen::KeyPair::generate()?;
+        let ca=ca_params.self_signed(&ca_key)?;
+        let params=rcgen::CertificateParams::new(vec!["127.0.0.1".into()])?;
+        let leaf_key=rcgen::KeyPair::generate()?;
+        let leaf=params.signed_by(&leaf_key,&ca,&ca_key)?;
+        std::fs::write(dir.join("ca.pem"),ca.pem())?;
+        std::fs::write(dir.join("leaf.pem"),leaf.pem())?;
+        std::fs::write(dir.join("leaf-key.pem"),leaf_key.serialize_pem())?;
+        // SSL_CERT_FILE affects only this explicitly isolated test process, never system trust.
+        std::env::set_var("SSL_CERT_FILE",dir.join("ca.pem"));
+        let proxy=std::process::Command::new("python")
+            .arg(dir.join("tls_proxy.py")).arg(backend.port().to_string()).arg(&dir)
+            .spawn()?;
+        struct ChildGuard(std::process::Child);
+        impl Drop for ChildGuard {fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
+        let _guard=ChildGuard(proxy);
+        let endpoint=timeout(Duration::from_secs(10),async{
+            loop {
+                if let Ok(port)=std::fs::read_to_string(dir.join("proxy.port")) {
+                    break Ok::<_,hbb_common::anyhow::Error>(format!("wss://127.0.0.1:{}/ws/rtc",port.trim().parse::<u16>()?));
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }).await??;
+        eprintln!("fixture target strict TLS and normal authentication");
+        let mut target=Channel::connect_identity_with_cap(&endpoint,root,target_id.clone(),tp,ts,CONTROLLED,CAP_DURATION).await?;
+        let (cp,cs)=sign::gen_keypair();
+        eprintln!("fixture fresh controller strict TLS enrollment");
+        let mut controller=Channel::connect_identity_with_enrollment_policy(&endpoint,root,controller_id.clone(),cp,cs.clone(),CONTROLLER,CAP_DURATION,
+            |id,_,pk|if id==controller_id {Some(pk.0.to_vec())}else{None}).await?;
+        eprintln!("fixture authenticated, request invitation");
+        let open_nonce=nonce();
+        let open=controller.open(target_id.clone(),open_nonce.clone(),ATTEMPT_MS)?;
+        controller.send(open).await?;
+        let ci=timeout(Duration::from_secs(3),controller.recv()).await??;
+        let ti=timeout(Duration::from_secs(3),target.recv()).await??;
+        let c=Session::invite(&controller,&ci,Some(&target_id),Some(&open_nonce))?;
+        let t=Session::invite(&target,&ti,None,None)?;
+        assert_eq!(c.id,t.id);
+        // Reconnect through the original path, with no enrollment callback allowed.
+        eprintln!("fixture invitation accepted, close previous controller channel");
+        drop(controller);
+        let closed=timeout(Duration::from_secs(3),target.recv()).await??;
+        assert_eq!(authenticated_server_error(&closed,&root,&target.channel,&target_id,CONTROLLED,&t.id),Some(true));
+        assert_eq!(closed.reason,"closed");
+        eprintln!("fixture previous controller closed, ordinary reconnect");
+        let _repeat=Channel::connect_identity_with_cap(&endpoint,root,controller_id,cp,cs,CONTROLLER,CAP_DURATION).await?;
+        std::fs::write(dir.join("done"),b"ok")?;
+        Ok(())
+    }
+    fn sodiumoxide_init_for_enrollment_test(){hbb_common::sodiumoxide::init().unwrap();}
+
     use super::*;
     #[tokio::test]
     async fn sustained_feedback_requires_complete_signed_exchange_at_deadline(){

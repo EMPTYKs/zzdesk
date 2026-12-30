@@ -1520,6 +1520,28 @@ impl Config {
         }
     }
 
+    /// A controller-only enrollment reserves a durable identity on the server.
+    /// Never send a proof for a newly generated key before its asynchronous local store completed.
+    /// This is a raw read without logging, regeneration, migration, or changes to key_confirmed.
+    pub fn rtc_enrollment_identity_persisted(id: &str, sk: &[u8], pk: &[u8]) -> bool {
+        let persisted: Config = load_path(Self::file_(""));
+        Self::rtc_enrollment_persisted_matches(&persisted,id,sk,pk)
+    }
+
+    fn rtc_enrollment_persisted_matches(persisted:&Config,id:&str,sk:&[u8],pk:&[u8])->bool {
+        if id.is_empty() || sk.len()!=64 || pk.len()!=32 || persisted.key_pair.0.as_slice() != sk || persisted.key_pair.1.as_slice() != pk {
+            return false;
+        }
+        // Modern storage intentionally clears id and persists enc_id instead.
+        // Check the exact decrypted ID without Config::load, which may regenerate.
+        if !persisted.enc_id.is_empty() {
+            let (stored_id, encrypted, _) = decrypt_str_or_original(&persisted.enc_id, PASSWORD_ENC_VERSION);
+            encrypted && stored_id == id
+        } else {
+            persisted.id == id && !decrypt_str_or_original(&persisted.id, PASSWORD_ENC_VERSION).1
+        }
+    }
+
     pub fn no_register_device() -> bool {
         BUILTIN_SETTINGS
             .read()
@@ -3695,6 +3717,23 @@ mod tests {
             assert!(updated.salt.is_empty());
             assert_eq!(updated.id, "123456789");
         });
+    }
+
+    #[test]
+    fn test_rtc_enrollment_requires_exact_durable_encrypted_identity() {
+        let mut cfg=Config::default();
+        let id="1234567890";
+        cfg.key_pair=(vec![1;64],vec![2;32]);
+        cfg.enc_id=encrypt_str_or_original(id,PASSWORD_ENC_VERSION,ENCRYPT_MAX_LEN);
+        assert!(cfg.id.is_empty());
+        assert!(Config::rtc_enrollment_persisted_matches(&cfg,id,&[1;64],&[2;32]));
+        assert!(!Config::rtc_enrollment_persisted_matches(&cfg,"1234567891",&[1;64],&[2;32]));
+        assert!(!Config::rtc_enrollment_persisted_matches(&cfg,id,&[3;64],&[2;32]));
+        assert!(!Config::rtc_enrollment_persisted_matches(&cfg,id,&[1;64],&[3;32]));
+        cfg.enc_id.clear();
+        assert!(!Config::rtc_enrollment_persisted_matches(&cfg,id,&[1;64],&[2;32]));
+        cfg.id=id.to_owned();
+        assert!(Config::rtc_enrollment_persisted_matches(&cfg,id,&[1;64],&[2;32]));
     }
 
     #[test]
