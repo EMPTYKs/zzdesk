@@ -12,7 +12,9 @@ concurrency:
 
 env:
   FLUTTER_VERSION: "3.24.5"
-  ZZDESK_RUST: "1.75"
+  # Locked quinn-proto 0.11.15 requires Rust 1.85 or later.
+  ZZDESK_RUST: "1.101.0"
+  ZZDESK_IOS_FEATURES: "flutter,hwcodec,zzlink-ice-quic-experimental"
   ZZDESK_VCPKG_COMMIT: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   COCOAPODS_DISABLE_STATS: "true"
 
@@ -79,6 +81,23 @@ jobs:
               else bad++
             }
             END { if (bad || !ios) exit 1 }'
+          # A successful binary build must prove the requested native feature set.
+          rustc "+$ZZDESK_RUST" --version > dist/BUILD_FEATURES.txt
+          python3 - <<'PY' >> dist/BUILD_FEATURES.txt
+          import json
+          from pathlib import Path
+          expected = {"flutter", "hwcodec", "zzlink-quic-experimental", "zzlink-ice-quic-experimental"}
+          records = []
+          for path in Path("target/aarch64-apple-ios/release/.fingerprint").glob("zzdesk-*/lib-libzzdesk.json"):
+              features = json.loads(path.read_text())["features"]
+              if isinstance(features, str):
+                  features = json.loads(features)
+              records.append(set(features))
+          verified = [record for record in records if expected <= record]
+          assert verified, "missing compiled ZZLink feature set"
+          print("Native Cargo features:", ", ".join(sorted(verified[0])))
+          PY
+          cat dist/BUILD_FEATURES.txt
           echo "Verified unsigned ARM64 iOS device archive"
           ls -lh dist/ZZDesk-ios-unsigned.ipa
 
@@ -90,5 +109,6 @@ jobs:
             dist/ZZDesk-ios-unsigned.ipa
             dist/SHA256SUMS.txt
             dist/SOURCE_COMMIT.txt
+            dist/BUILD_FEATURES.txt
           if-no-files-found: error
           retention-days: 30

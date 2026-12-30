@@ -4,6 +4,7 @@ set -euo pipefail
 cd "${CM_BUILD_DIR:-$(git rev-parse --show-toplevel)}"
 repo="$PWD"
 : "${ZZDESK_RUST:=1.75}"
+: "${ZZDESK_IOS_FEATURES:=flutter,hwcodec}"
 : "${ZZDESK_VCPKG_COMMIT:=9e593bb18ea69cc5095e012465dcd675a822ed0d}"
 root="$HOME/.zzdesk-codemagic"
 export VCPKG_ROOT="$root/vcpkg"
@@ -134,7 +135,13 @@ bridge)
     ;;
 native)
     export PATH="$root/python/bin:$PATH"
-    cargo build --locked --features flutter,hwcodec --release --target aarch64-apple-ios --lib
+    # Keep the original Codemagic profile unless CI explicitly opts into the
+    # existing ZZLink transport feature; never change runtime defaults here.
+    case "$ZZDESK_IOS_FEATURES" in
+        flutter,hwcodec|flutter,hwcodec,zzlink-ice-quic-experimental) ;;
+        *) echo "Unsupported iOS feature profile" >&2; exit 2 ;;
+    esac
+    cargo build --locked --features "$ZZDESK_IOS_FEATURES" --release --target aarch64-apple-ios --lib
     test -s target/aarch64-apple-ios/release/liblibzzdesk.a
     xcrun lipo -archs target/aarch64-apple-ios/release/liblibzzdesk.a | grep -w arm64
     ;;
