@@ -1,5 +1,4 @@
 name: ZZDesk macOS
-
 on:
   workflow_dispatch:
   push:
@@ -11,38 +10,34 @@ on:
       - 'flutter/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
-
 permissions:
   contents: read
-
 concurrency:
   group: zzdesk-macos-${{ github.ref }}
   cancel-in-progress: true
-
 env:
   FLUTTER_VERSION: '3.44.9'
   RUST_VERSION: '1.81'
   VCPKG_TAG: '2025.07.15'
   CARGO_INCREMENTAL: 'false'
-
 jobs:
   generate-bridge:
     uses: ./.github/workflows/bridge.yml
     with:
       use-cache: false
-
   build-macos:
     name: Build ZZDesk macOS (arm64)
     needs: generate-bridge
     runs-on: macos-latest
     timeout-minutes: 180
     env:
-      VCPKG_ROOT: ${{ runner.temp }}/vcpkg
       MACOSX_DEPLOYMENT_TARGET: '10.14'
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      - name: Set VCPKG_ROOT
+        run: echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
       - name: Download bridge artifact (Flutter 3.44)
         uses: actions/download-artifact@v4
         with:
