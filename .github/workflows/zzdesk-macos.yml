@@ -1,0 +1,166 @@
+name: ZZDesk macOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/zzdesk-macos.yml'
+      - '.github/workflows/bridge.yml'
+      - 'src/**'
+      - 'flutter/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zzdesk-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: '3.44.9'
+  RUST_VERSION: '1.81'
+  VCPKG_TAG: '2025.07.15'
+  CARGO_INCREMENTAL: 'false'
+
+jobs:
+  generate-bridge:
+    uses: ./.github/workflows/bridge.yml
+    with:
+      use-cache: false
+
+  build-macos:
+    name: Build ZZDesk macOS (arm64)
+    needs: generate-bridge
+    runs-on: macos-latest
+    timeout-minutes: 180
+    env:
+      VCPKG_ROOT: ${{ runner.temp }}/vcpkg
+      MACOSX_DEPLOYMENT_TARGET: '10.14'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Download bridge artifact (Flutter 3.44)
+        uses: actions/download-artifact@v4
+        with:
+          name: bridge-artifact-flutter-3.44
+          path: ./
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: false
+      - name: Patch Flutter for macOS (3.44.9)
+        run: |
+          cd "$(dirname "$(which flutter)")"
+          if [ -f "$GITHUB_WORKSPACE/.github/patches/flutter_3.44.9_macos.patch" ]; then
+            git apply "$GITHUB_WORKSPACE/.github/patches/flutter_3.44.9_macos.patch" || echo "flutter macos patch skipped/failed"
+          fi
+          sed -i -e 's/_setFramesEnabledState(false);/\/\/_setFramesEnabledState(false);/g' ../packages/flutter/lib/src/scheduler/binding.dart || true
+          grep -n "setFramesEnabledState" ../packages/flutter/lib/src/scheduler/binding.dart || true
+      - name: Install build tools
+        run: brew install nasm yasm automake autoconf libtool pkg-config gnu-sed || true
+      - name: Apply ZZDesk source patches for Flutter 3.44
+        run: |
+          export PATH="$(brew --prefix gnu-sed)/libexec/gnubin:$PATH"
+          if [ -f .github/patches/apply_flutter_3.44_source_patches.sh ]; then
+            bash .github/patches/apply_flutter_3.44_source_patches.sh || echo "source patches skipped/failed"
+          fi
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: aarch64-apple-darwin
+          components: rustfmt
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: macos-arm64-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: macos-arm64-cargo-
+      - name: Setup vcpkg
+        run: |
+          git clone --depth 1 --branch "$VCPKG_TAG" https://github.com/microsoft/vcpkg "$VCPKG_ROOT"
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+      - name: Cache vcpkg packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg/installed
+          key: macos-arm64-vcpkg-${{ env.VCPKG_TAG }}-${{ hashFiles('vcpkg.json') }}
+      - name: Install vcpkg dependencies (arm64-osx)
+        run: |
+          "$VCPKG_ROOT/vcpkg" install --triplet arm64-osx --x-install-root="$VCPKG_ROOT/installed" opus libvpx libyuv aom
+          ls "$VCPKG_ROOT/installed/arm64-osx/lib"
+      - name: Configure cargo for vcpkg
+        run: |
+          mkdir -p ~/.cargo
+          cat >> ~/.cargo/config.toml <<EOF
+          [env]
+          VCPKG_ROOT = "$VCPKG_ROOT"
+          VCPKGRS_DYNAMIC = "1"
+          VCPKGRS_TRIPLET = "arm64-osx"
+          EOF
+          cat ~/.cargo/config.toml
+      - name: Build Rust library (release, hwcodec + flutter)
+        run: cargo build --locked --release --features hwcodec,flutter --lib
+      - name: Build Flutter macOS app
+        run: |
+          perl -pi -e 's/MACOSX_DEPLOYMENT_TARGET = [0-9.]+/MACOSX_DEPLOYMENT_TARGET = 10.14/g' flutter/macos/Runner.xcodeproj/project.pbxproj || true
+          perl -pi -e "s/platform :osx, '[0-9.]+'/platform :osx, '10.14'/" flutter/macos/Podfile || true
+          cd flutter
+          flutter config --enable-macos-desktop
+          flutter pub get
+          flutter build macos --release
+          ls -la build/macos/Build/Products/Release/
+      - name: Package app (zip + dmg)
+        run: |
+          APP=$(find flutter/build/macos/Build/Products/Release -maxdepth 1 -name '*.app' | head -n 1)
+          test -n "$APP"
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          codesign --force --deep --sign - "$APP" || true
+          ditto -c -k --keepParent "$APP" zzdesk-macos-arm64.zip
+          mkdir -p dmg-staging
+          cp -R "$APP" dmg-staging/
+          hdiutil create -volname ZZDesk -srcfolder dmg-staging -ov -format UDZO zzdesk-macos-arm64.dmg
+          ls -lh zzdesk-macos-arm64.zip zzdesk-macos-arm64.dmg
+      - name: Smoke test (launch app on runner)
+        run: |
+          set +e
+          EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")
+          echo "Executable: $APP/Contents/MacOS/$EXE" | tee smoke-test.log
+          xattr -cr "$APP" || true
+          "$APP/Contents/MacOS/$EXE" >> smoke-test.log 2>&1 &
+          PID=$!
+          sleep 25
+          if kill -0 "$PID" 2>/dev/null; then
+            echo "SMOKE OK: process $PID alive after 25s" | tee -a smoke-test.log
+            kill "$PID" || true
+            sleep 3
+            kill -9 "$PID" 2>/dev/null || true
+            RESULT=0
+          else
+            wait "$PID"; CODE=$?
+            echo "SMOKE FAIL: process exited early with code $CODE" | tee -a smoke-test.log
+            RESULT=1
+          fi
+          echo '--- smoke-test.log ---'
+          cat smoke-test.log
+          exit $RESULT
+      - name: Upload artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zzdesk-macos-arm64
+          path: |
+            zzdesk-macos-arm64.dmg
+            zzdesk-macos-arm64.zip
+            smoke-test.log
+          if-no-files-found: warn
+          retention-days: 30
