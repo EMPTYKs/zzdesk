@@ -49,15 +49,56 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: false
 
+      # Rust defaults to iOS 10.0; the existing app and native libraries
+      # target iOS 15.0. Verify the real Apple stack-probe symbol before
+      # building the costly vcpkg and Cargo dependency graphs.
+      - name: Verify Apple iOS clang runtime linkage
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: '15.0'
+        run: |
+          test "$(uname -m)" = arm64
+          test "$(uname -s)" = Darwin
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          rustup toolchain install "$ZZDESK_RUST" --profile minimal --component rustfmt --target aarch64-apple-ios
+          rustc "+$ZZDESK_RUST" --target aarch64-apple-ios --print deployment-target | grep -Fx 'IPHONEOS_DEPLOYMENT_TARGET=15.0'
+          cat > "$RUNNER_TEMP/zzdesk_ios_link_probe.rs" <<'RS'
+          extern "C" {
+              fn __chkstk_darwin();
+          }
+          #[no_mangle]
+          pub extern "C" fn zzdesk_ios_link_probe() {
+              // Link-only probe: not executed. Resolve the genuine SDK/runtime symbol.
+              unsafe { __chkstk_darwin() }
+          }
+          RS
+          rustc "+$ZZDESK_RUST" --edition=2021 --target aarch64-apple-ios --crate-type cdylib -C linker=/usr/bin/clang -C link-arg=-fapple-link-rtlib "$RUNNER_TEMP/zzdesk_ios_link_probe.rs" -o "$RUNNER_TEMP/zzdesk_ios_link_probe.dylib"
+          xcrun lipo -archs "$RUNNER_TEMP/zzdesk_ios_link_probe.dylib" | grep -Fx arm64
+          xcrun otool -l "$RUNNER_TEMP/zzdesk_ios_link_probe.dylib" | awk '
+            $1 == "cmd" { cmd=$2; if (cmd == "LC_VERSION_MIN_IPHONEOS") ios++ }
+            $1 == "platform" && cmd == "LC_BUILD_VERSION" {
+              p=toupper($2); if (p == "2" || p == "IOS" || p == "PLATFORM_IOS") ios++
+            }
+            ($1 == "minos" && cmd == "LC_BUILD_VERSION") || ($1 == "version" && cmd == "LC_VERSION_MIN_IPHONEOS") {
+              if ($2 == "15.0" || $2 == "15.0.0") minimum++
+            }
+            END { if (!ios || !minimum) exit 1 }'
+
       # Use the same pinned toolchain, NASM and explicit iPhoneOS triplet as
       # the previously successful Codemagic recipe, without using its quota.
       - name: Validate toolchain and install native dependencies
         run: bash .github/scripts/codemagic-ios.sh prepare
 
       - name: Compile ARM64 native library
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: '15.0'
+          CARGO_TARGET_AARCH64_APPLE_IOS_LINKER: /usr/bin/clang
+          CARGO_TARGET_AARCH64_APPLE_IOS_RUSTFLAGS: '-C link-arg=-fapple-link-rtlib'
         run: bash .github/scripts/codemagic-ios.sh native
 
       - name: Build and verify unsigned IPA
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: '15.0'
         run: bash .github/scripts/codemagic-ios.sh package
 
       - name: Verify archive provenance and iOS device platform
