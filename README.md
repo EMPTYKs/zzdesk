@@ -1,5 +1,13 @@
 # ZZDesk
 
+> **项目来源 / Upstream attribution**
+>
+> ZZDesk 是基于 [RustDesk](https://github.com/rustdesk/rustdesk) 开发并独立维护的开源衍生项目，并非 RustDesk 官方版本，也不代表原项目的认可或支持。感谢 RustDesk 项目及其所有贡献者。上游代码版权归原权利人所有，第三方组件遵循各自的许可证和版权声明。
+>
+> 本项目已对上游代码进行修改，包括品牌与跨平台界面、网络连接与 ZZLink 传输策略等。版本 1.0.3（2026-12-30）的修改记录见 [CHANGELOG-1.0.3](docs/CHANGELOG-1.0.3.md)。ZZDesk 依照 [GNU AGPL-3.0](LICENCE) 分发；对应服务端源码见 [ZZDesk Server](https://github.com/EMPTYKs/zzdesk-server)。
+>
+> ZZDesk is an independently maintained fork of RustDesk, not an official RustDesk release or an endorsed product. We thank the upstream authors and contributors. Upstream copyrights and applicable third-party licenses remain in effect. See the linked changelog and license for modification history and distribution terms.
+
 ZZDesk 是一款独立的开源远程桌面软件，适用于远程办公、设备维护和在线技术支持。你可以通过设备 ID 连接远程电脑，也可以在局域网内直接输入 IP 地址。连接后，可按对方授予的权限查看屏幕、操作键盘和鼠标、同步剪贴板或传输文件。
 
 [下载与安装](#下载与安装) · [首次连接](#首次连接) · [文件传输](#文件传输) · [连接方式](#连接方式) · [常见问题](#常见问题) · [源码构建](#源码构建) · [项目结构](#项目结构)
