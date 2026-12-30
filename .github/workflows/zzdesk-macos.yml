@@ -6,6 +6,9 @@ on:
     paths:
       - '.github/workflows/zzdesk-macos.yml'
       - '.github/workflows/bridge.yml'
+      - '.github/scripts/sign-macos-app.sh'
+      - '.github/scripts/verify-macos-adhoc-app.sh'
+      - '.github/scripts/test-macos-dmg-install.sh'
       - 'src/**'
       - 'flutter/**'
       - 'Cargo.toml'
@@ -207,7 +210,6 @@ jobs:
           set +e
           EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")
           echo "Executable: $APP/Contents/MacOS/$EXE" | tee smoke-test.log
-          xattr -cr "$APP" || true
           "$APP/Contents/MacOS/$EXE" >> smoke-test.log 2>&1 &
           PID=$!
           sleep 25
