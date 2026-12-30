@@ -33,7 +33,11 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 180
     env:
-      MACOSX_DEPLOYMENT_TARGET: '10.14'
+      # Match the previously successful Apple Silicon package configuration.
+      MACOSX_DEPLOYMENT_TARGET: '12.3'
+      CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER: /usr/bin/clang
+      # Cargo combines target-specific flags with the existing macOS pre-login flags.
+      CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS: '-C link-arg=-fapple-link-rtlib'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -73,6 +77,26 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
           targets: aarch64-apple-darwin
           components: rustfmt
+      - name: Verify Apple clang runtime linkage
+        run: |
+          test "$(uname -m)" = arm64
+          test "$(uname -s)" = Darwin
+          xcodebuild -version
+          xcrun clang --version
+          cat > "$RUNNER_TEMP/zzdesk_apple_link_probe.rs" <<'EOF'
+          extern "C" {
+              fn __isPlatformVersionAtLeast(platform: u32, major: u32, minor: u32, patch: u32) -> i32;
+          }
+          #[no_mangle]
+          pub extern "C" fn zzdesk_apple_link_probe() -> i32 {
+              unsafe { __isPlatformVersionAtLeast(1, 12, 3, 0) }
+          }
+          EOF
+          rustc --target aarch64-apple-darwin --crate-type cdylib \
+            -C linker=/usr/bin/clang -C link-arg=-fapple-link-rtlib \
+            "$RUNNER_TEMP/zzdesk_apple_link_probe.rs" \
+            -o "$RUNNER_TEMP/zzdesk_apple_link_probe.dylib"
+          xcrun lipo -verify_arch arm64 "$RUNNER_TEMP/zzdesk_apple_link_probe.dylib"
       - name: Cache cargo registry
         uses: actions/cache@v4
         with:
@@ -102,27 +126,43 @@ jobs:
           VCPKGRS_TRIPLET = "arm64-osx"
           EOF
           cat ~/.cargo/config.toml
-      - name: Build Rust library (release, hwcodec + flutter)
-        run: cargo build --locked --release --features hwcodec,flutter --lib
-      - name: Build Flutter macOS app
+      - name: Build native library, service and Flutter macOS app
         run: |
-          perl -pi -e 's/MACOSX_DEPLOYMENT_TARGET = [0-9.]+/MACOSX_DEPLOYMENT_TARGET = 10.14/g' flutter/macos/Runner.xcodeproj/project.pbxproj || true
-          perl -pi -e "s/platform :osx, '[0-9.]+'/platform :osx, '10.14'/" flutter/macos/Podfile || true
-          cd flutter
-          flutter config --enable-macos-desktop
-          flutter pub get
-          flutter build macos --release
-          ls -la build/macos/Build/Products/Release/
-      - name: Package app (zip + dmg)
+          export PATH="$(brew --prefix gnu-sed)/libexec/gnubin:$PATH"
+          # Use the same build entry point and deployment target as the verified Codemagic package.
+          sed -i 's/MACOSX_DEPLOYMENT_TARGET=[0-9]*\.[0-9]*/MACOSX_DEPLOYMENT_TARGET=12.3/' build.py
+          sed -i "s/platform :osx, '.*'/platform :osx, '12.3'/" flutter/macos/Podfile
+          sed -i 's/osx_minimum_system_version = "[0-9]*\.[0-9]*"/osx_minimum_system_version = "12.3"/' Cargo.toml
+          sed -i 's/MACOSX_DEPLOYMENT_TARGET = [0-9]*\.[0-9]*;/MACOSX_DEPLOYMENT_TARGET = 12.3;/' flutter/macos/Runner.xcodeproj/project.pbxproj
+          grep -F 'MACOSX_DEPLOYMENT_TARGET=12.3 cargo build' build.py
+          grep -F "platform :osx, '12.3'" flutter/macos/Podfile
+          grep -F 'osx_minimum_system_version = "12.3"' Cargo.toml
+          grep -F 'MACOSX_DEPLOYMENT_TARGET = 12.3;' flutter/macos/Runner.xcodeproj/project.pbxproj
+          flutter config --enable-macos-desktop --no-enable-swift-package-manager
+          (cd flutter && flutter pub get --enforce-lockfile)
+          python3 build.py --flutter --hwcodec --unix-file-copy-paste --screencapturekit
+      - name: Verify and package app (zip + dmg)
         run: |
-          APP=$(find flutter/build/macos/Build/Products/Release -maxdepth 1 -name '*.app' | head -n 1)
-          test -n "$APP"
+          APP="flutter/build/macos/Build/Products/Release/ZZDesk.app"
+          test -d "$APP"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Contents/Info.plist")" = com.zzk.zzdesk
+          EXE=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP/Contents/Info.plist")
+          xcrun lipo -verify_arch arm64 "$APP/Contents/MacOS/$EXE"
+          test -s "$APP/Contents/MacOS/service"
+          xcrun lipo -verify_arch arm64 "$APP/Contents/MacOS/service"
+          test -s "$APP/Contents/Frameworks/liblibzzdesk.dylib"
+          xcrun lipo -verify_arch arm64 "$APP/Contents/Frameworks/liblibzzdesk.dylib"
+          # Ad-hoc only: no paid Developer ID, certificate or notarization.
+          bash .github/scripts/sign-macos-app.sh "$APP" - flutter/macos/Runner/Release.entitlements
           echo "APP=$APP" >> "$GITHUB_ENV"
-          codesign --force --deep --sign - "$APP" || true
           ditto -c -k --keepParent "$APP" zzdesk-macos-arm64.zip
           mkdir -p dmg-staging
-          cp -R "$APP" dmg-staging/
+          ditto "$APP" dmg-staging/ZZDesk.app
+          ln -s /Applications dmg-staging/Applications
           hdiutil create -volname ZZDesk -srcfolder dmg-staging -ov -format UDZO zzdesk-macos-arm64.dmg
+          hdiutil verify zzdesk-macos-arm64.dmg
+          shasum -a 256 zzdesk-macos-arm64.dmg zzdesk-macos-arm64.zip > SHA256SUMS.txt
+          git rev-parse HEAD > SOURCE_COMMIT.txt
           ls -lh zzdesk-macos-arm64.zip zzdesk-macos-arm64.dmg
       - name: Smoke test (launch app on runner)
         run: |
@@ -156,5 +196,7 @@ jobs:
             zzdesk-macos-arm64.dmg
             zzdesk-macos-arm64.zip
             smoke-test.log
+            SHA256SUMS.txt
+            SOURCE_COMMIT.txt
           if-no-files-found: warn
           retention-days: 30
