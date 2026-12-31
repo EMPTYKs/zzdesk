@@ -144,6 +144,36 @@ jobs:
           CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUSTFLAGS: '-C link-arg=-fapple-link-rtlib'
         run: |
           set -euo pipefail
+          # libsodium-sys 0.2.7 predates the ARM64 Simulator target. Keep the
+          # exact pinned bundled libsodium 1.0.18; add only its build target in
+          # this fresh runner's registry. Host and device branches stay intact.
+          cargo +"$ZZDESK_RUST" metadata --locked --format-version 1 --filter-platform aarch64-apple-ios-sim --features "$ZZDESK_IOS_FEATURES" > "$RUNNER_TEMP/simulator-cargo-metadata.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          home=Path(os.environ.get('CARGO_HOME',str(Path.home()/'.cargo'))).resolve()
+          meta=json.loads((Path(os.environ['RUNNER_TEMP'])/'simulator-cargo-metadata.json').read_text())
+          matches=[m for m in meta['packages'] if m['name']=='libsodium-sys' and m['version']=='0.2.7']
+          assert len(matches)==1 and matches[0]['source'].startswith('registry+')
+          p=Path(matches[0]['manifest_path']).with_name('build.rs').resolve()
+          assert p.is_relative_to(home/'registry'/'src') and p.is_file()
+          text=p.read_text()
+          assert 'static VERSION: &str = "1.0.18";' in text
+          assert '"aarch64-apple-ios-sim" =>' not in text
+          needle='            "aarch64-apple-ios" => {'
+          # Preserve the original formatting/indentation from the registry.
+          assert text.count(needle)==1
+          indent=' '*(len(text.split(needle,1)[0].rsplit('\n',1)[-1])+12)
+          branch=indent+'"aarch64-apple-ios-sim" => {\n'
+          branch+=indent+'    cflags += " -target arm64-apple-ios15.0-simulator";\n'
+          branch+=indent+'    cflags += &format!(" -isysroot {}", sdk_dir_simulator);\n'
+          branch+=indent+'    host_arg = "--host=arm-apple-darwin10".to_string();\n'
+          branch+=indent+'}\n'
+          row=indent+'"aarch64-apple-ios" => {'
+          assert text.count(row)==1
+          p.write_text(text.replace(row,branch+row))
+          print("Simulator-only libsodium-sys build target added")
+          PY
           bash .github/scripts/ci-ios-simulator-generated.sh native
           test -s target/aarch64-apple-ios-sim/release/liblibzzdesk.a
           xcrun otool -l target/aarch64-apple-ios-sim/release/liblibzzdesk.a | awk '
