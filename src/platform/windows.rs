@@ -2723,6 +2723,63 @@ pub fn is_process_running_as_system(process_id: DWORD) -> ResultType<bool> {
     }
 }
 
+/// Private, in-memory scope for the local diagnostic mirror. Never log or
+/// serialize this digest. It is derived only from OS tokens, not peer data.
+fn diagnostic_token_scope(token: WinHANDLE)->Option<[u8;32]> {
+    use hbb_common::sha2::{Digest,Sha256};
+    unsafe{
+        let buffer=read_token_user_buffer(token,"diagnostics").ok()?;
+        let data: TOKEN_USER=std::ptr::read_unaligned(buffer.as_ptr().cast());
+        let sid=data.User.Sid.0 as PSID;
+        if sid.is_null() || winapi::um::securitybaseapi::IsValidSid(sid)==0{return None;}
+        let len=winapi::um::securitybaseapi::GetLengthSid(sid) as usize;
+        if len==0||len>68{return None;}
+        Some(Sha256::digest(std::slice::from_raw_parts(sid.cast::<u8>(),len)).into())
+    }
+}
+pub(crate) fn diagnostic_active_scope()->Option<[u8;32]> {
+    let sid=get_current_process_session_id().filter(|s|*s!=0)?;
+    let system=is_process_running_as_system(std::process::id()).ok()?;
+    unsafe{
+        let mut token=WinHANDLE::default();
+        if system {
+            // Ask the OS terminal-services authority for this exact session's
+            // logged-on user token. No process-name/user-name fallback.
+            // Failure means that the host keeps only its own protected log.
+            #[link(name = "Wtsapi32")]
+            extern "system" {
+                fn WTSQueryUserToken(session_id: u32, token: *mut WinHANDLE) -> i32;
+            }
+            if WTSQueryUserToken(sid, &mut token)==0 || token.is_invalid(){return None;}
+        }else{
+            let process=WinOpenProcess(WIN_PROCESS_QUERY_LIMITED_INFORMATION,false,std::process::id()).ok()?;
+            let result=WinOpenProcessToken(process,WIN_TOKEN_QUERY,&mut token);
+            let _=WinCloseHandle(process);
+            result.ok()?;
+        }
+        let result=diagnostic_token_scope(token);
+        let _=WinCloseHandle(token);
+        result
+    }
+}
+pub(crate) fn diagnostic_peer_scope(pid:u32)->Option<[u8;32]> {
+    let session=get_current_process_session_id().filter(|s|*s!=0)?;
+    if get_session_id_of_process(pid)!=Some(session){return None;}
+    let expected=diagnostic_active_scope()?;
+    unsafe{
+        let process=WinOpenProcess(WIN_PROCESS_QUERY_LIMITED_INFORMATION,false,pid).ok()?;
+        let mut token=WinHANDLE::default();
+        let opened=WinOpenProcessToken(process,WIN_TOKEN_QUERY,&mut token);
+        let _=WinCloseHandle(process);
+        opened.ok()?;
+        let actual=diagnostic_token_scope(token);
+        let _=WinCloseHandle(token);
+        // Even elevated/same-session processes of a different user do not
+        // receive any diagnostics. The existing main IPC check is also required.
+        actual.filter(|scope|*scope==expected)
+    }
+}
+
 pub fn get_process_executable_path(process_id: DWORD) -> ResultType<PathBuf> {
     const PROCESS_IMAGE_PATH_BUFFER_LEN: usize = 32 * 1024;
     unsafe {

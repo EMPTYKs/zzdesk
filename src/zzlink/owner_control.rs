@@ -190,7 +190,7 @@ impl BackgroundProbePolicy{
     }
 }
 
-async fn retry_pre_admission<T,F,Fut,A>(allowed:A,mut connect:F,jitter_ms:u64,base_ms:u64)->Option<T>
+async fn retry_pre_admission<T,F,Fut,A>(allowed:A,mut connect:F,jitter_ms:u64,base_ms:u64,diag:Option<&BridgeHandle>)->Option<T>
 where F:FnMut(u64)->Fut,Fut:Future<Output=ResultType<T>>,A:Fn()->bool{
     let mut index=0usize;
     let mut policy=BackgroundProbePolicy::default();
@@ -208,6 +208,7 @@ where F:FnMut(u64)->Fut,Fut:Future<Output=ResultType<T>>,A:Fn()->bool{
         if !allowed(){return None;}
         index=index.saturating_add(1);
         let duration=policy.duration(base_ms);
+        if let Some(b)=diag{use crate::zzlink::session_diagnostics::{Protocol,Stage};b.trace_event(Protocol::WebRtc,Stage::Attempt,index.min(u32::MAX as usize)as u32,Some(duration.min(120_000)as u32));}
         log::info!("ZZLink migration: background RTC candidate {}; budget={}ms",index,duration);
         let outcome=tokio::select!{
             biased;
@@ -215,14 +216,16 @@ where F:FnMut(u64)->Fut,Fut:Future<Output=ResultType<T>>,A:Fn()->bool{
             outcome=connect(duration)=>outcome,
         };
         match outcome{
-            Ok(value) if allowed()=>return Some(value),
+            Ok(value) if allowed()=>{if let Some(b)=diag{use crate::zzlink::session_diagnostics::{Protocol,Stage};b.trace_event(Protocol::WebRtc,Stage::Transport,index.min(u32::MAX as usize)as u32,None);}return Some(value)},
             Ok(_)=>return None,
             Err(err) if err.is::<crate::rtc_signaling::HandoverUnavailable>()=>{
+                if let Some(b)=diag{use crate::zzlink::session_diagnostics::{Protocol,Stage};b.trace_event(Protocol::WebRtc,Stage::Unavailable,index.min(u32::MAX as usize)as u32,None);}
                 log::info!("ZZLink migration: handover unavailable for this owner; relay retained");
                 return None;
             }
             Err(err)=>{
                 let stage=err.downcast_ref::<crate::rtc_signaling::HandoverFailureStage>().map(|e|e.0).unwrap_or("unknown");
+                if let Some(b)=diag{use crate::zzlink::session_diagnostics::{Protocol,Stage};let kind=match stage{"signaling_auth"|"open_policy"|"open_send"|"invitation_rejected"|"invitation_unavailable"=>Stage::SignalingFailed,"signaling_auth_timeout"|"invitation_timeout"|"ice_deadline"|"verified_exchange_deadline"|"attempt_deadline"=>Stage::Timeout,"peer_identity"|"transcript"=>Stage::IdentityFailed,"ice_or_dtls"=>Stage::TransportFailed,"session_retired"=>Stage::Revoked,_=>Stage::Failed};b.trace_event(Protocol::WebRtc,kind,index.min(u32::MAX as usize)as u32,None);}
                 policy.failure(duration,stage);
                 log::info!("ZZLink migration: candidate {} failed before admission; stage={}; relay retained",index,stage);
             }
@@ -484,6 +487,8 @@ impl HostOwner {
             }
             offer.set_extended(extended);
             self.quic_seen.push(offer.attempt());
+            let diag_round=self.quic_cycle.saturating_mul(16).saturating_add(self.quic_seen.len()as u64).min(1_000_000)as u32;
+            {use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::Quic,Stage::Attempt,diag_round,None);}
             self.quic_ice_active=Some(offer.attempt());
             let dispatched=Arc::new(IceDispatchFlag::new(false));
             self.quic_ice_dispatched=Some((offer.attempt(),dispatched.clone()));
@@ -512,10 +517,11 @@ impl HostOwner {
                         // receipt is withheld for an uncertain reservation.
                         dispatched.store(true,IceOrdering::Release);
                         if dispatch_quic(creds.session,lane).is_ok(){
+                            {use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::Quic,Stage::OwnerAdmission,diag_round,None);}
                             log::info!("ZZLink ICE-QUIC: candidate awaiting original owner admission");
                         }
                     }
-                }else{log::info!("ZZLink ICE-QUIC: no verified direct route; relay retained");}
+                }else{{use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::Quic,if outcome.is_err(){Stage::Timeout}else{Stage::TransportFailed},diag_round,None);}log::info!("ZZLink ICE-QUIC: no verified direct route; relay retained");}
             }));
             return Ok(());
         }
@@ -546,6 +552,8 @@ impl HostOwner {
         let matrix=prepared.is_some();
         if self.quic_seen.contains(&offer.attempt()){bail!("replayed QUIC owner attempt");}
         self.quic_seen.push(offer.attempt());
+            let diag_round=self.quic_cycle.saturating_mul(16).saturating_add(self.quic_seen.len()as u64).min(1_000_000)as u32;
+            {use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::Quic,Stage::Attempt,diag_round,None);}
         #[cfg(feature="zzlink-ice-quic-experimental")]
         {self.quic_ice_active=None;self.quic_ice_dispatched=None;}
         let (sync_tx,sync_rx)=mpsc::channel(2);self.quic_sync=Some(sync_tx);
@@ -563,10 +571,11 @@ impl HostOwner {
             if let Ok(Ok(lane))=outcome {
                 if enabled(){
                     if dispatch_quic(creds.session,lane).is_ok(){
+                            {use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::Quic,Stage::OwnerAdmission,diag_round,None);}
                         log::info!("ZZLink QUIC: host verified transport; awaiting owner admission");
                     }
                 }
-            }else{log::info!("ZZLink QUIC: host candidate did not establish; relay retained");}
+            }else{{use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::Quic,if outcome.is_err(){Stage::Timeout}else{Stage::TransportFailed},diag_round,None);}log::info!("ZZLink QUIC: host candidate did not establish; relay retained");}
         }));
         Ok(())
     }
@@ -593,12 +602,15 @@ impl HostOwner {
                 log::info!("ZZLink migration: host received authenticated candidate");
                 let Some(next)=epoch.checked_add(1)else{break;};
                 epoch=next;
+                {use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(if quic{Protocol::Quic}else{Protocol::WebRtc},Stage::OwnerAdmission,epoch.min(u32::MAX as u64)as u32,None);}
                 let outcome=timeout(Duration::from_secs(12),admit_host(candidate,&lease,&bridge,epoch)).await;
                 lease.cancel(epoch);
                 if matches!(outcome,Ok(Ok(()))){
+                    {use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(if quic{Protocol::Quic}else{Protocol::WebRtc},Stage::CandidateAttached,epoch.min(u32::MAX as u64)as u32,None);}
                     log::info!("ZZLink migration: host candidate attached");
                     if quic{continue;}else{break;}
                 }
+                {use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(if quic{Protocol::Quic}else{Protocol::WebRtc},if outcome.is_err(){Stage::Timeout}else{Stage::OwnerAdmissionFailed},epoch.min(u32::MAX as u64)as u32,None);}
                 log::info!("ZZLink migration: host admission timed out or failed");
             }
         }));
@@ -689,6 +701,7 @@ impl ControllerOwner{
                             while let Some(permit)=next_adaptive_attempt(&mut scheduler,hint,&enabled).await{
                                 if !matches!(bridge.quic_route_state().await,Some((_,_,_,true))){return None;}
                                 let round=permit.round();
+                                {use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::Quic,Stage::Attempt,retry_cycle.saturating_mul(16).saturating_add(round as u64).min(1_000_000)as u32,None);}
                                 log::info!("ZZLink QUIC: opted-in owner candidate cycle={} round={} (parallel)",retry_cycle,round);
                                 let outcome=tokio::select!{
                                     biased;
@@ -698,17 +711,22 @@ impl ControllerOwner{
                                 };
                                 match outcome {
                                     Some(Ok(Ok(lane)))=>{
+                                        {use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::Quic,Stage::Transport,retry_cycle.saturating_mul(16).saturating_add(round as u64).min(1_000_000)as u32,None);}
                                         if !enabled(){scheduler.complete(permit,adaptive_strategy::Outcome::Stop);return None;}
                                         let (candidate,transcript)=lane.parts();
                                         let guard=RtcGuard::for_stream(&candidate);
                                         // A candidate existed: do not retry an uncertain reservation.
                                         let prepared=prepare_controller(candidate,transcript,guard,&creds,true).await.ok();
-                                        if prepared.is_none(){scheduler.complete(permit,adaptive_strategy::Outcome::Stop);}
+                                        if prepared.is_none(){
+                                            {use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::Quic,Stage::OwnerAdmissionFailed,retry_cycle.saturating_mul(16).saturating_add(round as u64).min(1_000_000)as u32,None);}
+                                            scheduler.complete(permit,adaptive_strategy::Outcome::Stop);
+                                        }
                                         return prepared.map(|p|(p,Some(permit)));
                                     }
                                     None=>{scheduler.complete(permit,adaptive_strategy::Outcome::Stop);return None;}
                                     failed=>{
                                         let error=match &failed{Some(Ok(Err(e)))=>Some(e),_=>None};
+                                        {use crate::zzlink::session_diagnostics::{Protocol,Stage};let stage=if error.is_some_and(|e|e.is::<super::quic_network::NetworkChanged>()){Stage::NetworkChanged}else if error.is_none(){Stage::Timeout}else{Stage::Failed};bridge.trace_event(Protocol::Quic,stage,retry_cycle.saturating_mul(16).saturating_add(round as u64).min(1_000_000)as u32,None);}
                                         if !scheduler.complete(permit,adaptive_failure(error)){return None;}
                                         log::info!("ZZLink QUIC: pre-admission failed; parallel RTC retained");
                                     }
@@ -721,7 +739,7 @@ impl ControllerOwner{
                             let (candidate,transcript,guard)=retry_pre_admission(
                                 ||bridge.owner_active()&&crate::zzlink::bootstrap::controller_available(),
                                 |duration|crate::rtc_signaling::connect_handover_controller(&host,&key,&target,hint,duration),
-                                u16::from_be_bytes([hint[0],hint[1]]) as u64 % 5_001,requested_ms,
+                                u16::from_be_bytes([hint[0],hint[1]]) as u64 % 5_001,requested_ms,Some(&bridge),
                             ).await?;
                             prepare_controller(candidate,transcript,guard,&creds,false).await.ok().map(|p|(p,None))
                         };
@@ -753,6 +771,7 @@ impl ControllerOwner{
                     loop {
                     while let Some(permit)=next_adaptive_attempt(&mut scheduler,hint,&enabled).await {
                         let round=permit.round();
+                        {use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::Quic,Stage::Attempt,retry_cycle.saturating_mul(16).saturating_add(round as u64).min(1_000_000)as u32,None);}
                         let Some((_,prior_epoch,_,true))=bridge.quic_route_state().await else{break;};
                         log::info!("ZZLink QUIC: opted-in owner candidate cycle={} round={}",retry_cycle,round);
                         let outcome=tokio::select!{
@@ -763,14 +782,17 @@ impl ControllerOwner{
                         };
                         match outcome {
                             Some(Ok(Ok(lane)))=>{
+                                        {use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::Quic,Stage::Transport,retry_cycle.saturating_mul(16).saturating_add(round as u64).min(1_000_000)as u32,None);}
                                 if !enabled(){break;}
                                 let (candidate,transcript)=lane.parts();
                                 let guard=RtcGuard::for_stream(&candidate);
                                 let current=Credentials{session:creds.session,secret:creds.secret.clone()};
                                 log::info!("ZZLink QUIC: authenticated transport; beginning owner admission");
+                                let diag_round=retry_cycle.saturating_mul(16).saturating_add(round as u64).min(1_000_000)as u32;
+                                {use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::Quic,Stage::OwnerAdmission,diag_round,None);}
                                 match timeout(Duration::from_secs(12),admit_controller(candidate,transcript,guard,current,identity.clone(),bridge.clone(),true)).await{
-                                    Ok(Ok(()))=>log::info!("ZZLink QUIC: candidate attached; awaiting coordinated cutover"),
-                                    _=>{log::info!("ZZLink QUIC: owner admission failed; relay retained");return;}
+                                    Ok(Ok(()))=>{{use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::Quic,Stage::CandidateAttached,diag_round,None);}log::info!("ZZLink QUIC: candidate attached; awaiting coordinated cutover");}
+                                    failed=>{{use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::Quic,if failed.is_err(){Stage::Timeout}else{Stage::OwnerAdmissionFailed},diag_round,None);}log::info!("ZZLink QUIC: owner admission failed; relay retained");return;}
                                 }
                                 // Never create two candidates while a direct route is active or transitioning.
                                 if !wait_quic_return_to_relay(&bridge,prior_epoch,&enabled).await{return;}
@@ -780,6 +802,7 @@ impl ControllerOwner{
                             None=>{scheduler.complete(permit,adaptive_strategy::Outcome::Stop);break;},
                             failed=>{
                                 let error=match &failed{Some(Ok(Err(e)))=>Some(e),_=>None};
+                                        {use crate::zzlink::session_diagnostics::{Protocol,Stage};let stage=if error.is_some_and(|e|e.is::<super::quic_network::NetworkChanged>()){Stage::NetworkChanged}else if error.is_none(){Stage::Timeout}else{Stage::Failed};bridge.trace_event(Protocol::Quic,stage,retry_cycle.saturating_mul(16).saturating_add(round as u64).min(1_000_000)as u32,None);}
                                 let failure=adaptive_failure(error);
                                 let network_changed=matches!(&failure,adaptive_strategy::Outcome::NetworkChanged(_));
                                 if !scheduler.complete(permit,failure){return;}
@@ -800,13 +823,14 @@ impl ControllerOwner{
             let result=retry_pre_admission(
                 ||bridge.owner_active() && crate::zzlink::bootstrap::controller_available(),
                 |duration|crate::rtc_signaling::connect_handover_controller(&host,&key,&target,hint,duration),
-                u16::from_be_bytes([hint[0],hint[1]]) as u64 % 5_001,requested_ms,
+                u16::from_be_bytes([hint[0],hint[1]]) as u64 % 5_001,requested_ms,Some(&bridge),
             ).await;
             if let Some((candidate,transcript,guard))=result{
                 log::info!("ZZLink migration: direct candidate authenticated; beginning owner admission");
-                match timeout(Duration::from_secs(12),admit_controller(candidate,transcript,guard,creds,identity,bridge,false)).await{
-                    Ok(Ok(()))=>log::info!("ZZLink migration: candidate attached; awaiting coordinated cutover"),
-                    _=>log::info!("ZZLink migration: owner admission or attach failed; no unsafe retry"),
+                {use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::WebRtc,Stage::OwnerAdmission,0,None);}
+                match timeout(Duration::from_secs(12),admit_controller(candidate,transcript,guard,creds,identity,bridge.clone(),false)).await{
+                    Ok(Ok(()))=>{{use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::WebRtc,Stage::CandidateAttached,0,None);}log::info!("ZZLink migration: candidate attached; awaiting coordinated cutover");}
+                    failed=>{{use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::WebRtc,if failed.is_err(){Stage::Timeout}else{Stage::OwnerAdmissionFailed},0,None);}log::info!("ZZLink migration: owner admission or attach failed; no unsafe retry");}
                 }
             }
         }));
@@ -974,7 +998,7 @@ mod retry_tests{
                 if n<4{Err(crate::rtc_signaling::HandoverFailureStage("verified_exchange_deadline").into())}
                 else{Ok(n)}
             }
-        },0,10_000).await;
+        },0,10_000,None).await;
         assert_eq!(result,Some(4));
         assert_eq!(*budgets.lock().unwrap(),vec![10_000,10_000,25_000,10_000]);
     }
@@ -986,7 +1010,7 @@ mod retry_tests{
         let actual=retry_pre_admission(||true,|_|{
             let n=attempts.fetch_add(1,Ordering::SeqCst)+1;
             async move{if n<3{Err(anyhow!("fixture ICE failure"))}else{Ok(n)}}
-        },0,10_000).await;
+        },0,10_000,None).await;
         assert_eq!(actual,Some(3));
         assert_eq!(start.elapsed(),Duration::from_secs(7));
     }
@@ -998,7 +1022,7 @@ mod retry_tests{
         let result=retry_pre_admission(||true,|_|{
             let n=attempts.fetch_add(1,Ordering::SeqCst)+1;
             async move{if n<11{Err(anyhow!("fixture ICE failure"))}else{Ok(n)}}
-        },5_000,10_000).await;
+        },5_000,10_000,None).await;
         assert_eq!(result,Some(11));
         assert_eq!(start.elapsed(),Duration::from_secs(407));
     }
@@ -1009,7 +1033,7 @@ mod retry_tests{
         let result=retry_pre_admission(||attempts.load(Ordering::SeqCst)==0,|_|{
             attempts.fetch_add(1,Ordering::SeqCst);
             async{Ok(42)}
-        },0,10_000).await;
+        },0,10_000,None).await;
         assert_eq!(result,None);
         assert_eq!(attempts.load(Ordering::SeqCst),1);
     }
@@ -1027,7 +1051,7 @@ mod retry_tests{
                         if in_flight{tokio::time::sleep(Duration::from_secs(10)).await;}
                         Err(anyhow!("fixture ICE failure"))
                     }
-                },0,10_000).await;
+                },0,10_000,None).await;
             assert_eq!(result,None);
             assert_eq!(attempts.load(Ordering::SeqCst),1);
             assert_eq!(start.elapsed(),Duration::from_secs(1));
@@ -1040,7 +1064,7 @@ mod retry_tests{
         let result:Option<()>=retry_pre_admission(||true,|_|{
             attempts.fetch_add(1,Ordering::SeqCst);
             async{Err(crate::rtc_signaling::HandoverUnavailable("fixture unsupported").into())}
-        },0,10_000).await;
+        },0,10_000,None).await;
         assert_eq!(result,None);
         assert_eq!(attempts.load(Ordering::SeqCst),1);
     }

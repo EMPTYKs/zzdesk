@@ -262,6 +262,24 @@ pub async fn create_tcp_connection(
         }
     };
     if meta.initial_quic && !stream.is_secured(){bail!("initial QUIC application KX required");}
+    // Classify only the already observed physical stream and the trusted
+    // ingress metadata, before any logical bridge wraps it.
+    use crate::zzlink::session_diagnostics::Protocol;
+    let diagnostic_initial=if meta.initial_quic {
+        Protocol::Quic
+    } else if stream.is_webrtc() {
+        Protocol::WebRtc
+    } else if meta.relay_transport {
+        if stream.has_verified_websocket_tls(){Protocol::WssRelay}
+        else if matches!(&stream,Stream::WebSocket(_)){Protocol::OtherRelay}
+        else{Protocol::TcpRelay}
+    } else if meta.is_kcp {
+        Protocol::Udp
+    } else if matches!(&stream,Stream::Tcp(_)) {
+        if addr.is_ipv6(){Protocol::TcpIpv6}else{Protocol::TcpDirect}
+    } else {
+        Protocol::OtherDirect
+    };
     let (stream,zzlink_bridge)=match prepared {
         Some(prepared)=>{let (stream,owner)=crate::zzlink::virtual_stream::wrap(stream,prepared,false)?;(stream,Some(owner))},
         None=>(stream,None),
@@ -287,6 +305,7 @@ pub async fn create_tcp_connection(
         meta,
         unauthorized,
         zzlink_bridge,
+        diagnostic_initial,
     )
     .await;
     Ok(())

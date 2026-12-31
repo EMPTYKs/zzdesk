@@ -227,8 +227,10 @@ enum Command {
 }
 
 #[derive(Clone)]
-pub struct BridgeHandle(mpsc::Sender<Command>,Arc<AtomicBool>,Arc<std::sync::Mutex<Option<SessionId>>>);
+pub struct BridgeHandle(mpsc::Sender<Command>,Arc<AtomicBool>,Arc<std::sync::Mutex<Option<SessionId>>>,Arc<std::sync::OnceLock<super::session_diagnostics::Trace>>);
 impl BridgeHandle {
+    pub(crate) fn set_trace(&self,trace:super::session_diagnostics::Trace){let _=self.3.set(trace);}
+    pub(super) fn trace_event(&self,protocol:super::session_diagnostics::Protocol,stage:super::session_diagnostics::Stage,round:u32,ms:Option<u32>){if let Some(t)=self.3.get(){t.emit(protocol,stage,round,ms);}}
     pub(crate) fn authorize(&self,owner:SessionId)->ResultType<()>{
         if owner==[0;32]{bail!("invalid authorized bridge owner");}
         let mut binding=self.2.lock().map_err(|_|anyhow!("bridge owner binding unavailable"))?;
@@ -464,7 +466,7 @@ fn transport_control_class(bytes:&[u8])->Option<bool>{
 struct Bridge {
     session:SessionId,
     authorization:Arc<AtomicBool>,
-    owner_binding:Arc<std::sync::Mutex<Option<SessionId>>>,
+    owner_binding:Arc<std::sync::Mutex<Option<SessionId>>>,diag:Arc<std::sync::OnceLock<super::session_diagnostics::Trace>>,
     coordination:Option<Coordination>,
     relay:Option<Lane>,
     direct:Option<Lane>,
@@ -496,7 +498,7 @@ impl Bridge {
             bail!("virtual bridge physical lanes must be encrypted");
         }
         Ok(Self{
-            session,authorization:Arc::new(AtomicBool::new(false)),owner_binding:Arc::new(std::sync::Mutex::new(None)),coordination:None,relay:Some(Lane::spawn(relay)),direct:direct.map(Lane::spawn),direct_ipv6:false,direct_quic:false,repeat_allowed:false,
+            session,authorization:Arc::new(AtomicBool::new(false)),owner_binding:Arc::new(std::sync::Mutex::new(None)),diag:Arc::new(std::sync::OnceLock::new()),coordination:None,relay:Some(Lane::spawn(relay)),direct:direct.map(Lane::spawn),direct_ipv6:false,direct_quic:false,repeat_allowed:false,
             #[cfg(feature="zzlink-quic-experimental")] carrier:None,
             routes:vec![Route::Relay],active_epoch:0,
             pending:BTreeMap::new(),incoming:BTreeMap::new(),
@@ -505,6 +507,7 @@ impl Bridge {
         })
     }
 
+    fn trace_route(&self,route:Route){use super::session_diagnostics::{Protocol,Stage};if let Some(t)=self.diag.get(){let (proto,stage)=if route==Route::Direct{(if self.direct_quic{Protocol::Quic}else{Protocol::WebRtc},Stage::ConfirmedRoute)}else{(Protocol::Unknown,Stage::RelayFallback)};t.emit(proto,stage,self.epoch().min(u32::MAX as u64)as u32,None);}}
     fn active(&self) -> Route { self.routes[self.active_epoch] }
     fn epoch(&self)->u64 { self.active_epoch as u64 }
     fn lane(&mut self,route:Route)->&mut Option<Lane>{
@@ -804,7 +807,7 @@ impl Bridge {
                 if let Phase::Prepared(expected,route)=phase {
                     if epoch==expected{
                         self.activate_prepared(epoch).await?;
-                        self.coordination.as_mut().unwrap().confirmed=route;
+                        self.coordination.as_mut().unwrap().confirmed=route;self.trace_route(route);
                         self.phase_set(Phase::Idle);
                         if route==Route::Relay{self.direct.take();}
                         self.control_send(Route::Relay,epoch,COMMITTED).await;
@@ -817,7 +820,7 @@ impl Bridge {
             COMMITTED if leader=>{
                 if let Phase::Committing(expected,route)=phase {
                     if epoch==expected{
-                        self.coordination.as_mut().unwrap().confirmed=route;
+                        self.coordination.as_mut().unwrap().confirmed=route;self.trace_route(route);
                         self.phase_set(Phase::Idle);
                         if route==Route::Relay{self.direct.take();}
                     }
@@ -1228,11 +1231,11 @@ pub(crate) fn wrap(physical:Stream, prepared:super::bootstrap::Prepared,controll
     let mut coordination=Coordination::new(!controller);coordination.enforce_options=true;
     bridge.coordination=Some(coordination);
     let authorization=bridge.authorization.clone();
-    let binding=bridge.owner_binding.clone();
+    let binding=bridge.owner_binding.clone();let diag=bridge.diag.clone();
     tokio::spawn(async move {
         if let Err(error)=bridge.run(local,rx,closed).await {hbb_common::log::debug!("ZZLink virtual stream closed: {}",error);}
     });
-    Ok((stream,BridgeHandle(tx,authorization,binding)))
+    Ok((stream,BridgeHandle(tx,authorization,binding,diag)))
 }
 
 #[cfg(test)]
@@ -1257,5 +1260,5 @@ pub(super) fn fixture_retry_bridge(owner:SessionId)->BridgeHandle{
             }
         }
     });
-    BridgeHandle(tx,auth,binding)
+    BridgeHandle(tx,auth,binding,Arc::new(std::sync::OnceLock::new()))
 }

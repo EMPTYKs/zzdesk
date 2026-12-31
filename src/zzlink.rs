@@ -1,5 +1,6 @@
 //! ZZLink phase 1: opt-in coordination of existing authenticated transport legs.
 //! No protocol, identity, network policy, or session data-path changes.
+pub(crate) mod session_diagnostics;
 use hbb_common::{
     log,
     tokio::{

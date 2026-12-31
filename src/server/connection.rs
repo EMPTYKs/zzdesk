@@ -375,6 +375,8 @@ pub struct Connection<'a> {
     #[allow(dead_code)]
     zzlink_bridge:Option<crate::zzlink::virtual_stream::BridgeHandle>,
     zzlink_owner:Option<crate::zzlink::owner_control::HostOwner>,
+    diagnostic_trace:Option<crate::zzlink::session_diagnostics::Trace>,
+    diagnostic_initial:crate::zzlink::session_diagnostics::Protocol,
     #[cfg(feature="zzlink-quic-experimental")]
     zzlink_flow:Option<crate::zzlink::OwnerFlow>,
     server: super::ServerPtrWeak,
@@ -552,11 +554,12 @@ impl Connection<'_> {
         meta: super::ConnectionMeta,
         unauthorized: UnauthorizedID,
         zzlink_bridge:Option<crate::zzlink::virtual_stream::BridgeHandle>,
+        diagnostic_initial:crate::zzlink::session_diagnostics::Protocol,
     ) {
         // The admission place stays held while the transport drains, unless a newer
         // connection needs it.
         let (close_timeout, unauthorized) =
-            Self::_start(addr, &mut stream, id, server, meta, unauthorized,zzlink_bridge.clone()).await;
+            Self::_start(addr, &mut stream, id, server, meta, unauthorized,zzlink_bridge.clone(),diagnostic_initial).await;
         if let Some(timeout) = close_timeout {
             // Only the transport is needed here. Session cleanup must not wait for the peer.
             tokio::select! {
@@ -574,6 +577,7 @@ impl Connection<'_> {
         meta: super::ConnectionMeta,
         unauthorized: UnauthorizedID,
         zzlink_bridge:Option<crate::zzlink::virtual_stream::BridgeHandle>,
+        diagnostic_initial:crate::zzlink::session_diagnostics::Protocol,
     ) -> (Option<Duration>, Option<UnauthorizedID>) {
         let super::ConnectionMeta {
             control_permissions,
@@ -622,7 +626,7 @@ impl Connection<'_> {
             display_idx: 0,
             stream,
             zzlink_bridge,
-            zzlink_owner:None,
+            zzlink_owner:None,diagnostic_trace:None,diagnostic_initial,
             #[cfg(feature="zzlink-quic-experimental")] zzlink_flow:None,
             server,
             hash,
@@ -807,6 +811,7 @@ impl Connection<'_> {
                             if !conn.send_logon_response_and_keep_alive().await {
                                 break;
                             }
+                            conn.start_diagnostic_trace();
                             if conn.port_forward_socket.is_some() {
                                 break;
                             }
@@ -2280,6 +2285,20 @@ impl Connection<'_> {
             privacy_mode: self.privacy_mode,
             from_switch: self.from_switch,
         });
+        if authorized { self.start_diagnostic_trace(); }
+    }
+    fn start_diagnostic_trace(&mut self){
+        if self.authorized&&self.stream.is_secured()&&self.file_transfer.is_none()&&!self.view_camera&&!self.terminal&&!self.is_port_forward()&&self.diagnostic_trace.is_none(){
+            use crate::zzlink::session_diagnostics::{Trace,Role,Stage};
+            // Host records remain authoritative in the host's original log
+            // profile even if the connection manager is absent. Windows CM
+            // mirrors via the separately authenticated existing main IPC.
+            if let Some(trace)=Trace::local(Role::Controlled){
+                trace.emit(self.diagnostic_initial,Stage::Authorized,0,None);
+                if let Some(bridge)=self.zzlink_bridge.as_ref(){bridge.set_trace(trace.clone());}
+                self.diagnostic_trace=Some(trace);
+            }
+        }
     }
 
     #[inline]
@@ -3075,6 +3094,7 @@ impl Connection<'_> {
                         .unwrap()
                         .user_network_delay(self.inner.id(), new_delay);
                     self.network_delay = new_delay;
+                    if let Some(trace)=self.diagnostic_trace.as_ref(){use crate::zzlink::session_diagnostics::{Protocol,Stage};trace.emit(Protocol::Unknown,Stage::Latency,0,Some(new_delay));}
                 }
             }
         } else if let Some(message::Union::SwitchSidesResponse(_s)) = msg.union {
@@ -3956,6 +3976,7 @@ impl Connection<'_> {
                     #[cfg(feature = "flutter")]
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     Some(misc::Union::SwitchSidesRequest(s)) => {
+                        if let Some(t)=self.diagnostic_trace.take(){use crate::zzlink::session_diagnostics::{Protocol,Stage};t.emit(Protocol::Unknown,Stage::Closed,0,None);}
                         self.zzlink_owner.take();
                         #[cfg(feature="zzlink-quic-experimental")] self.zzlink_flow.take();
                         if let Ok(uuid) = uuid::Uuid::from_slice(&s.uuid.to_vec()[..]) {
@@ -5323,6 +5344,7 @@ impl Connection<'_> {
     }
 
     async fn on_close(&mut self, reason: &str, lock: bool) {
+        if let Some(t)=self.diagnostic_trace.take(){use crate::zzlink::session_diagnostics::{Protocol,Stage};t.emit(Protocol::Unknown,Stage::Closed,0,None);}
         self.zzlink_owner.take();
         #[cfg(feature="zzlink-quic-experimental")] self.zzlink_flow.take();
         if self.closed {

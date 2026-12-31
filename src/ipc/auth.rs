@@ -793,6 +793,16 @@ impl ConnectionTmpl<parity_tokio_ipc::Connection> {
         }
     }
 
+    // The enclosing main IPC already applied its existing executable and OS
+    // identity checks. Recheck the authentic pipe PID and require the active
+    // interactive user's token in this exact Windows session for every pull.
+    pub(super) fn diagnostic_pull_scope(&self)->Option<[u8;32]> {
+        let pid=self.peer_pid()?;
+        ensure_peer_executable_matches_current_by_pid_opt(Some(pid),"").ok()?;
+        let scope=crate::platform::windows::diagnostic_peer_scope(pid)?;
+        (self.peer_pid()==Some(pid)).then_some(scope)
+    }
+
     fn server_authorization_status(
         &self,
     ) -> (

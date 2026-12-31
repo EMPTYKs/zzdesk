@@ -135,3 +135,21 @@ async fn windows_ipc_allows_client_communication() {
     .await
     .expect("Windows IPC client communication test timed out");
 }
+
+// The kernel-provided PID, process token and actual protected named pipe are
+// exercised here without installing a service or impersonating another user.
+#[tokio::test]
+async fn windows_ipc_diagnostic_pull_uses_actual_peer_session_and_token() {
+    timeout(TEST_TIMEOUT, async {
+        let (path, mut incoming) = listener(super::listener_security_attributes().unwrap());
+        let _client = super::connect(&path, "").await.unwrap();
+        let mut connection = super::super::Connection::new(incoming.next().await.unwrap().unwrap());
+        let expected = crate::platform::windows::diagnostic_active_scope();
+        assert!(crate::platform::windows::diagnostic_peer_scope(0).is_none());
+        assert_eq!(connection.diagnostic_pull_scope(), expected);
+        if crate::platform::windows::get_current_process_session_id().is_some_and(|s|s!=0)
+            && !crate::platform::windows::is_root() {
+            assert!(expected.is_some());
+        }
+    }).await.unwrap();
+}

@@ -113,6 +113,8 @@ pub struct Remote<T: InvokeUiSession> {
     #[cfg(feature="zzlink-quic-experimental")]
     zzlink_flow:Option<crate::zzlink::OwnerFlow>,
     zzlink_endpoint:Option<(String,String,String)>,
+    diagnostic_initial:Option<(crate::zzlink::session_diagnostics::Protocol,u32)>,
+    diagnostic_trace:Option<crate::zzlink::session_diagnostics::Trace>,
 }
 
 #[derive(Default)]
@@ -172,7 +174,7 @@ impl<T: InvokeUiSession> Remote<T> {
             zzlink_bridge:None,
             zzlink_owner:None,
             #[cfg(feature="zzlink-quic-experimental")] zzlink_flow:None,
-            zzlink_endpoint:None,
+            zzlink_endpoint:None,diagnostic_initial:None,diagnostic_trace:None,
         }
     }
 
@@ -181,6 +183,7 @@ impl<T: InvokeUiSession> Remote<T> {
         self.zzlink_owner.take();
         #[cfg(feature="zzlink-quic-experimental")] self.zzlink_flow.take();
         self.zzlink_endpoint.take();
+        self.diagnostic_trace.take();self.diagnostic_initial.take();
         // A reconnect reuses the session, and desktop hosts announce keyboard permission only
         // when it is off: a revoke from the previous connection must not outlive it.
         *self.handler.server_keyboard_enabled.write().unwrap() = true;
@@ -288,6 +291,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         stream_type,direct,is_secured,initial_elapsed_ms);
                 }
                 self.handler.update_direct(Some(direct));
+                if is_secured&&conn_type==ConnType::DEFAULT_CONN{self.diagnostic_initial=Some((crate::zzlink::session_diagnostics::Protocol::selected(direct,stream_type),initial_elapsed_ms.min(120_000)as u32));}
                 if conn_type == ConnType::DEFAULT_CONN || conn_type == ConnType::VIEW_CAMERA {
                     self.handler
                         .set_fingerprint(crate::common::pk_to_fingerprint(pk.unwrap_or_default()));
@@ -522,6 +526,7 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     fn handle_disconnected(&self, round: u32) {
+        if let Some(t)=self.diagnostic_trace.as_ref(){use crate::zzlink::session_diagnostics::{Protocol,Stage};t.emit(Protocol::Unknown,Stage::Closed,0,None);}
         // set_disconnected_ok is used to check if new connection round is started.
         let _set_disconnected_ok = self
             .handler
@@ -1906,6 +1911,14 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
 
                         self.is_connected = true;
+                        if self.diagnostic_trace.is_none()&&self.handler.is_default()&&peer.is_secured(){
+                            use crate::zzlink::session_diagnostics::{Trace,Role,Stage};
+                            if let (Some((protocol,ms)),Some(trace))=(self.diagnostic_initial,Trace::local(Role::Controller)){
+                                trace.emit(protocol,Stage::Authorized,0,Some(ms));
+                                if let Some(bridge)=self.zzlink_bridge.as_ref(){bridge.set_trace(trace.clone());}
+                                self.diagnostic_trace=Some(trace);
+                            }
+                        }
                         if self.zzlink_owner.is_none() && self.zzlink_bridge.is_some()
                             && self.handler.is_default() && peer.is_secured()
                             && crate::zzlink::bootstrap::controller_owner_available()
@@ -2604,6 +2617,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     _ => {}
                 },
                 Some(message::Union::TestDelay(t)) => {
+                    if !t.from_client&&t.last_delay>0{if let Some(trace)=self.diagnostic_trace.as_ref(){use crate::zzlink::session_diagnostics::{Protocol,Stage};trace.emit(Protocol::Unknown,Stage::Latency,0,Some(t.last_delay));}}
                     self.handler.handle_test_delay(t, peer).await;
                 }
                 Some(message::Union::AudioFrame(frame)) => {

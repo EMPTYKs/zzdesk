@@ -171,6 +171,9 @@ struct IpcTaskRunner<T: InvokeUiCM> {
     read_jobs: Vec<fs::TransferJob>,
     pipelined: bool,
     blocks_in_flight: usize,
+    #[cfg(target_os="windows")] diagnostic_gate:crate::zzlink::session_diagnostics::CmGate,
+    #[cfg(target_os="windows")] diagnostic_peer_verified:bool,
+    #[cfg(target_os="windows")] diagnostic_block_logged:bool,
 }
 
 lazy_static::lazy_static! {
@@ -553,6 +556,8 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                 Data::Login{id, is_file_transfer, is_view_camera, is_terminal, port_forward, peer_id, name, avatar, authorized, keyboard, clipboard, audio, file, file_transfer_enabled: _file_transfer_enabled, restart, recording, block_input, privacy_mode, from_switch} => {
                                     log::debug!("conn_id: {}", id);
                                     self.cm.add_connection(id, is_file_transfer, is_view_camera, is_terminal, port_forward, peer_id, name, avatar, authorized, keyboard, clipboard, audio, file, restart, recording, block_input, privacy_mode, from_switch, self.tx.clone());
+                                    #[cfg(target_os="windows")]
+                                    if self.conn_id!=id{if let Some(row)=self.diagnostic_gate.detach(){crate::zzlink::session_diagnostics::submit_mirror(row);}self.diagnostic_gate=Default::default();self.diagnostic_block_logged=false;}
                                     self.conn_id = id;
                                     #[cfg(target_os = "windows")]
                                     {
@@ -617,6 +622,16 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                     }
                                     let log = fs::serialize_transfer_jobs(&write_jobs);
                                     self.cm.ui_handler.file_transfer_log("transfer", &log);
+                                }
+                                #[cfg(target_os="windows")]
+                                Data::SessionDiagnostic(row) => {
+                                    if self.diagnostic_gate.allows(&row,self.diagnostic_peer_verified&&self.conn_id>0&&self.cm.is_authorized(self.conn_id)){
+                                        crate::zzlink::session_diagnostics::submit_mirror(row);
+                                    } else if !self.diagnostic_block_logged {
+                                        self.diagnostic_block_logged=true;
+                                        // No peer identity, IDs, or raw errors.
+                                        log::info!("ZZ_DIAG v=1 source=cm stage=mirror_unavailable reason=local_authorization_or_sequence");
+                                    }
                                 }
                                 Data::FileTransferLog((action, log)) => {
                                     self.cm.ui_handler.file_transfer_log(&action, &log);
@@ -816,6 +831,8 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
     async fn ipc_task(stream: Connection, cm: ConnectionManager<T>) {
         log::debug!("ipc task begin");
         let (tx, rx) = mpsc::unbounded_channel::<Data>();
+        #[cfg(target_os="windows")]
+        let diagnostic_peer_verified={let (allowed,pid,_,_)=stream.service_authorization_status_for_session(crate::platform::windows::get_current_process_session_id());allowed&&crate::ipc::ensure_peer_executable_matches_current_by_pid_opt(pid,"_cm").is_ok()};
         let mut task_runner = Self {
             stream,
             cm,
@@ -831,11 +848,16 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
             read_jobs: Vec::new(),
             pipelined: false,
             blocks_in_flight: 0,
+            #[cfg(target_os="windows")] diagnostic_gate:Default::default(),
+            #[cfg(target_os="windows")] diagnostic_peer_verified,
+            #[cfg(target_os="windows")] diagnostic_block_logged:false,
         };
 
         while task_runner.running {
             task_runner.run().await;
         }
+        #[cfg(target_os="windows")]
+        if let Some(row)=task_runner.diagnostic_gate.detach(){crate::zzlink::session_diagnostics::submit_mirror(row);}
         if task_runner.conn_id > 0 {
             task_runner
                 .cm
@@ -857,6 +879,8 @@ pub async fn start_ipc<T: InvokeUiCM>(cm: ConnectionManager<T>) {
         ContextSend::enable(enabled);
         *lock = Some(enabled);
     }
+    #[cfg(target_os="windows")]
+    let _diagnostic_poller = tokio::spawn(crate::zzlink::session_diagnostics::export::poll());
     match ipc::new_listener("_cm").await {
         Ok(mut incoming) => {
             while let Some(result) = incoming.next().await {

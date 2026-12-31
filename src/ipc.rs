@@ -437,6 +437,11 @@ pub enum Data {
     #[cfg(windows)]
     SyncWinCpuUsage(Option<f64>),
     FileTransferLog((String, String)),
+    SessionDiagnostic(crate::zzlink::session_diagnostics::Record),
+    #[cfg(windows)]
+    SessionDiagnosticsPull(crate::zzlink::session_diagnostics::export::Cursor),
+    #[cfg(windows)]
+    SessionDiagnosticsBatch(crate::zzlink::session_diagnostics::export::Batch),
     #[cfg(windows)]
     ControlledSessionCount(usize),
     CmErr(String),
@@ -717,6 +722,20 @@ pub(crate) async fn start_with_listener(postfix: &str, mut incoming: Incoming) {
                                             break;
                                         }
                                         continue;
+                                    }
+                                    #[cfg(windows)]
+                                    if let Data::SessionDiagnosticsPull(cursor)=&data {
+                                        // Keep new diagnostics on the already authenticated main
+                                        // channel only; never accept a scope/path supplied by the reader.
+                                        if postfix.is_empty() {
+                                            if let Some(scope)=stream.diagnostic_pull_scope(){
+                                                let batch=crate::zzlink::session_diagnostics::export::read(scope,cursor);
+                                                let _=stream.send(&Data::SessionDiagnosticsBatch(batch)).await;
+                                            }
+                                        }
+                                        // One bounded page per authenticated connection; no
+                                        // change to the lifecycle of legacy request types.
+                                        break;
                                     }
                                     handle(data, &mut stream).await;
                                 }

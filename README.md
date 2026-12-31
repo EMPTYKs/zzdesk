@@ -4,7 +4,7 @@
 >
 > ZZDesk 是基于 [RustDesk](https://github.com/rustdesk/rustdesk) 开发并独立维护的开源衍生项目，并非 RustDesk 官方版本，也不代表原项目的认可或支持。感谢 RustDesk 项目及其所有贡献者。上游代码版权归原权利人所有，第三方组件遵循各自的许可证和版权声明。
 >
-> 本项目已对上游代码进行修改，包括品牌与跨平台界面、网络连接与 ZZLink 传输策略等。版本 1.0.3（2026-12-30）的修改记录见 [CHANGELOG-1.0.3](docs/CHANGELOG-1.0.3.md)。ZZDesk 依照 [GNU AGPL-3.0](LICENCE) 分发；对应服务端源码见 [ZZDesk Server](https://github.com/EMPTYKs/zzdesk-server)。
+> 本项目已对上游代码进行修改，包括品牌与跨平台界面、网络连接与 ZZLink 传输策略等。版本 1.0.3（2026-12-30）的修改记录见 [CHANGELOG-1.0.3](docs/CHANGELOG-1.0.3.md)；1.0.4 的更新说明见 [CHANGELOG-1.0.4](docs/CHANGELOG-1.0.4.md)。ZZDesk 依照 [GNU AGPL-3.0](LICENCE) 分发；对应服务端源码见 [ZZDesk Server](https://github.com/EMPTYKs/zzdesk-server)。
 >
 > ZZDesk is an independently maintained fork of RustDesk, not an official RustDesk release or an endorsed product. We thank the upstream authors and contributors. Upstream copyrights and applicable third-party licenses remain in effect. See the linked changelog and license for modification history and distribution terms.
 

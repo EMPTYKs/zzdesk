@@ -79,10 +79,10 @@ async fn endpoints_coordinated(session:SessionId, direct:Option<(Stream,Stream)>
     }
     let auth_a=driver_a.authorization.clone();
     let auth_b=driver_b.authorization.clone();
-    let bind_a=driver_a.owner_binding.clone();let bind_b=driver_b.owner_binding.clone();
+    let bind_a=driver_a.owner_binding.clone();let bind_b=driver_b.owner_binding.clone();let diag_a=driver_a.diag.clone();let diag_b=driver_b.diag.clone();
     let ta=tokio::spawn(driver_a.run(bridge_a,rx_a,closed_a));
     let tb=tokio::spawn(driver_b.run(bridge_b,rx_b,closed_b));
-    (Endpoint{app:a,control:BridgeHandle(ac,auth_a,bind_a),task:ta},Endpoint{app:b,control:BridgeHandle(bc,auth_b,bind_b),task:tb})
+    (Endpoint{app:a,control:BridgeHandle(ac,auth_a,bind_a,diag_a),task:ta},Endpoint{app:b,control:BridgeHandle(bc,auth_b,bind_b,diag_b),task:tb})
 }
 
 fn key_message(down:bool)->Message{
@@ -291,6 +291,14 @@ pub(crate) async fn finish(self,left:Stream,right:Stream,left_transcript:Session
 #[tokio::test]
 async fn automatic_two_sided_commit_and_fallback_after_one_side_loses_direct(){
     let (mut a,mut b)=endpoints_coordinated(random_id(),None,true).await;
+    use crate::zzlink::session_diagnostics::{Trace,Role,Protocol,Stage};
+    let rows=Arc::new(std::sync::Mutex::new(Vec::new()));
+    for (handle,role) in [(&a.control,Role::Controller),(&b.control,Role::Controlled)] {
+        let output=rows.clone();
+        let trace=Trace::new(role,Arc::new(move|r|{output.lock().unwrap().push(serde_json::to_value(r).unwrap());true})).unwrap();
+        trace.emit(Protocol::TcpRelay,Stage::Authorized,0,None);
+        handle.set_trace(trace);
+    }
     transfer(&mut a.app,&mut b.app,key_message(true)).await;
     let (d1,d2)=physical_pair().await;
     a.control.attach(d1).await.unwrap();
@@ -308,6 +316,10 @@ async fn automatic_two_sided_commit_and_fallback_after_one_side_loses_direct(){
     wait_pending(&b.control,|s|s.confirmed==Some(Route::Relay)&&s.epoch==2).await;
     transfer(&mut a.app,&mut b.app,delay_message(3)).await;
     transfer(&mut b.app,&mut a.app,delay_message(4)).await;
+    {let rows=rows.lock().unwrap();for role in ["controller","controlled"]{
+        assert_eq!(rows.iter().filter(|r|r["role"]==role&&r["stage"]=="confirmed_route"&&r["protocol"]=="web_rtc").count(),1);
+        assert_eq!(rows.iter().filter(|r|r["role"]==role&&r["stage"]=="relay_fallback"&&r["protocol"]=="tcp_relay").count(),1);
+    }}
     stop(a,b).await;
 }
 #[tokio::test]
