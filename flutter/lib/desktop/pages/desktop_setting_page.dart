@@ -1373,6 +1373,10 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
                 enabled: enabled, fakeValue: fakeValue),
             if (isWindows)
               _OptionCheckBox(
+                  context, 'Allow remote gamepad forwarding', 'allow-gamepad-forwarding',
+                  enabled: enabled && mode != _AccessMode.view),
+            if (isWindows)
+              _OptionCheckBox(
                   context, 'Enable remote printer', kOptionEnableRemotePrinter,
                   enabled: enabled, fakeValue: fakeValue),
             _OptionCheckBox(context, 'Enable clipboard', kOptionEnableClipboard,

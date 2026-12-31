@@ -29,6 +29,9 @@ import AVFoundation
       launchOptions[.url] = launchURL
     }
     _ = super.application(UIApplication.shared, didFinishLaunchingWithOptions: launchOptions)
+    if let window = window, let controller = window.rootViewController as? FlutterViewController {
+      MobileGamepad.shared.attach(to: window, messenger: controller.binaryMessenger)
+    }
   }
     
   public func dummyMethodToEnforceBundling() {

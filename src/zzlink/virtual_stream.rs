@@ -271,11 +271,11 @@ impl BridgeHandle {
         if self.0.send(Command::Snapshot(tx)).await.is_err(){return false;}
         rx.await.map(|s|s.can_attach).unwrap_or(false)
     }
-    pub(crate) async fn confirmed_route_details(&self)->Option<(Route,bool,bool)>{
+    pub(crate) async fn confirmed_route_details(&self)->Option<(Route,bool,bool,u64)>{
         let (tx,rx)=oneshot::channel();
         self.0.send(Command::Snapshot(tx)).await.ok()?;
         let snapshot=rx.await.ok()?;
-        Some((snapshot.confirmed?,snapshot.direct_ipv6,snapshot.direct_quic))
+        Some((snapshot.confirmed?,snapshot.direct_ipv6,snapshot.direct_quic,snapshot.epoch))
     }
 
     pub(crate) async fn attach(&self, candidate:Stream)->ResultType<()> {
@@ -382,7 +382,9 @@ impl Lane {
         let Stream::Tcp(primary)=&mut stream else{return Self::spawn(stream);};
         if !primary.is_secured(){return Self::spawn(stream);}
         let side=super::quic_candidate::take_control_stream(primary);
-        let appflow=super::quic_candidate::take_appflow_streams(primary).map(appflow_bridge::ClassLane::start);
+        let measurement=super::quic_candidate::measured_connection(primary);
+        let appflow=super::quic_candidate::take_appflow_streams(primary)
+            .map(|lanes|appflow_bridge::ClassLane::start(lanes,measurement));
         let (tx,outbound)=mpsc::channel::<Vec<u8>>(LANE_QUEUE);
         let (inbound,rx)=mpsc::channel(LANE_QUEUE);
         if let Some(mut side)=side {
@@ -920,9 +922,17 @@ impl Bridge {
                             let q=&mut self.coordination.as_mut().unwrap().quic_quality;
                             (q.probe(Lane::Direct,now),if relay_alive{q.probe(Lane::Relay,now)}else{None},q.degraded(now)&&q.fresh_healthy_relay(now),q.metrics())
                         };
-                        if let Some(seq)=d{self.quality_send(Route::Direct,self.epoch(),Q_PING,seq).await;}
-                        if let Some(seq)=r{self.quality_send(Route::Relay,self.epoch(),Q_PING,seq).await;}
-                        if poor&&relay_alive&&!self.coordination.as_ref().unwrap().fallback{
+                        if let Some(seq)=d{
+                            if !self.quality_send(Route::Direct,self.epoch(),Q_PING,seq).await {
+                                if let Some(c)=self.coordination.as_mut(){c.quic_quality.not_sent(Lane::Direct,seq);}
+                            }
+                        }
+                        if let Some(seq)=r{
+                            if !self.quality_send(Route::Relay,self.epoch(),Q_PING,seq).await {
+                                if let Some(c)=self.coordination.as_mut(){c.quic_quality.not_sent(Lane::Relay,seq);}
+                            }
+                        }
+                        if poor&&relay_alive&&self.coordination.as_ref().is_some_and(|c|!c.fallback&&c.quic_quality.fresh_healthy_relay(now)){
                             hbb_common::log::info!("ZZLink QUIC: sustained measured route degradation direct_rtt={}ms relay_rtt={}ms; coordinated fallback",metrics.0,metrics.1);
                             self.coordination.as_mut().unwrap().fallback=true;
                         }
@@ -1021,8 +1031,9 @@ impl Bridge {
                     *peak_outbound=(*peak_outbound).max(LANE_QUEUE.saturating_sub(lane.tx.capacity()));
                     if now.duration_since(*report_at)>=Duration::from_secs(5){
                         let (direct,relay)=c.quic_quality.metrics();
-                        hbb_common::log::info!("ZZLink QUIC bridge: direct_app_rtt_ewma_ms={} relay_app_rtt_ewma_ms={} peak_pending_bytes={} peak_outbound_frames={} pending_frames={}",
-                            direct,relay,*peak_pending,*peak_outbound,snapshot.pending_frames);
+                        let (dq,rq)=c.quic_quality.summaries(now);
+                        hbb_common::log::info!("ZZLink QUIC bridge: direct_app_rtt_ewma_ms={} relay_app_rtt_ewma_ms={} peak_pending_bytes={} peak_outbound_frames={} pending_frames={} direct_probe_acked={} direct_probe_timeout={} direct_probe_p95_ms={} relay_probe_acked={} relay_probe_timeout={} relay_probe_p95_ms={}",
+                            direct,relay,*peak_pending,*peak_outbound,snapshot.pending_frames,dq.acknowledged,dq.timed_out,dq.p95_ms.map(|v|v as i64).unwrap_or(-1),rq.acknowledged,rq.timed_out,rq.p95_ms.map(|v|v as i64).unwrap_or(-1));
                         c.quic_report=(now,0,0);
                     }
                 }

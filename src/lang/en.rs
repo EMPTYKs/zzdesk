@@ -329,5 +329,13 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Pause sensitive work and confirm privacy mode is active again before continuing.", "Pause sensitive work and confirm privacy mode is active again before continuing."),
         ("Ask the remote operator to check the screen, then retry turning privacy mode off.", "Ask the remote operator to check the screen, then retry turning privacy mode off."),
         ("Responsive weak-network mode tip", "Applies only to the controlled device. Adaptive bitrate must be enabled. Takes effect on the next connection and prioritizes reducing persistent severe congestion."),
+        ("Allow remote gamepad forwarding", "Allow remote gamepad forwarding"),
+        ("Enable gamepad forwarding", "Enable gamepad forwarding"),
+        ("Disable gamepad forwarding", "Disable gamepad forwarding"),
+        ("Gamepad forwarding unavailable. The remote device must allow gamepad input and have a compatible signed driver. Reconnect to apply changes.", "Gamepad forwarding unavailable. The remote device must allow gamepad input and have a compatible signed driver. Reconnect to apply changes."),
+        ("Gaming mode (low latency / high refresh)", "Gaming mode (low latency / high refresh)"),
+        ("Enable gaming mode (low latency / high refresh)", "Enable gaming mode (low latency / high refresh)"),
+        ("Disable gaming mode (low latency / high refresh)", "Disable gaming mode (low latency / high refresh)"),
+        ("Target FPS cap (not measured FPS)", "Target FPS cap (not measured FPS)"),
     ].iter().cloned().collect();
 }

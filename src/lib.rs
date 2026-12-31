@@ -46,6 +46,10 @@ pub mod flutter;
 pub mod flutter_ffi;
 use common::*;
 mod auth_2fa;
+mod gamepad;
+mod gamepad_gaming;
+#[cfg(windows)]
+mod gamepad_windows;
 mod trusted_devices;
 #[cfg(not(target_os = "ios"))]
 mod clipboard;

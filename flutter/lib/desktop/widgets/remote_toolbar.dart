@@ -444,6 +444,8 @@ class RemoteToolbar extends StatefulWidget {
   final Function(int, Function(bool)) onEnterOrLeaveImageSetter;
   final Function(int) onEnterOrLeaveImageCleaner;
   final Function(VoidCallback) setRemoteState;
+  final RxBool? gamepadRequested;
+  final VoidCallback? onGamepadToggle;
 
   RemoteToolbar({
     Key? key,
@@ -453,6 +455,8 @@ class RemoteToolbar extends StatefulWidget {
     required this.onEnterOrLeaveImageSetter,
     required this.onEnterOrLeaveImageCleaner,
     required this.setRemoteState,
+    this.gamepadRequested,
+    this.onGamepadToggle,
   }) : super(key: key);
 
   @override
@@ -850,6 +854,35 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
         bind.mainGetBuildinOption(key: kOptionHideToolbarKeyboardSettings) !=
             'Y') {
       toolbarItems.add(_KeyboardMenu(id: widget.id, ffi: widget.ffi));
+    }
+    if ((isWindows || isMacOS) &&
+        widget.gamepadRequested != null &&
+        widget.onGamepadToggle != null &&
+        widget.ffi.connType == ConnType.defaultConn) {
+      toolbarItems.add(Obx(() {
+        if (!pi.isSet.value || pi.platform != kPeerPlatformWindows) {
+          return const Offstage();
+        }
+        final available = pi.features.gamepadInput.value;
+        final requested = available && widget.gamepadRequested!.value;
+        return _IconMenuButton(
+          icon: Icon(Icons.sports_esports_outlined,
+              size: _ToolbarTheme.buttonSize,
+              color: available ? Colors.white : Colors.white54),
+          tooltip: !available
+              ? 'Gamepad forwarding unavailable. The remote device must allow gamepad input and have a compatible signed driver. Reconnect to apply changes.'
+              : requested
+                  ? 'Disable gamepad forwarding'
+                  : 'Enable gamepad forwarding',
+          color: requested
+              ? _ToolbarTheme.blueColor
+              : _ToolbarTheme.inactiveColor,
+          hoverColor: requested
+              ? _ToolbarTheme.hoverBlueColor
+              : _ToolbarTheme.hoverInactiveColor,
+          onPressed: available ? widget.onGamepadToggle : null,
+        );
+      }));
     }
     if (!isWeb) {
       toolbarItems.add(_VoiceCallMenu(id: widget.id, ffi: widget.ffi));
@@ -1767,6 +1800,28 @@ class _DisplayMenuState extends State<_DisplayMenu> {
         viewStyle(customPercent: _customPercent),
         scrollStyle(state, colorScheme),
         imageQuality(),
+        if ((isWindows || isMacOS) && ffi.connType == ConnType.defaultConn)
+          Obx(() => CkbMenuButton(
+              value: ffiModel.gamepadGamingEnabled.value,
+              onChanged: pi.features.gamepadGamingMode.value &&
+                      !ffiModel.gamepadGamingPending.value
+                  ? (enabled) {
+                      if (enabled != null) {
+                        unawaited(ffiModel.requestGamepadGamingMode(enabled));
+                      }
+                    }
+                  : null,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(translate('Gaming mode (low latency / high refresh)')),
+                  if (ffiModel.gamepadGamingTargetFps.value > 0)
+                    Text(
+                        '${translate('Target FPS cap (not measured FPS)')}: ${ffiModel.gamepadGamingTargetFps.value}',
+                        style: Theme.of(context).textTheme.bodySmall),
+                ],
+              ),
+              ffi: ffi)),
         codec(),
         if (ffi.connType == ConnType.defaultConn)
           _ResolutionsMenu(

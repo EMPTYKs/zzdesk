@@ -104,6 +104,10 @@ message Features {
   bool privacy_mode = 1;
   bool terminal = 2;
   bool port_forward_mux = 3;
+  // Explicitly granted gamepad forwarding and available virtual backend.
+  bool gamepad_input = 4;
+  bool gamepad_rumble = 5;
+  bool gamepad_gaming_mode = 6;
 }
 
 message CodecAbility {
@@ -1010,6 +1014,16 @@ message PortForwardChannel {
   }
 }
 
+// Session-only optional gaming capture profile. Neither field persists peer settings.
+message GamingProfile {
+  bool enabled = 1;
+  uint32 decoder_fps = 2; // measured decode budget, capped by client
+}
+message GamingProfileStatus {
+  bool enabled = 1;
+  uint32 target_fps = 2; // negotiated target ceiling, not achieved frame rate
+}
+
 message Message {
   oneof union {
     SignedId signed_id = 3;
@@ -1045,5 +1059,13 @@ message Message {
     PortForwardChannel port_forward_channel = 33;
     // Auto Login: the peer types the password only if it is at its logon or lock screen.
     OSLogin os_login = 34;
+    // Fixed-size authenticated gamepad state, versioned separately from transport.
+    bytes gamepad_input = 35;
+    // Authenticated host feedback: 1=reset/rearm, 2=forwarding stopped.
+    uint32 gamepad_status = 36;
+    bool gamepad_rumble_enable = 37;
+    bytes gamepad_rumble = 38; // host -> controller, capability negotiated
+    GamingProfile gaming_profile = 39;
+    GamingProfileStatus gaming_profile_status = 40;
   }
 }

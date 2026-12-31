@@ -51,6 +51,10 @@ fn classify_message(msg:&proto::Message)->Class{
         // reintroduce cross-class head-of-line blocking behind a file.
         Some(message::Union::TestDelay(m)) if clean(m)=>Class::Input,        Some(message::Union::MouseEvent(m)) if clean(m)=>Class::Input,
         Some(message::Union::KeyEvent(m)) if clean(m)=>Class::Input,
+        Some(message::Union::GamepadInput(wire)) if crate::gamepad::valid_wire(wire.as_ref())=>Class::Input,
+        Some(message::Union::GamepadStatus(1|2))=>Class::Input,
+        Some(message::Union::GamepadRumble(wire)) if crate::gamepad::Rumble::decode(wire.as_ref()).is_some()=>Class::Input,
+        Some(message::Union::GamepadRumbleEnable(_))=>Class::Input,
         Some(message::Union::PointerDeviceEvent(m)) if clean(m)=>{
             let Some(pointer_device_event::Union::TouchEvent(t))=m.union.as_ref() else{return Class::Control;};
             if !clean(t){return Class::Control;}
@@ -358,6 +362,14 @@ mod tests{
         let mut unknown=proto::Message::new();
         unknown.special_fields.mut_unknown_fields().add_varint(9999,1);
         assert_eq!(classify_message(&unknown),Class::Control);
+        let mut gamepad=proto::Message::new();
+        let mut gamepad_wire=vec![0;58];gamepad_wire[0]=1;gamepad_wire[1]=1;
+        gamepad.set_gamepad_input(gamepad_wire.into());
+        assert_eq!(classify_message(&gamepad),Class::Input);
+        let mut invalid_gamepad=proto::Message::new();invalid_gamepad.set_gamepad_input(vec![0;58].into());
+        assert_eq!(classify_message(&invalid_gamepad),Class::Control);
+        let mut gamepad_feedback=proto::Message::new();gamepad_feedback.set_gamepad_status(1);
+        assert_eq!(classify_message(&gamepad_feedback),Class::Input);
         let mut clipboard=proto::Message::new();clipboard.set_clipboard(proto::Clipboard::new());
         assert_eq!(classify_message(&clipboard),Class::Control);
         let mut login=proto::Message::new();login.set_login_request(proto::LoginRequest::new());
@@ -441,6 +453,24 @@ mod tests{
         let file=tx.data(Class::File,vec![0x35;64*1024]).unwrap();
         let down=tx.data(Class::Input,b"down".to_vec()).unwrap();
         let up=tx.data(Class::Input,b"up".to_vec()).unwrap();
+        // Real gamepad protobuf packets must also pass the same physical
+        // Input lane while file stream flow-control is blocked.
+        let gamepad_message = |sequence: u8, pressed: bool, reset: bool| {
+            let mut wire = vec![0;58];
+            wire[0]=1; wire[1]=sequence; wire[9]=if reset {0x80} else {1};
+            if pressed { wire[11]=0x10; }
+            let mut msg=proto::Message::new(); msg.set_gamepad_input(wire.into()); msg
+        };
+        let gamepad_reset=gamepad_message(1,false,true);
+        let gamepad_down=gamepad_message(2,true,false);
+        let gamepad_up=gamepad_message(3,false,false);
+        let (gr,gr_wire)=tx.message(&gamepad_reset).unwrap();
+        let (gd,gd_wire)=tx.message(&gamepad_down).unwrap();
+        let (gu,gu_wire)=tx.message(&gamepad_up).unwrap();
+        assert_eq!([gr,gd,gu],[Class::Input;3]);
+        let gr_bytes=gamepad_reset.write_to_bytes().unwrap();
+        let gd_bytes=gamepad_down.write_to_bytes().unwrap();
+        let gu_bytes=gamepad_up.write_to_bytes().unwrap();
         let audio=tx.data(Class::Audio,b"audio".to_vec()).unwrap();
         let video=tx.data(Class::Video,b"video".to_vec()).unwrap();
         let mut lfile=left.pop().unwrap();let mut rfile=right.pop().unwrap();
@@ -448,7 +478,7 @@ mod tests{
             timeout(Duration::from_millis(500),write_wire(&mut lfile,&file)),
             async{
                 tokio::time::sleep(Duration::from_millis(50)).await;
-                for (class,wire,expected) in [(Class::Input,down,b"down".as_slice()),(Class::Input,up,b"up".as_slice()),(Class::Audio,audio,b"audio".as_slice()),(Class::Video,video,b"video".as_slice())]{
+                for (class,wire,expected) in [(Class::Input,down,b"down".as_slice()),(Class::Input,up,b"up".as_slice()),(gr,gr_wire,gr_bytes.as_slice()),(gd,gd_wire,gd_bytes.as_slice()),(gu,gu_wire,gu_bytes.as_slice()),(Class::Audio,audio,b"audio".as_slice()),(Class::Video,video,b"video".as_slice())]{
                     let i=class.index();write_wire(&mut left[i],&wire).await.unwrap();
                     let got=timeout(Duration::from_millis(300),read_wire(&mut right[i],class)).await.unwrap().unwrap();
                     assert_eq!(rx.receive(class,&got).unwrap()[0].payload,expected);

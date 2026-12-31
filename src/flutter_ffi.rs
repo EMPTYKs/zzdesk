@@ -742,6 +742,33 @@ pub fn session_close_terminal(session_id: SessionID, terminal_id: i32) {
 }
 
 pub fn session_peer_option(session_id: SessionID, name: String, value: String) {
+    // Internal per-window input focus lease: never persist, synchronize or expose as a peer option.
+    if matches!(
+        name.as_str(),
+        "__gamepad-focus-lease-v1" | "__gamepad-state-v1" | "__gamepad-gaming-mode-v1"
+    ) {
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "android", target_os = "ios"))]
+        if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+            if session.is_default() {
+                let wire_id = session.lc.read().unwrap().session_id as u128;
+                let window_id = session_id.as_u128();
+                match name.as_str() {
+                    "__gamepad-focus-lease-v1" => {
+                        crate::gamepad::publish_focus(wire_id, window_id, value == "Y");
+                    }
+                    "__gamepad-state-v1" => {
+                        #[cfg(any(target_os = "macos", target_os = "android", target_os = "ios"))]
+                        crate::gamepad::publish_platform_state(wire_id, window_id, &value);
+                    }
+                    "__gamepad-gaming-mode-v1" => {
+                        crate::gamepad::publish_gaming_mode(wire_id, window_id, value == "Y");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        return;
+    }
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
         session.set_option(name, value);
     }

@@ -1,5 +1,7 @@
 import Cocoa
 import AVFoundation
+import GameController
+import CoreHaptics
 import FlutterMacOS
 import desktop_multi_window
 // import bitsdojo_window_macos
@@ -33,6 +35,439 @@ class RelativeMouseState {
     var accumulatedDeltaY: CGFloat = 0
 
     private init() {}
+}
+
+// Native foreground-only gamepad bridge shared across the Flutter desktop windows.
+// The wire here is strictly local (49 bytes); the Rust session adds its own authenticated
+// input framing and enforces the remote session/permission checks. No USB passthrough.
+@available(macOS 10.15, *)
+private final class MacGamepadBridge {
+    static let shared = MacGamepadBridge()
+    private static let count = 4
+    private static let leaseSeconds: TimeInterval = 0.5
+    private static let rumbleInterval: TimeInterval = 0.04
+    private weak var owner: NSWindow?
+    private var slots: [GCController?] = Array(repeating: nil, count: MacGamepadBridge.count)
+    private var reuseAfter = [TimeInterval](repeating: 0, count: MacGamepadBridge.count)
+    private var feedbackAfter = [TimeInterval](repeating: 0, count: MacGamepadBridge.count)
+    private var lastFeedback = [TimeInterval](repeating: -1, count: MacGamepadBridge.count)
+    private var lastPoll: TimeInterval = 0
+    private var leaseTimer: Timer?
+    private var observers: [NSObjectProtocol] = []
+    // The concrete type is only used on >=11, when controller haptics are available.
+    private var haptics: [Int: Any] = [:]
+    private var ownerGeneration: UInt64 = 0
+
+    private init() {
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.releaseOwner()
+        })
+        observers.append(center.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] notification in
+            guard let self = self, let window = notification.object as? NSWindow, self.owner === window else { return }
+            self.releaseOwner()
+        })
+        observers.append(center.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] notification in
+            guard let self = self, let window = notification.object as? NSWindow, self.owner === window else { return }
+            self.releaseOwner()
+        })
+    }
+
+    deinit {
+        leaseTimer?.invalidate()
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    static func emptyReport() -> FlutterStandardTypedData {
+        FlutterStandardTypedData(bytes: Data(repeating: 0, count: 49))
+    }
+
+    private func isForeground(_ window: NSWindow?) -> Bool {
+        guard let window = window else { return false }
+        return NSApplication.shared.isActive && window.isKeyWindow && window.isVisible && !window.isMiniaturized
+    }
+
+    private func ownsLease(_ window: NSWindow?) -> Bool {
+        owner != nil && owner === window && isForeground(window) && now - lastPoll < Self.leaseSeconds
+    }
+
+    private func releaseOwner() {
+        assert(Thread.isMainThread)
+        owner = nil
+        ownerGeneration &+= 1
+        lastPoll = 0
+        leaseTimer?.invalidate()
+        leaseTimer = nil
+        // Keep only controller identities, not input snapshots. This preserves slot
+        // identity after temporary focus loss; no reads happen while the lease is gone.
+        // Any actual device detachment is reconciled on the next active poll.
+        for slot in 0..<Self.count {
+            stopFeedback(slot)
+            feedbackAfter[slot] = now + Self.leaseSeconds
+            lastFeedback[slot] = -1
+        }
+    }
+
+    func stop(window: NSWindow?) {
+        assert(Thread.isMainThread)
+        // A stale isolate from a closed/lost-focus window cannot revoke a newer lease.
+        guard owner != nil, owner === window else { return }
+        releaseOwner()
+    }
+
+    private func renewLease(window: NSWindow) {
+        if owner !== window || !ownsLease(window) {
+            releaseOwner()
+            owner = window
+        }
+        lastPoll = now
+        if leaseTimer == nil {
+            let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+                guard let self = self else { return }
+                if !self.ownsLease(self.owner) {
+                    self.releaseOwner()
+                }
+            }
+            leaseTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
+    }
+
+    private func detach(_ slot: Int, at time: TimeInterval) {
+        slots[slot] = nil
+        reuseAfter[slot] = time + Self.leaseSeconds
+        feedbackAfter[slot] = reuseAfter[slot]
+        lastFeedback[slot] = -1
+        stopFeedback(slot)
+    }
+
+    private func reconcile(_ controllers: [GCController], at time: TimeInterval) {
+        for slot in 0..<Self.count {
+            if let controller = slots[slot], !controllers.contains(where: { $0 === controller }) {
+                // Let the remote receive a detached slot before admitting another
+                // physical controller into it; short quarantine also rejects old rumble.
+                detach(slot, at: time)
+            }
+        }
+        for controller in controllers {
+            guard !slots.contains(where: { $0 === controller }) else { continue }
+            guard let slot = slots.indices.first(where: { slots[$0] == nil && time >= reuseAfter[$0] }) else { break }
+            slots[slot] = controller
+            feedbackAfter[slot] = time + Self.leaseSeconds
+        }
+    }
+
+    // Explicitly clamp any malformed system input. Preserve both signed extrema.
+    private static func axis(_ value: Float) -> Int16 {
+        guard value.isFinite else { return 0 }
+        let x = max(-1, min(1, value))
+        let scale: Float = x < 0 ? 32768 : 32767
+        return Int16((x * scale).rounded())
+    }
+
+    private static func trigger(_ value: Float) -> UInt8 {
+        guard value.isFinite else { return 0 }
+        return UInt8((max(0, min(1, value)) * 255).rounded())
+    }
+
+    private static func writeWord(_ value: UInt16, _ bytes: inout [UInt8], _ offset: Int) {
+        bytes[offset] = UInt8(truncatingIfNeeded: value)
+        bytes[offset + 1] = UInt8(truncatingIfNeeded: value >> 8)
+    }
+
+    private static func buttons(_ pad: GCExtendedGamepad) -> UInt16 {
+        // GameController maps position (not printed label); Windows standard XInput
+        // accepts A=south, B=east, X=west, Y=north. Never forward Guide/reserved bits.
+        var b: UInt16 = 0
+        if pad.dpad.up.isPressed { b |= 0x0001 }
+        if pad.dpad.down.isPressed { b |= 0x0002 }
+        if pad.dpad.left.isPressed { b |= 0x0004 }
+        if pad.dpad.right.isPressed { b |= 0x0008 }
+        if pad.buttonMenu.isPressed { b |= 0x0010 }
+        if pad.buttonOptions?.isPressed == true { b |= 0x0020 }
+        if pad.leftThumbstickButton?.isPressed == true { b |= 0x0040 }
+        if pad.rightThumbstickButton?.isPressed == true { b |= 0x0080 }
+        if pad.leftShoulder.isPressed { b |= 0x0100 }
+        if pad.rightShoulder.isPressed { b |= 0x0200 }
+        if pad.buttonA.isPressed { b |= 0x1000 }
+        if pad.buttonB.isPressed { b |= 0x2000 }
+        if pad.buttonX.isPressed { b |= 0x4000 }
+        if pad.buttonY.isPressed { b |= 0x8000 }
+        return b
+    }
+
+    func poll(window: NSWindow?) -> FlutterStandardTypedData {
+        assert(Thread.isMainThread)
+        guard let window = window, isForeground(window) else {
+            stop(window: window)
+            return Self.emptyReport()
+        }
+        renewLease(window: window)
+        let controllers = GCController.controllers().filter { !$0.isSnapshot && $0.extendedGamepad != nil }
+        reconcile(controllers, at: now)
+        var bytes = [UInt8](repeating: 0, count: 49)
+        for slot in 0..<Self.count {
+            guard let controller = slots[slot],
+                  let pad = controller.capture().extendedGamepad else { continue }
+            bytes[0] |= UInt8(1 << slot)
+            let base = 1 + slot * 12
+            Self.writeWord(Self.buttons(pad), &bytes, base)
+            bytes[base + 2] = Self.trigger(pad.leftTrigger.value)
+            bytes[base + 3] = Self.trigger(pad.rightTrigger.value)
+            // Both Apple's extended profile and XInput use positive Y for up.
+            let axes = [pad.leftThumbstick.xAxis.value, pad.leftThumbstick.yAxis.value,
+                        pad.rightThumbstick.xAxis.value, pad.rightThumbstick.yAxis.value]
+            for i in 0..<4 {
+                Self.writeWord(UInt16(bitPattern: Self.axis(axes[i])), &bytes, base + 4 + i * 2)
+            }
+        }
+        return FlutterStandardTypedData(bytes: Data(bytes))
+    }
+
+    private func stopFeedback(_ slot: Int) {
+        if #available(macOS 11.0, *), let motors = haptics.removeValue(forKey: slot) as? MacControllerHaptics {
+            motors.stop()
+        }
+    }
+
+    func rumble(window: NSWindow?, arguments: Any?) -> Bool {
+        assert(Thread.isMainThread)
+        guard #available(macOS 11.0, *), ownsLease(window),
+              let args = arguments as? [String: Any],
+              let slot = args["slot"] as? Int, slots.indices.contains(slot),
+              let low = args["low"] as? Int, (0...65535).contains(low),
+              let high = args["high"] as? Int, (0...65535).contains(high),
+              let duration = args["durationMs"] as? Int, (0...500).contains(duration),
+              let controller = slots[slot] else { return false }
+
+        let time = now
+        if !GCController.controllers().contains(where: { $0 === controller }) {
+            detach(slot, at: time)
+            return false
+        }
+        if duration == 0 || (low == 0 && high == 0) {
+            // A release/zero report must never be delayed by the rate limiter.
+            stopFeedback(slot)
+            return true
+        }
+        guard time >= feedbackAfter[slot], time - lastFeedback[slot] >= Self.rumbleInterval,
+              let device = controller.haptics else { return false }
+        lastFeedback[slot] = time
+
+        let motors: MacControllerHaptics
+        if let existing = haptics[slot] as? MacControllerHaptics {
+            motors = existing
+        } else {
+            guard let created = MacControllerHaptics(device: device) else { return false }
+            motors = created
+            haptics[slot] = created
+        }
+
+        let generation = ownerGeneration
+        let expiry = time + TimeInterval(duration) / 1000
+        // Starting engines is asynchronous. Recheck after startup, not just when
+        // queued, so a backgrounded window or replaced controller cannot vibrate.
+        return motors.play(low: Float(low) / 65535, high: Float(high) / 65535, expiresAt: expiry) {
+            [weak self, weak window, weak controller] in
+            guard let self = self, let controller = controller else { return false }
+            return self.ownerGeneration == generation && self.ownsLease(window)
+                && self.slots[slot] === controller
+                && GCController.controllers().contains(where: { $0 === controller })
+        }
+    }
+}
+
+// One bounded-duration haptic motor. All access is on the main thread; Core Haptics'
+// asynchronous completion is delivered back to the main thread before touching state.
+@available(macOS 11.0, *)
+private final class MacHapticMotor {
+    private struct Request {
+        let intensity: Float
+        let sharpness: Float
+        let expiresAt: TimeInterval
+        let authorized: () -> Bool
+    }
+
+    private let engine: CHHapticEngine
+    private var player: CHHapticPatternPlayer?
+    private var pending: Request?
+    private var starting = false
+    private var running = false
+    private var disposed = false
+
+    init(engine: CHHapticEngine) {
+        self.engine = engine
+        engine.stoppedHandler = { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self = self, !self.disposed else { return }
+                self.running = false
+                self.player = nil
+            }
+        }
+        engine.resetHandler = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self = self, !self.disposed else { return }
+                // Fail closed; a fresh authorized request can start the engine again.
+                self.running = false
+                self.pending = nil
+                self.player = nil
+            }
+        }
+    }
+
+    func play(intensity: Float, sharpness: Float, expiresAt: TimeInterval, authorized: @escaping () -> Bool) -> Bool {
+        guard !disposed else { return false }
+        if intensity == 0 {
+            pending = nil
+            stopPlayer()
+            return true
+        }
+        // Latest value only, never accumulate asynchronous playback work.
+        pending = Request(intensity: intensity, sharpness: sharpness, expiresAt: expiresAt, authorized: authorized)
+        if running {
+            return drain()
+        }
+        if starting { return true }
+        starting = true
+        let startingEngine = engine
+        engine.start(completionHandler: { [weak self] error in
+            DispatchQueue.main.async {
+                guard let self = self, !self.disposed else {
+                    // Startup may finish after the owning lease was revoked.
+                    startingEngine.stop(completionHandler: nil)
+                    return
+                }
+                self.starting = false
+                guard error == nil else {
+                    self.pending = nil
+                    return
+                }
+                self.running = true
+                _ = self.drain()
+            }
+        })
+        return true // Accepted pending startup, not a promise of physical vibration.
+    }
+
+    private func drain() -> Bool {
+        guard let request = pending else { return true }
+        pending = nil
+        let remaining = request.expiresAt - ProcessInfo.processInfo.systemUptime
+        guard remaining > 0, request.authorized() else {
+            stopPlayer()
+            return false
+        }
+        stopPlayer()
+        do {
+            let event = CHHapticEvent(eventType: .hapticContinuous, parameters: [
+                CHHapticEventParameter(parameterID: .hapticIntensity, value: request.intensity),
+                CHHapticEventParameter(parameterID: .hapticSharpness, value: request.sharpness)
+            ], relativeTime: 0, duration: min(remaining, 0.5))
+            let pattern = try CHHapticPattern(events: [event], parameters: [])
+            let next = try engine.makePlayer(with: pattern)
+            guard request.authorized(), request.expiresAt > ProcessInfo.processInfo.systemUptime else { return false }
+            try next.start(atTime: CHHapticTimeImmediate)
+            player = next
+            return true
+        } catch {
+            running = false
+            return false
+        }
+    }
+
+    private func stopPlayer() {
+        if let player = player {
+            try? player.stop(atTime: CHHapticTimeImmediate)
+        }
+        player = nil
+    }
+
+    func stop() {
+        disposed = true
+        pending = nil
+        stopPlayer()
+        engine.stop(completionHandler: nil)
+    }
+}
+
+@available(macOS 11.0, *)
+private final class MacControllerHaptics {
+    private var left: MacHapticMotor?
+    private var right: MacHapticMotor?
+    private var combined: MacHapticMotor?
+
+    init?(device: GCDeviceHaptics) {
+        let supported = device.supportedLocalities
+        if supported.contains(.leftHandle), supported.contains(.rightHandle),
+           let l = device.createEngine(withLocality: .leftHandle),
+           let r = device.createEngine(withLocality: .rightHandle) {
+            left = MacHapticMotor(engine: l)
+            right = MacHapticMotor(engine: r)
+        } else if supported.contains(.default), let engine = device.createEngine(withLocality: .default) {
+            combined = MacHapticMotor(engine: engine)
+        } else if supported.contains(.handles), let engine = device.createEngine(withLocality: .handles) {
+            combined = MacHapticMotor(engine: engine)
+        } else {
+            return nil
+        }
+    }
+
+    func play(low: Float, high: Float, expiresAt: TimeInterval, authorized: @escaping () -> Bool) -> Bool {
+        if let combined = combined {
+            // Single/default motor is best-effort; never drive Mac system haptics.
+            let peak = max(low, high)
+            let sharpness = peak > 0 ? high / (low + high) : 0
+            return combined.play(intensity: peak, sharpness: sharpness, expiresAt: expiresAt, authorized: authorized)
+        }
+        let l = left?.play(intensity: low, sharpness: 0, expiresAt: expiresAt, authorized: authorized) ?? false
+        let r = right?.play(intensity: high, sharpness: 1, expiresAt: expiresAt, authorized: authorized) ?? false
+        return l && r
+    }
+
+    func stop() {
+        left?.stop()
+        right?.stop()
+        combined?.stop()
+    }
+}
+
+// Separate channel: does not intercept any existing host method (relative mouse,
+// window/privacy settings, audio/camera permissions, etc.).
+func registerMacGamepadChannel(registrar: FlutterPluginRegistrar) {
+    let channel = FlutterMethodChannel(name: "zzdesk/gamepad", binaryMessenger: registrar.messenger)
+    channel.setMethodCallHandler { call, result in
+        // Like the existing desktop host channel, Flutter invokes the handlers on
+        // the platform main thread. Fail closed if that contract is not met.
+        guard Thread.isMainThread else {
+            result(FlutterError(code: "GAMEPAD_THREAD", message: "Main thread required", details: nil))
+            return
+        }
+        guard #available(macOS 10.15, *) else {
+            switch call.method {
+            case "poll":
+                result(FlutterStandardTypedData(bytes: Data(repeating: 0, count: 49)))
+            case "stop": result(true)
+            case "rumble": result(false)
+            default: result(FlutterMethodNotImplemented)
+            }
+            return
+        }
+        let window = registrar.view?.window
+        let bridge = MacGamepadBridge.shared
+        switch call.method {
+        case "poll": result(bridge.poll(window: window))
+        case "stop":
+            bridge.stop(window: window)
+            result(true)
+        case "rumble":
+            result(bridge.rumble(window: window, arguments: call.arguments))
+        default: result(FlutterMethodNotImplemented)
+        }
+    }
 }
 
 class MainFlutterWindow: NSWindow {
@@ -199,6 +634,7 @@ class MainFlutterWindow: NSWindow {
     }
 
     public func setMethodHandler(registrar: FlutterPluginRegistrar) {
+        registerMacGamepadChannel(registrar: registrar)
         let channel = FlutterMethodChannel(name: "org.zzdesk.zzdesk/host", binaryMessenger: registrar.messenger)
         channel.setMethodCallHandler({
             (call, result) -> Void in

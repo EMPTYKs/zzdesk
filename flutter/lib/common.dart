@@ -943,6 +943,7 @@ class OverlayDialogManager {
   /// Read-only queries for connection progress overlays. Do not infer that
   /// another dialog (including security/authentication) is safe to dismiss.
   bool hasDialogTag(String tag) => _dialogs.containsKey(tag);
+  bool get hasOpenDialog => _dialogs.isNotEmpty;
   bool isOnlyDialog(String tag) => _dialogs.length == 1 && hasDialogTag(tag);
 
   void dismissAll() {

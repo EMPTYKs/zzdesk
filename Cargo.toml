@@ -1,6 +1,6 @@
 [package]
 name = "zzdesk"
-version = "1.0.4"
+version = "1.0.5"
 authors = ["ZZDesk <info@zzdesk.com>"]
 edition = "2021"
 build= "build.rs"
@@ -21,6 +21,8 @@ name = "service"
 path = "src/service.rs"
 
 [features]
+# Windows opt-in: source-built static SDL3 joystick/HID only (Rust >= 1.85).
+gamepad-sdl3-experimental = ["dep:sdl3-sys"]
 # Independent opt-in build; requires modern Rust, old feature graph stays unchanged.
 zzlink-quic-experimental = ["dep:quinn", "dep:rcgen", "dep:rustls"]
 # Separate build gate for the ICE-only QUIC lane; existing experiment unchanged.
@@ -132,6 +134,10 @@ winapi = { version = "0.3", features = [
     "cfgmgr32",
     "ioapiset",
     "winspool",
+    "xinput",
+    "processthreadsapi",
+    "handleapi",
+    "errhandlingapi",
 ] }
 windows = { version = "0.61", features = [
     "Wdk_Foundation",
@@ -162,6 +168,8 @@ virtual_display = { path = "libs/virtual_display" }
 remote_printer = { path = "libs/remote_printer" }
 impersonate_system = { git = "https://github.com/rustdesk-org/impersonate-system" }
 tauri-winrt-notification = "0.1"
+vigem-client = { version = "=0.1.4", features = ["unstable_xtarget_notification"] }
+sdl3-sys = { version = "=0.7.4", optional = true, default-features = false, features = ["build-from-source-static", "no-default-subsystems", "sdl-joystick", "sdl-hidapi"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc = "0.2"

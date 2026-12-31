@@ -941,5 +941,13 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Analyze this redacted ZZDesk connection report. Separate measured facts from unknowns and propose verifiable, non-disruptive checks. Null means unmeasured. Relay selection is not proof of direct failure, NAT type or a firewall cause. Application RTT is not end-to-end display latency; traffic rate is not network capacity. Do not request passwords, keys, device IDs, screens, files, raw logs or IP addresses. Do not suggest disabling identity or certificate verification.", ""),
         ("TCP Relay", ""),
         ("Relay", ""),
+        ("Allow remote gamepad forwarding", ""),
+        ("Enable gamepad forwarding", ""),
+        ("Disable gamepad forwarding", ""),
+        ("Gamepad forwarding unavailable. The remote device must allow gamepad input and have a compatible signed driver. Reconnect to apply changes.", ""),
+        ("Gaming mode (low latency / high refresh)", ""),
+        ("Enable gaming mode (low latency / high refresh)", ""),
+        ("Disable gaming mode (low latency / high refresh)", ""),
+        ("Target FPS cap (not measured FPS)", ""),
     ].iter().cloned().collect();
 }

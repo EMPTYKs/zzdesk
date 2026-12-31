@@ -1661,6 +1661,8 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn close_success(&self);
     fn update_quality_status(&self, qs: QualityStatus);
     fn set_connection_type(&self, is_secured: bool, direct: bool, stream_type: &str);
+    fn gamepad_rumble(&self,_slot:u8,_low:u16,_high:u16,_duration:u16) {}
+    fn gamepad_gaming_status(&self,_enabled:bool,_target:u32) {}
     fn update_connection_route(&self,is_secured:bool,direct:bool,stream_type:&str){self.set_connection_type(is_secured,direct,stream_type);}
     fn set_fingerprint(&self, fingerprint: String);
     fn job_error(&self, id: i32, err: String, file_num: i32);

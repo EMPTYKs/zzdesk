@@ -12,6 +12,22 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       window: window, launchURL: connectionOptions.urlContexts.first?.url)
   }
 
+  func sceneDidBecomeActive(_ scene: UIScene) {
+    MobileGamepad.shared.setSceneActive(true)
+  }
+
+  func sceneWillResignActive(_ scene: UIScene) {
+    MobileGamepad.shared.setSceneActive(false)
+  }
+
+  func sceneDidEnterBackground(_ scene: UIScene) {
+    MobileGamepad.shared.setSceneActive(false)
+  }
+
+  func sceneDidDisconnect(_ scene: UIScene) {
+    MobileGamepad.shared.detach()
+  }
+
   func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
     guard let appDelegate = UIApplication.shared.delegate as? AppDelegate else { return }
     for context in URLContexts {

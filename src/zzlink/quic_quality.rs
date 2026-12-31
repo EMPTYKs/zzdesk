@@ -1,6 +1,12 @@
 //! Runtime quality/idle pacing for a mutually admitted QUIC lane only.
 //! Uses authenticated numbered roundtrips, not control toggles or NAT guesses.
 use hbb_common::tokio::time::{Duration, Instant};
+use std::collections::VecDeque;
+
+const PROBE_EXPIRY: Duration = Duration::from_secs(3);
+const RECENT_AGE: Duration = Duration::from_secs(20);
+const RECENT_COUNT: usize = 8;
+
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Lane {
@@ -18,6 +24,7 @@ struct Track {
     sample: Option<Sample>,
     ewma: u64,
     jitter: u64,
+    recent: VecDeque<(Instant, Option<u64>)>,
 }
 impl Track {
     fn new(now: Instant) -> Self {
@@ -27,8 +34,35 @@ impl Track {
             sample: None,
             ewma: 0,
             jitter: 0,
+            recent: VecDeque::with_capacity(RECENT_COUNT),
         }
     }
+    fn record(&mut self, now: Instant, ms: Option<u64>) {
+        if self.recent.len() == RECENT_COUNT { self.recent.pop_front(); }
+        self.recent.push_back((now, ms));
+    }
+    fn summary(&self, now: Instant) -> ProbeSummary {
+        let mut times = [0u64; RECENT_COUNT];
+        let mut n=0usize;
+        let mut timeouts=0u8;
+        for (at,value) in &self.recent {
+            if now.saturating_duration_since(*at)>RECENT_AGE { continue; }
+            if let Some(ms)=value { times[n]=*ms;n+=1; }
+            else { timeouts+=1; }
+        }
+        times[..n].sort_unstable();
+        ProbeSummary {
+            acknowledged:n as u8, timed_out:timeouts,
+            p95_ms:if n==0 { None } else { Some(times[(95*n+99)/100-1]) },
+        }
+    }
+}
+/// Application-probe completion, not a QUIC network packet-loss statistic.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(super) struct ProbeSummary {
+    pub(super) acknowledged:u8,
+    pub(super) timed_out:u8,
+    pub(super) p95_ms:Option<u64>,
 }
 pub(super) struct Quality {
     direct: Track,
@@ -58,13 +92,18 @@ impl Quality {
         }
     }
     pub(super) fn probe(&mut self, lane: Lane, now: Instant) -> Option<u64> {
-        let expiry = Duration::from_secs(3);
         let missed = self
             .track(lane)
             .pending
-            .is_some_and(|(_, at)| now.saturating_duration_since(at) >= expiry);
+            .is_some_and(|(_, at)| now.saturating_duration_since(at) >= PROBE_EXPIRY);
         if missed {
-            self.track(lane).pending = None;
+            let t=self.track(lane);
+            t.pending = None;
+            t.record(now,None);
+            // A timed-out alternate cannot remain "healthy" just because a
+            // previous sample still falls within the five-second freshness
+            // window. A newly authenticated response will qualify it again.
+            if lane==Lane::Relay { t.sample=None; }
             if lane == Lane::Direct {
                 self.stable = 0;
                 self.cadence = Duration::from_secs(1);
@@ -93,7 +132,7 @@ impl Quality {
         let Some((expected, sent)) = t.pending else {
             return false;
         };
-        if seq != expected || now.saturating_duration_since(sent) > Duration::from_secs(3) {
+        if seq != expected || now.saturating_duration_since(sent) > PROBE_EXPIRY {
             return false;
         }
         let ms = now
@@ -108,6 +147,7 @@ impl Quality {
             (t.ewma * 3 + ms) / 4
         };
         t.sample = Some(Sample { ms, at: now });
+        t.record(now,Some(ms));
         if lane == Lane::Direct {
             // Conservative adaptive idle maintenance. We do not claim to
             // know a carrier NAT TTL; at most four seconds between probes,
@@ -143,12 +183,25 @@ impl Quality {
         }
         true
     }
+    /// The carrier did not accept this local probe. Do not count it as an
+    /// unanswered peer request; the existing lane failure handling remains.
+    pub(super) fn not_sent(&mut self,lane:Lane,seq:u64) {
+        let t=self.track(lane);
+        if t.pending.is_some_and(|(pending,_)|pending==seq) {
+            t.pending=None;
+            if lane==Lane::Relay { t.sample=None; }
+        }
+    }
+    pub(super) fn summaries(&self,now:Instant)->(ProbeSummary,ProbeSummary) {
+        (self.direct.summary(now),self.relay.summary(now))
+    }
     /// An authenticated, recently measured alternate path is needed before
     /// a stalled direct path may trigger early coordinated fallback.
     pub(super) fn fresh_healthy_relay(&self, now:Instant)->bool {
         self.relay.sample.is_some_and(|s|
             now.saturating_duration_since(s.at)<=Duration::from_secs(5)
                 && s.ms<=250 && self.relay.ewma<=250)
+            && !self.relay.pending.is_some_and(|(_,at)|now.saturating_duration_since(at)>=PROBE_EXPIRY)
     }
     pub(super) fn degraded(&self, now:Instant) -> bool {
         self.degraded && self.direct.sample.is_some_and(|s|
@@ -239,5 +292,58 @@ mod fallback_tests{
         assert!(q.pong(Lane::Relay,id,start+Duration::from_millis(30)));
         assert!(q.fresh_healthy_relay(start+Duration::from_secs(4)));
         assert!(!q.fresh_healthy_relay(start+Duration::from_secs(6)));
+    }
+}
+
+#[cfg(test)]
+mod outcome_window_tests {
+    use super::*;
+    #[test]
+    fn recent_summary_counts_only_matching_responses_and_expired_sent_probes(){
+        let t=Instant::now();
+        let mut q=Quality::new(t);
+        let first=q.probe(Lane::Direct,t).unwrap();
+        assert!(!q.pong(Lane::Direct,first+1,t+Duration::from_millis(10)));
+        assert!(q.pong(Lane::Direct,first,t+Duration::from_millis(40)));
+        let t2=t+Duration::from_secs(2);
+        let second=q.probe(Lane::Direct,t2).unwrap();
+        q.not_sent(Lane::Direct,second);
+        let t3=t+Duration::from_secs(5);
+        let third=q.probe(Lane::Direct,t3).unwrap();
+        let t4=t+Duration::from_secs(8);
+        let fourth=q.probe(Lane::Direct,t4).unwrap();
+        assert!(!q.pong(Lane::Direct,third,t4));
+        assert!(q.pong(Lane::Direct,fourth,t4+Duration::from_millis(240)));
+        let (d,r)=q.summaries(t4+Duration::from_millis(240));
+        assert_eq!(d,ProbeSummary{acknowledged:2,timed_out:1,p95_ms:Some(240)});
+        assert_eq!(r,ProbeSummary{acknowledged:0,timed_out:0,p95_ms:None});
+        assert!(!q.degraded(t4));
+        assert_eq!(q.summaries(t+Duration::from_secs(30)).0.acknowledged,0);
+    }
+    #[test]
+    fn unavailable_relay_does_not_qualify_and_new_authenticated_pong_recovers(){
+        let t=Instant::now();
+        let mut q=Quality::new(t);
+        let first=q.probe(Lane::Relay,t).unwrap();
+        assert!(q.pong(Lane::Relay,first,t+Duration::from_millis(40)));
+        let retry=q.probe(Lane::Relay,t+Duration::from_secs(4)).unwrap();
+        q.not_sent(Lane::Relay,retry);
+        assert!(!q.fresh_healthy_relay(t+Duration::from_secs(4)));
+        let t2=t+Duration::from_secs(8);
+        let third=q.probe(Lane::Relay,t2).unwrap();
+        assert!(q.pong(Lane::Relay,third,t2+Duration::from_millis(35)));
+        assert!(q.fresh_healthy_relay(t2+Duration::from_millis(35)));
+    }
+    #[test]
+    fn outcome_history_is_fixed_capacity(){
+        let t=Instant::now();
+        let mut q=Quality::new(t);
+        for i in 0..20{
+            let now=t+Duration::from_secs(4*i);
+            let seq=q.probe(Lane::Direct,now).unwrap();
+            assert!(q.pong(Lane::Direct,seq,now+Duration::from_millis(10)));
+        }
+        assert_eq!(q.direct.recent.len(),RECENT_COUNT);
+        assert!(q.summaries(t+Duration::from_secs(76)).0.acknowledged<=6);
     }
 }

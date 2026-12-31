@@ -977,5 +977,13 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Analyze this redacted ZZDesk connection report. Separate measured facts from unknowns and propose verifiable, non-disruptive checks. Null means unmeasured. Relay selection is not proof of direct failure, NAT type or a firewall cause. Application RTT is not end-to-end display latency; traffic rate is not network capacity. Do not request passwords, keys, device IDs, screens, files, raw logs or IP addresses. Do not suggest disabling identity or certificate verification.", "请分析以下 ZZDesk 脱敏连接报告，区分观察值与未知信息，给出可验证且不破坏当前连接的排查步骤。数据为空代表未测得；中继不等于直连失败，无法单凭快照判断 NAT 类型、防火墙原因或链路性能。应用往返延迟不等于端到端显示延迟，流量不等于网络容量。不要要求密码、密钥、设备号、屏幕、文件、原始日志或 IP，不要建议关闭身份或证书验证。"),
         ("TCP Relay", "TCP 中继"),
         ("Relay", "中继"),
+        ("Allow remote gamepad forwarding", "允许远程手柄输入"),
+        ("Enable gamepad forwarding", "启用手柄转发"),
+        ("Disable gamepad forwarding", "关闭手柄转发"),
+        ("Gamepad forwarding unavailable. The remote device must allow gamepad input and have a compatible signed driver. Reconnect to apply changes.", "手柄转发不可用。被控端须允许远程手柄输入，并安装兼容的已签名驱动。更改设置后请重新连接。"),
+        ("Gaming mode (low latency / high refresh)", "游戏模式（低延迟 / 高刷新）"),
+        ("Enable gaming mode (low latency / high refresh)", "启用游戏模式（低延迟 / 高刷新）"),
+        ("Disable gaming mode (low latency / high refresh)", "关闭游戏模式（低延迟 / 高刷新）"),
+        ("Target FPS cap (not measured FPS)", "目标帧率上限（非实测帧率）"),
     ].iter().cloned().collect();
 }

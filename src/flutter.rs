@@ -751,6 +751,12 @@ impl InvokeUiSession for FlutterHandler {
         );
     }
 
+    fn gamepad_rumble(&self,slot:u8,low:u16,high:u16,duration:u16){
+        self.push_event("gamepad_rumble",&[("slot",&slot.to_string()),("low",&low.to_string()),("high",&high.to_string()),("durationMs",&duration.to_string())],&[]);
+    }
+    fn gamepad_gaming_status(&self,enabled:bool,target:u32){
+        self.push_event("gamepad_gaming_status",&[("enabled",if enabled{"Y"}else{"N"}),("targetFps",&target.to_string())],&[]);
+    }
     fn update_connection_route(&self,is_secured:bool,direct:bool,stream_type:&str){
         self.push_event("connection_route_changed",&[
             ("secure",&is_secured.to_string()),("direct",&direct.to_string()),("stream_type",&stream_type.to_string()),
@@ -908,6 +914,8 @@ impl InvokeUiSession for FlutterHandler {
         let mut features: HashMap<&str, bool> = Default::default();
         for ref f in pi.features.iter() {
             features.insert("privacy_mode", f.privacy_mode);
+            features.insert("gamepad_input", f.gamepad_input);
+            features.insert("gamepad_gaming_mode", f.gamepad_gaming_mode);
         }
         let features = serde_json::ser::to_string(&features).unwrap_or("".to_owned());
         let resolutions = serialize_resolutions(&pi.resolutions.resolutions);

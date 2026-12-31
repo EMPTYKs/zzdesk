@@ -16,6 +16,8 @@ import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
 import '../../common.dart';
+import '../../common/gamepad_session.dart';
+import '../../desktop/pages/gamepad_focus_lease.dart';
 import '../mobile_chrome.dart';
 import '../../common/widgets/overlay.dart';
 import '../../common/widgets/dialog.dart';
@@ -98,6 +100,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final _uniqueKey = UniqueKey();
   Timer? _iosKeyboardWorkaroundTimer;
 
+  // Native gamepad capture is an explicit foreground-only opt-in. It is
+  // cleared, not silently resumed, after any app lifecycle interruption.
+  bool _gamepadRequested = false;
+  bool _gamepadResumed = false;
+  bool _gamepadLocalMenu = false;
+  ModalRoute<dynamic>? _gamepadRoute;
+  GamepadForwardingSession? _gamepadSession;
+  Timer? _gamepadHeartbeat;
+  StreamSubscription<bool>? _gamepadOverlaySubscription;
+
   final _blockableOverlayState = BlockableOverlayState();
 
   final keyboardVisibilityController = KeyboardVisibilityController();
@@ -145,6 +157,25 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     keyboardSubscription =
         keyboardVisibilityController.onChange.listen(onSoftKeyboardChanged);
     _blockableOverlayState.applyFfi(gFFI);
+    if (isAndroid || isIOS) {
+      _gamepadResumed =
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+      final gamepadSession = GamepadForwardingSession(
+        publishFocus: (active) => bind.sessionPeerOption(
+            sessionId: sessionId,
+            name: '__gamepad-focus-lease-v1',
+            value: active ? 'Y' : 'N'),
+        publishState: (hex) => bind.sessionPeerOption(
+            sessionId: sessionId, name: '__gamepad-state-v1', value: hex),
+        platform: const GamepadPlatformApi(),
+        stillFocused: _gamepadFocusAllowed,
+      );
+      _gamepadSession = gamepadSession;
+      gFFI.ffiModel.onGamepadRumble = gamepadSession.handleRumble;
+      _physicalFocusNode.addListener(_syncGamepadFocus);
+      _gamepadOverlaySubscription =
+          _blockableOverlayState.middleBlocked.listen((_) => _syncGamepadFocus());
+    }
     gFFI.imageModel.addCallbackOnFirstImage((String peerId) {
       gFFI.recordingModel
           .updateStatus(bind.sessionGetIsRecording(sessionId: gFFI.sessionId));
@@ -184,7 +215,72 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _gamepadRoute = ModalRoute.of(context);
+  }
+
+  void _syncGamepadFocus() {
+    _gamepadSession?.update(_gamepadFocusAllowed());
+  }
+
+  bool _gamepadFocusAllowed() {
+    if (!mounted) return false;
+    return gamepadFocusAllowed(
+      requested: _gamepadRequested,
+      windowFocused: _gamepadResumed,
+      minimized: false,
+      selectedTab: _gamepadRoute?.isCurrent == true,
+      overlayBlocked: _gamepadLocalMenu ||
+          _blockableOverlayState.middleBlocked.value ||
+          gFFI.dialogManager.hasOpenDialog ||
+          _showGestureHelp ||
+          _showEdit ||
+          keyboardVisibilityController.isVisible,
+      canvasFocused: _physicalFocusNode.hasPrimaryFocus,
+      peerReady: mounted &&
+          gFFI.ffiModel.pi.isSet.value &&
+          !gFFI.ffiModel.waitForFirstImage.value &&
+          gFFI.ffiModel.pi.features.gamepadInput.value &&
+          gFFI.ffiModel.pi.platform == kPeerPlatformWindows,
+      keyboardAllowed: inputModel.keyboardPerm,
+      viewOnly: inputModel.isViewOnly,
+    );
+  }
+
+  void _clearGamepadOptIn() {
+    _gamepadRequested = false;
+    _gamepadHeartbeat?.cancel();
+    _gamepadHeartbeat = null;
+    _gamepadSession?.update(false);
+  }
+
+  void _toggleGamepad() {
+    if (!(isAndroid || isIOS) ||
+        !mounted ||
+        !_gamepadResumed ||
+        !gFFI.ffiModel.pi.features.gamepadInput.value) return;
+    if (_gamepadRequested) {
+      _clearGamepadOptIn();
+      return;
+    }
+    _gamepadRequested = true;
+    _physicalFocusNode.requestFocus();
+    _gamepadHeartbeat?.cancel();
+    _gamepadHeartbeat = Timer.periodic(
+        const Duration(milliseconds: 100), (_) => _syncGamepadFocus());
+    _syncGamepadFocus();
+  }
+
+  @override
   Future<void> dispose() async {
+    _clearGamepadOptIn();
+    _gamepadOverlaySubscription?.cancel();
+    _physicalFocusNode.removeListener(_syncGamepadFocus);
+    _gamepadSession?.close();
+    _gamepadSession = null;
+    gFFI.ffiModel.onGamepadRumble = null;
+    gFFI.ffiModel.releaseGamepadGamingMode();
     _orientationChange.dispose();
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     WidgetsBinding.instance.removeObserver(this);
@@ -221,6 +317,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _gamepadResumed = state == AppLifecycleState.resumed;
+    if (!_gamepadResumed) {
+      _clearGamepadOptIn();
+    }
     if (state == AppLifecycleState.resumed) {
       trySyncClipboard();
     }
@@ -280,6 +380,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       );
 
   void onSoftKeyboardChanged(bool visible) {
+    if (visible) _gamepadSession?.update(false);
     if (!visible) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       // [pi.version.isNotEmpty] -> check ready or not, avoid login without soft-keyboard
@@ -618,9 +719,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       IconButton(
                         color: Colors.white,
                         icon: Icon(Icons.tv),
-                        onPressed: () {
+                        onPressed: () async {
                           setState(() => _showEdit = false);
-                          showOptions(context, widget.id, gFFI.dialogManager);
+                          _gamepadLocalMenu = true;
+                          _syncGamepadFocus();
+                          try {
+                            await showOptions(context, widget.id, gFFI.dialogManager);
+                          } finally {
+                            _gamepadLocalMenu = false;
+                            if (mounted) _syncGamepadFocus();
+                          }
                         },
                       )
                   ] +
@@ -832,12 +940,50 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     ];
   }
 
+  List<TTextMenu> _getGamepadActionMenus() {
+    if (!(isAndroid || isIOS) ||
+        gFFI.ffiModel.pi.platform != kPeerPlatformWindows) return [];
+    final model = gFFI.ffiModel;
+    final canUse = model.pi.features.gamepadInput.value &&
+        model.keyboard &&
+        !model.viewOnly;
+    final profileAvailable = model.pi.features.gamepadGamingMode.value;
+    final cap = model.gamepadGamingTargetFps.value;
+    return [
+      TTextMenu(
+        child: Text(translate(!canUse
+            ? 'Gamepad forwarding unavailable. The remote device must allow gamepad input and have a compatible signed driver. Reconnect to apply changes.'
+            : _gamepadRequested
+                ? 'Disable gamepad forwarding'
+                : 'Enable gamepad forwarding')),
+        onPressed: canUse ? _toggleGamepad : null,
+      ),
+      TTextMenu(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(translate(model.gamepadGamingEnabled.value
+                ? 'Disable gaming mode (low latency / high refresh)'
+                : 'Enable gaming mode (low latency / high refresh)')),
+            if (cap > 0)
+              Text('${translate('Target FPS cap (not measured FPS)')}: $cap',
+                  style: Theme.of(context).textTheme.bodySmall),
+          ],
+        ),
+        onPressed: profileAvailable && !model.gamepadGamingPending.value
+            ? () => unawaited(model.requestGamepadGamingMode(
+                !model.gamepadGamingEnabled.value))
+            : null,
+      ),
+    ];
+  }
+
   void showActions(String id) async {
     final size = MediaQuery.of(context).size;
     final x = 120.0;
     final y = size.height;
     final mobileActionMenus = _getMobileActionMenus();
-    final menus = toolbarControls(context, id, gFFI);
+    final menus = [...toolbarControls(context, id, gFFI), ..._getGamepadActionMenus()];
 
     final List<PopupMenuEntry<int>> more = [
       ...mobileActionMenus
@@ -852,11 +998,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           .entries
           .map((e) => PopupMenuItem<int>(
               child: e.value.getChild(),
+              enabled: e.value.onPressed != null,
               value: e.key + mobileActionMenus.length))
           .toList(),
     ];
-    () async {
-      var index = await showMenu(
+    _gamepadLocalMenu = true;
+    _syncGamepadFocus();
+    int? index;
+    try {
+      index = await showMenu(
         context: context,
         position: RelativeRect.fromLTRB(x, y, x, y),
         items: more,
@@ -868,14 +1018,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           side: BorderSide(color: MyTheme.separator(context)),
         ),
       );
-      if (index != null) {
-        if (index < mobileActionMenus.length) {
-          mobileActionMenus[index].onPressed?.call();
-        } else if (index < mobileActionMenus.length + more.length) {
-          menus[index - mobileActionMenus.length].onPressed?.call();
-        }
+    } finally {
+      _gamepadLocalMenu = false;
+    }
+    if (!mounted) return;
+    if (index != null) {
+      if (index < mobileActionMenus.length) {
+        mobileActionMenus[index].onPressed?.call();
+      } else if (index < mobileActionMenus.length + menus.length) {
+        menus[index - mobileActionMenus.length].onPressed?.call();
       }
-    }();
+    }
+    _syncGamepadFocus();
   }
 
 
@@ -1215,7 +1369,7 @@ class CursorPaint extends StatelessWidget {
   }
 }
 
-void showOptions(
+Future<void> showOptions(
     BuildContext context, String id, OverlayDialogManager dialogManager) async {
   var displays = <Widget>[];
   final pi = gFFI.ffiModel.pi;
@@ -1298,7 +1452,7 @@ void showOptions(
   }
 
   final privacySelection = MobilePrivacyMenuAction();
-  dialogManager.show((setState, close, context) {
+  await dialogManager.show((setState, close, context) {
     var viewStyle =
         (viewStyleRadios.isNotEmpty ? viewStyleRadios[0].groupValue : '').obs;
     var imageQuality =

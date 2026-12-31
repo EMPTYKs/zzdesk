@@ -105,6 +105,7 @@ impl<E: Clone + Eq> Strategy<E> {
             .then_some(self.delay)
     }
     pub(super) fn generation(&self)->u64 { self.generation }
+    pub(super) fn observed_epoch(&self)->Option<E>{self.epoch.clone()}
     pub(super) fn exhausted(&self)->bool {
         !self.stopped && self.active.is_none() && self.used>=self.budget
     }
@@ -122,13 +123,15 @@ impl<E: Clone + Eq> Strategy<E> {
     // Only a clean retired independent owner with an old *known* epoch can
     // advance a scheduled retry. Missing receipts and unknown epochs never
     // permit acceleration. The signed host admission and cycle cap remain.
+    #[cfg(any(target_os="android",target_os="windows",target_os="macos",test))]
+    pub(super) fn clean_rollover(&self)->bool{
+        self.exhausted()&&self.clean_final_retirement&&self.race==Race::Independent
+    }
     #[cfg(any(target_os="android",test))]
     pub(super) fn rollover_epoch(&self)->Option<E>{
-        if self.exhausted()&&self.clean_final_retirement&&self.race==Race::Independent{
-            self.epoch.clone()
-        }else{None}
+        if self.clean_rollover(){self.epoch.clone()}else{None}
     }
-    #[cfg(target_os="android")]
+    #[cfg(any(target_os="android",target_os="windows",target_os="macos"))]
     pub(super) fn cycle_age(&self)->Duration{self.cycle_started.elapsed()}
 
     /// A shared recovery delay also gates the legacy WebRTC race.
@@ -185,6 +188,48 @@ impl<E: Clone + Eq> Strategy<E> {
             }
         }
         true
+    }
+}
+
+/// One-use positive history scoped to this live authenticated owner.
+/// Never stores an address, peer identifier, NAT prediction or credential.
+/// A known identical Android network epoch and a confirmed direct dwell
+/// are required; uncertain admission, negative checks and old networks
+/// are never evidence. Desktop/iOS unknown epochs leave the baseline.
+pub(super) struct CandidateHistory<E>{
+    positive:Option<(E,u8,Instant)>,
+    frozen:Option<(u64,Option<u8>)>,
+}
+impl<E:Clone+Eq> Default for CandidateHistory<E>{
+    fn default()->Self{Self{positive:None,frozen:None}}
+}
+impl<E:Clone+Eq> CandidateHistory<E>{
+    pub(super) fn note_confirmed(
+        &mut self,before:Option<E>,after:Option<E>,mode:u8,ipv6:bool,dwell:Duration,now:Instant
+    ){
+        // A prior IPv6 pair can only favor ICE (Matrix is IPv4). Extended
+        // ICE is kept third because its longer deadline has a distinct
+        // host budget. Do not infer short ICE success from extended ICE.
+        self.positive=match (before,after){
+            (Some(a),Some(b)) if a==b&&dwell>=Duration::from_secs(10)
+                &&matches!(mode,1|2)&&(!ipv6||mode==1)=>Some((a,mode,now)),
+            _=>None,
+        };
+    }
+    pub(super) fn first(&mut self,cycle:u64,round:u8,epoch:Option<E>,now:Instant)->Option<u8>{
+        if self.frozen.is_some_and(|(current,_)|current==cycle){
+            // Never change the order inside a cycle, even on epoch loss;
+            // this preserves all three distinct techniques and host caps.
+            if self.positive.as_ref().is_some_and(|(known,_,_)|epoch.as_ref()!=Some(known)){
+                self.positive=None;
+            }
+            return self.frozen.and_then(|(_,mode)|mode);
+        }
+        let selected=if cycle>0&&round==1{
+            self.positive.take().and_then(|(known,mode,at)|
+                (epoch.as_ref()==Some(&known)&&now.saturating_duration_since(at)<=Duration::from_secs(120)).then_some(mode))
+        }else{None};
+        self.frozen=Some((cycle,selected));selected
     }
 }
 
@@ -344,5 +389,35 @@ mod fast_rollover_tests {
         for _ in 0..2 {let p=uncertain.begin(OWNER).unwrap();assert!(uncertain.complete(p,f()));}
         let p=uncertain.begin(OWNER).unwrap();assert!(uncertain.complete(p,Outcome::PreAdmissionFailed(Default::default())));
         assert!(!uncertain.clean_final_retirement);
+    }
+}
+
+#[cfg(test)]
+mod candidate_history_tests{
+    use super::*;
+    #[test]
+    fn positive_same_epoch_consumes_one_cycle_and_preserves_frozen_plan(){
+        let t=Instant::now();
+        let mut h=CandidateHistory::default();
+        assert_eq!(h.first(0,1,Some(2u8),t),None);
+        h.note_confirmed(Some(2),Some(2),1,true,Duration::from_secs(15),t);
+        // Baseline odd cycle would run Matrix first (up to 16s); a prior
+        // verified IPv6 short ICE result gets one chance first.
+        assert_eq!(h.first(1,1,Some(2),t+Duration::from_secs(9)),Some(1));
+        assert_eq!(h.first(1,2,Some(3),t+Duration::from_secs(10)),Some(1));
+        assert_eq!(h.first(2,1,Some(3),t+Duration::from_secs(20)),None);
+    }
+    #[test]
+    fn unknown_changed_expired_short_lived_or_extended_never_promote(){
+        let t=Instant::now();
+        for (before,after,mode,v6,dwell,age) in [
+            (None,Some(1),1,true,15,5),(Some(1),Some(2),1,true,15,5),
+            (Some(1),Some(1),1,true,9,5),(Some(1),Some(1),1,true,15,121),
+            (Some(1),Some(1),3,true,15,5),(Some(1),Some(1),2,true,15,5),
+        ]{
+            let mut h=CandidateHistory::default();
+            h.note_confirmed(before,after,mode,v6,Duration::from_secs(dwell),t);
+            assert_eq!(h.first(1,1,Some(1),t+Duration::from_secs(age)),None);
+        }
     }
 }

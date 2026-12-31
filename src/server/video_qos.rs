@@ -292,6 +292,9 @@ impl UserDelay {
 struct UserData {
     auto_adjust_fps: Option<u32>, // reserve for compatibility
     custom_fps: Option<u32>,
+    gaming_decoder_budget: Option<u32>, // session-only; not persisted
+    gaming_route_allowed: bool,
+    gaming_cap: Option<u32>,
     quality: Option<(i64, Quality)>, // (time, quality)
     delay: UserDelay,
     record: bool,
@@ -301,6 +304,9 @@ struct UserData {
 impl UserData {
     // The frame rate this viewer asked for, from its custom or auto-adjust limit.
     fn fps_cap(&self) -> u32 {
+        self.gaming_cap.unwrap_or_else(|| self.ordinary_fps_cap())
+    }
+    fn ordinary_fps_cap(&self) -> u32 {
         let mut fps = self.custom_fps.unwrap_or(FPS);
         if let Some(auto_adjust_fps) = self.auto_adjust_fps {
             if fps == 0 || auto_adjust_fps < fps {
@@ -315,6 +321,7 @@ impl UserData {
 struct DisplayData {
     send_counter: usize, // Number of times encode during period
     support_changing_quality: bool,
+    gaming_capture: crate::gamepad_gaming::CaptureBudget,
 }
 
 // Main QoS controller structure
@@ -464,6 +471,41 @@ impl VideoQoS {
         // The stream follows the remaining viewers at once; a departed viewer's
         // start-up guard left with its entry.
         self.adjust_fps();
+    }
+
+    /// Reuse the existing per-viewer QoS cap, not another video stream.
+    pub(crate) fn user_gaming_profile(&mut self,id:i32, decoder_budget:Option<u32>, direct:bool) {
+        if let Some(user)=self.users.get_mut(&id) {
+            user.gaming_decoder_budget=decoder_budget.map(|x|x.min(MAX_FPS));
+            user.gaming_route_allowed=direct;
+            if decoder_budget.is_none(){user.gaming_cap=None;}
+        }
+        self.adjust_fps();
+    }
+    pub(crate) fn user_gaming_budget(&self,id:i32)->Option<u32>{
+        self.users.get(&id).and_then(|u|u.gaming_decoder_budget)
+    }
+    pub(crate) fn user_gaming_target(&self,id:i32)->Option<u32>{
+        self.users.get(&id).and_then(|u|u.gaming_cap).map(|cap|cap.min(self.highest_fps()))
+    }
+    pub(crate) fn gaming_probe_requested(&self)->bool {
+        self.users.values().any(|u|u.gaming_decoder_budget.is_some())
+    }
+    pub(crate) fn note_gaming_capture(&mut self,name:&str,hz:u16,hardware:bool,processing:Duration){
+        if let Some(display)=self.displays.get_mut(name) {
+            display.gaming_capture.sample(hz,hardware,processing,Instant::now());
+        }
+        self.adjust_fps();
+    }
+    fn recompute_gaming_caps(&mut self){
+        if !self.gaming_probe_requested(){return;}
+        let now=Instant::now();
+        let host_cap=self.displays.values().map(|d|d.gaming_capture.cap(now)).min().unwrap_or(FPS);
+        for user in self.users.values_mut(){
+            let ordinary=user.ordinary_fps_cap();
+            user.gaming_cap=user.gaming_decoder_budget.map(|decoder|
+                crate::gamepad_gaming::negotiated_cap(host_cap,decoder,user.gaming_route_allowed,ordinary));
+        }
     }
 
     pub fn user_custom_fps(&mut self, id: i32, fps: u32) {
@@ -939,6 +981,7 @@ impl VideoQoS {
 
     // Adjust fps based on network delay and user response time
     fn adjust_fps(&mut self) {
+        self.recompute_gaming_caps();
         let highest_fps = self.highest_fps();
         // Get minimum fps from all users
         let mut fps = self
@@ -1020,6 +1063,26 @@ mod tests {
         qos
     }
 
+    #[test]
+    fn gaming_profile_is_session_only_gated_and_restores_ordinary_limits(){
+        let mut qos=stable_qos();
+        qos.user_custom_fps(1,25);
+        qos.displays.insert("fixture".into(),DisplayData::default());
+        assert_eq!(qos.highest_fps(),25);
+        qos.user_gaming_profile(1,Some(120),true);
+        assert_eq!(qos.user_gaming_target(1),Some(25));
+        for _ in 0..12{qos.note_gaming_capture("fixture",144,true,Duration::from_millis(4));}
+        assert_eq!(qos.user_gaming_target(1),Some(120));
+        qos.users.insert(2,UserData::default());
+        assert_eq!(qos.user_gaming_target(1),Some(30));
+        qos.users.remove(&2);
+        qos.user_gaming_profile(1,Some(120),false);
+        assert_eq!(qos.user_gaming_target(1),Some(25));
+        qos.user_gaming_profile(1,None,false);
+        assert_eq!(qos.user_gaming_target(1),None);
+        assert_eq!(qos.highest_fps(),25);
+        assert!(!qos.gaming_probe_requested());
+    }
     #[test]
     fn occasional_spikes_do_not_accumulate_congestion() {
         let mut qos = stable_qos();

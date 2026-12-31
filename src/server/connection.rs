@@ -398,6 +398,10 @@ pub struct Connection<'a> {
     require_2fa: Option<totp_rs::TOTP>,
     awaiting_2fa: bool,
     trusted_device: Option<crate::trusted_devices::host::Attempt>,
+    #[cfg(windows)]
+    gamepad_host: Option<crate::gamepad::HostSession>,
+    gamepad_rumble_seq:u64,
+    gaming_status:Option<(bool,u32)>,
     keyboard: bool,
     clipboard: bool,
     audio: bool,
@@ -643,6 +647,9 @@ impl Connection<'_> {
             tx_to_cm,
             authorized: false,
             unauthorized_id: Some(unauthorized),
+            #[cfg(windows)]
+            gamepad_host: None,
+            gamepad_rumble_seq:0,gaming_status:None,
             keyboard: Self::permission(keys::OPTION_ENABLE_KEYBOARD, &control_permissions),
             clipboard: Self::permission(keys::OPTION_ENABLE_CLIPBOARD, &control_permissions),
             audio: Self::permission(keys::OPTION_ENABLE_AUDIO, &control_permissions),
@@ -762,6 +769,8 @@ impl Connection<'_> {
 
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         std::thread::spawn(move || Self::handle_input(_rx_input, tx_cloned));
+        let mut gamepad_feedback_timer=time::interval(Duration::from_millis(25));
+        gamepad_feedback_timer.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         let mut second_timer = crate::zzdesk_interval(time::interval(Duration::from_secs(1)));
 
         #[cfg(feature = "unix-file-copy-paste")]
@@ -849,6 +858,8 @@ impl Connection<'_> {
                             }
                             if &name == "keyboard" {
                                 conn.keyboard = enabled;
+                                #[cfg(windows)]
+                                if !enabled && conn.gamepad_host.take().is_some() { conn.send_gamepad_status(2).await; }
                                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                                 if !enabled && conn.authorized {
                                     conn.tx_input.send(MessageInput::ReleaseKeys).ok();
@@ -1260,7 +1271,9 @@ impl Connection<'_> {
                         _ => {}
                     }
                 }
+                _ = gamepad_feedback_timer.tick(), if conn.gamepad_feedback_active() => {conn.poll_gamepad_rumble().await;}
                 _ = second_timer.tick() => {
+                    if conn.gaming_status.is_some_and(|(enabled,_)|enabled){conn.refresh_gaming_profile().await;}
                     #[cfg(feature="zzlink-quic-experimental")]
                     if let Some(flow)=conn.zzlink_flow.as_mut(){
                         if flow.pending(){
@@ -1269,6 +1282,17 @@ impl Connection<'_> {
                     }
                     #[cfg(windows)]
                     conn.portable_check();
+                    #[cfg(windows)]
+                    if conn.gamepad_host.is_some() {
+                        if !conn.gamepad_allowed() {
+                            conn.gamepad_host.take();
+                            conn.send_gamepad_status(2).await;
+                        } else {
+                            let status = conn.gamepad_host.as_ref().map_or(0, |host| host.take_feedback());
+                            if status == 2 { conn.gamepad_host.take(); }
+                            if status != 0 { conn.send_gamepad_status(status).await; }
+                        }
+                    }
                     #[cfg(windows)]
                     if let Some((impl_key, _)) = conn.privacy_preparation.as_ref() {
                         let impl_key = impl_key.clone();
@@ -1960,10 +1984,24 @@ impl Connection<'_> {
         {
             terminal = terminal && portable_pty::win::check_support().is_ok();
         }
+        #[cfg(windows)]
+        if self.gamepad_allowed() && self.gamepad_host.is_none() {
+            // Opening the optional driver never blocks the session runtime.
+            match tokio::task::spawn_blocking(crate::gamepad::HostSession::open).await {
+                Ok(Ok(host)) => self.gamepad_host = Some(host),
+                Ok(Err(err)) => log::info!("Gamepad backend unavailable: {}", err),
+                Err(err) => log::info!("Gamepad backend startup unavailable: {}", err),
+            }
+        }
         pi.username = username;
         pi.sas_enabled = sas_enabled;
         pi.features = Some(Features {
             privacy_mode: privacy_mode::is_privacy_mode_supported(),
+            #[cfg(windows)]
+            gamepad_input: self.gamepad_host.is_some() && self.gamepad_allowed(),
+            #[cfg(windows)]
+            gamepad_rumble:self.gamepad_allowed() && self.gamepad_host.as_ref().map_or(false,|h|h.rumble_supported()),
+            gamepad_gaming_mode:self.gaming_allowed(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             terminal,
             ..Default::default()
@@ -2232,6 +2270,65 @@ impl Connection<'_> {
         }
     }
 
+    #[cfg(windows)]
+    async fn send_gamepad_status(&mut self, status: u8) {
+        let mut msg = Message::new();
+        msg.set_gamepad_status(status as u32);
+        self.send(msg.into()).await;
+    }
+
+    #[cfg(windows)]
+    fn gamepad_allowed(&self) -> bool {
+        self.authorized && !self.awaiting_2fa && self.is_authed_remote_conn() && self.is_remote()
+            && self.control_permissions.is_none() && self.stream.is_secured()
+            && self.peer_keyboard_enabled() && crate::gamepad::host_enabled()
+    }
+
+    fn gamepad_feedback_active(&self)->bool{
+        #[cfg(windows)] {self.gamepad_host.as_ref().map_or(false,|h|h.rumble_supported())}
+        #[cfg(not(windows))] {false}
+    }
+    async fn poll_gamepad_rumble(&mut self){
+        #[cfg(windows)] {
+            if !self.gamepad_allowed(){return;}
+            let feedback=self.gamepad_host.as_ref().map(|h|h.take_rumble()).unwrap_or([None;4]);
+            for (slot,entry) in feedback.into_iter().enumerate(){
+                if let Some((low,high))=entry {
+                    self.gamepad_rumble_seq=self.gamepad_rumble_seq.saturating_add(1);
+                    let wire=crate::gamepad::Rumble{seq:self.gamepad_rumble_seq,slot:slot as u8,low,high}.encode();
+                    let mut msg=Message::new();msg.set_gamepad_rumble(wire.into());self.send(msg.into()).await;
+                }
+            }
+        }
+    }
+    fn gaming_allowed(&self)->bool{
+        cfg!(windows) && self.authorized && !self.awaiting_2fa && self.is_authed_remote_conn() && self.is_remote()
+            && self.control_permissions.is_none() && self.stream.is_secured()
+    }
+    async fn gaming_direct(&mut self)->bool{
+        use crate::zzlink::session_diagnostics::Protocol;
+        if let Some(bridge)=self.zzlink_bridge.as_ref(){
+            matches!(time::timeout(Duration::from_millis(100),bridge.confirmed_route_details()).await,Ok(Some((crate::zzlink::virtual_stream::Route::Direct,_,_,_))))
+        }else{
+            matches!(self.diagnostic_initial,Protocol::TcpDirect|Protocol::TcpIpv6|Protocol::Quic|Protocol::WebRtc|Protocol::Udp|Protocol::OtherDirect|Protocol::Ipv6)
+        }
+    }
+    async fn refresh_gaming_profile(&mut self){
+        let budget=video_service::VIDEO_QOS.lock().unwrap().user_gaming_budget(self.inner.id());
+        let active=if self.gaming_allowed(){budget}else{None};
+        let direct=if active.is_some(){self.gaming_direct().await}else{false};
+        let target={
+            let mut qos=video_service::VIDEO_QOS.lock().unwrap();
+            qos.user_gaming_profile(self.inner.id(),active,direct);
+            qos.user_gaming_target(self.inner.id()).unwrap_or(0)
+        };
+        let status=(active.is_some(),target);
+        if self.gaming_status!=Some(status){
+            self.gaming_status=Some(status);
+            let mut msg=Message::new();msg.set_gaming_profile_status(GamingProfileStatus{enabled:status.0,target_fps:status.1,..Default::default()});
+            self.send(msg.into()).await;
+        }
+    }
     fn peer_keyboard_enabled(&self) -> bool {
         self.keyboard && !self.disable_keyboard
     }
@@ -3150,6 +3247,35 @@ impl Connection<'_> {
                 return true;
             }
             match msg.union {
+                Some(message::Union::GamepadRumbleEnable(enabled)) => {
+                    #[cfg(windows)] if self.gamepad_allowed(){if let Some(host)=self.gamepad_host.as_ref(){host.enable_rumble(enabled);}}
+                    #[cfg(not(windows))] let _=enabled;
+                }
+                Some(message::Union::GamingProfile(profile)) => {
+                    if self.gaming_allowed() && profile.decoder_fps<=120 {
+                        let active=profile.enabled.then_some(profile.decoder_fps);
+                        let direct=if active.is_some(){self.gaming_direct().await}else{false};
+                        video_service::VIDEO_QOS.lock().unwrap().user_gaming_profile(self.inner.id(),active,direct);
+                        self.refresh_gaming_profile().await;
+                    }
+                }
+                Some(message::Union::GamepadInput(wire)) => {
+                    #[cfg(windows)]
+                    {
+                        // The optional backend must already have been granted at login.
+                        if !self.gamepad_allowed() {
+                            if self.gamepad_host.take().is_some() { self.send_gamepad_status(2).await; }
+                        } else if let Some(host) = self.gamepad_host.as_mut() {
+                            if !host.submit(wire.as_ref()) {
+                                self.gamepad_host.take();
+                                log::warn!("Gamepad forwarding stopped: invalid or excessive input");
+                                self.send_gamepad_status(2).await;
+                            }
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    let _ = wire;
+                }
                 #[allow(unused_mut)]
                 Some(message::Union::MouseEvent(mut me)) => {
                     if self.is_authed_view_camera_conn() {
@@ -3976,6 +4102,9 @@ impl Connection<'_> {
                     #[cfg(feature = "flutter")]
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     Some(misc::Union::SwitchSidesRequest(s)) => {
+                        video_service::VIDEO_QOS.lock().unwrap().user_gaming_profile(self.inner.id(),None,false);
+                        #[cfg(windows)]
+                        self.gamepad_host.take();
                         if let Some(t)=self.diagnostic_trace.take(){use crate::zzlink::session_diagnostics::{Protocol,Stage};t.emit(Protocol::Unknown,Stage::Closed,0,None);}
                         self.zzlink_owner.take();
                         #[cfg(feature="zzlink-quic-experimental")] self.zzlink_flow.take();
@@ -5027,6 +5156,8 @@ impl Connection<'_> {
         if let Ok(q) = o.disable_keyboard.enum_value() {
             if q != BoolOption::NotSet {
                 self.disable_keyboard = q == BoolOption::Yes;
+                #[cfg(windows)]
+                if self.disable_keyboard && self.gamepad_host.take().is_some() { self.send_gamepad_status(2).await; }
                 if let Some(s) = self.server.upgrade() {
                     s.write().unwrap().subscribe(
                         super::clipboard_service::NAME,
@@ -5344,6 +5475,8 @@ impl Connection<'_> {
     }
 
     async fn on_close(&mut self, reason: &str, lock: bool) {
+        #[cfg(windows)]
+        self.gamepad_host.take();
         if let Some(t)=self.diagnostic_trace.take(){use crate::zzlink::session_diagnostics::{Protocol,Stage};t.emit(Protocol::Unknown,Stage::Closed,0,None);}
         self.zzlink_owner.take();
         #[cfg(feature="zzlink-quic-experimental")] self.zzlink_flow.take();
@@ -6241,6 +6374,9 @@ impl Connection<'_> {
             Some(message::Union::AudioFrame(_)) => "audio_frame",
             Some(message::Union::PointerDeviceEvent(_)) => "pointer_device_event",
             Some(message::Union::KeyEvent(_)) => "key_event",
+            Some(message::Union::GamepadInput(_)) => "gamepad_input",
+            Some(message::Union::GamepadRumbleEnable(_)) => "gamepad_rumble_enable",
+            Some(message::Union::GamingProfile(_)) => "gaming_profile",
             Some(message::Union::Clipboard(_)) => "clipboard",
             Some(message::Union::FileAction(_)) => "file_action",
             Some(message::Union::FileResponse(_)) => "file_response",
@@ -7808,6 +7944,25 @@ mod test {
         }
     }
 
+    #[test]
+    fn gamepad_input_is_only_remote_desktop_scope() {
+        let frame = msg(|m| m.set_gamepad_input(vec![1u8; 58].into()));
+        assert_eq!(Connection::authorized_message_scope_violation(AuthConnType::Remote, &frame), None);
+        for kind in [AuthConnType::FileTransfer, AuthConnType::ViewCamera, AuthConnType::Terminal, AuthConnType::PortForward] {
+            assert_eq!(Connection::authorized_message_scope_violation(kind, &frame), Some("gamepad_input"));
+        }
+    }
+
+    #[test]
+    fn gamepad_feedback_and_gaming_profile_are_only_remote_desktop_scope(){
+        for (frame,family) in [(msg(|m|m.set_gamepad_rumble_enable(true)),"gamepad_rumble_enable"),
+            (msg(|m|m.set_gaming_profile(GamingProfile{enabled:true,decoder_fps:60,..Default::default()})),"gaming_profile")]{
+            assert_eq!(Connection::authorized_message_scope_violation(AuthConnType::Remote,&frame),None);
+            for kind in [AuthConnType::FileTransfer,AuthConnType::ViewCamera,AuthConnType::Terminal,AuthConnType::PortForward]{
+                assert_eq!(Connection::authorized_message_scope_violation(kind,&frame),Some(family));
+            }
+        }
+    }
     #[test]
     fn session_scope_allows_only_messages_for_authenticated_session_type() {
         let cases = [

@@ -433,6 +433,8 @@ pub(super) struct CapturerInfo {
     pub privacy_mode_id: i32,
     pub _capturer_privacy_mode_id: i32,
     pub capturer: Box<dyn TraitCapturer>,
+    #[cfg(windows)]
+    gaming_refresh_hz: u16,
 }
 
 impl Deref for CapturerInfo {
@@ -525,6 +527,8 @@ fn get_capturer_monitor(
             log::info!("In privacy mode, the peer side cannot watch the screen");
         }
     }
+    #[cfg(windows)]
+    let gaming_refresh_hz = crate::gamepad_gaming::windows_display_hz(&name);
     let capturer = create_capturer(
         capturer_privacy_mode_id,
         display,
@@ -540,6 +544,7 @@ fn get_capturer_monitor(
         privacy_mode_id,
         _capturer_privacy_mode_id: capturer_privacy_mode_id,
         capturer,
+        #[cfg(windows)] gaming_refresh_hz,
     })
 }
 
@@ -581,6 +586,7 @@ fn get_capturer_camera(current: usize) -> ResultType<CapturerInfo> {
         privacy_mode_id,
         _capturer_privacy_mode_id: privacy_mode_id,
         capturer,
+        #[cfg(windows)] gaming_refresh_hz: 0,
     });
 }
 fn get_capturer(
@@ -752,7 +758,7 @@ fn run(vs: VideoService) -> ResultType<()> {
     while sp.ok() {
         #[cfg(windows)]
         check_uac_switch(c.privacy_mode_id, c._capturer_privacy_mode_id)?;
-        check_qos(
+        let gaming_probe = check_qos(
             &mut encoder,
             &mut quality,
             &mut spf,
@@ -819,6 +825,10 @@ fn run(vs: VideoService) -> ResultType<()> {
 
         let time = now - start;
         let ms = (time.as_secs() * 1000 + time.subsec_millis() as u64) as i64;
+        #[cfg(windows)]
+        let gaming_hardware = gaming_probe && vs.source.is_monitor()
+            && !c.is_gdi() && encoder.is_hardware() && encoder.latency_free();
+        #[cfg(windows)] let gaming_refresh_hz = c.gaming_refresh_hz;
         let res = match c.frame(spf) {
             Ok(frame) => {
                 repeat_encode_counter = 0;
@@ -886,6 +896,10 @@ fn run(vs: VideoService) -> ResultType<()> {
                         capture_height,
                     )?;
                     static_refresh.on_frame_encoded(&result);
+                    #[cfg(windows)]
+                    if gaming_probe && !result.send_conn_ids.is_empty() {
+                        VIDEO_QOS.lock().unwrap().note_gaming_capture(&sp.name(),gaming_refresh_hz,gaming_hardware,now.elapsed());
+                    }
                     frame_controller.set_send(now, result.send_conn_ids);
                     send_counter += 1;
                 }
@@ -1506,7 +1520,7 @@ fn check_qos(
     send_counter: &mut usize,
     second_instant: &mut Instant,
     name: &str,
-) -> ResultType<()> {
+) -> ResultType<bool> {
     let mut video_qos = VIDEO_QOS.lock().unwrap();
     *spf = video_qos.spf();
     if *ratio != video_qos.ratio() {
@@ -1531,8 +1545,9 @@ fn check_qos(
         video_qos.update_display_data(&name, *send_counter);
         *send_counter = 0;
     }
+    let gaming_probe = video_qos.gaming_probe_requested();
     drop(video_qos);
-    Ok(())
+    Ok(gaming_probe)
 }
 
 pub fn set_take_screenshot(source: VideoSource, display_idx: usize, sid: String, tx: Sender) {

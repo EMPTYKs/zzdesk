@@ -17,7 +17,7 @@ type Hint=[u8;32];
 #[cfg(feature="zzlink-quic-experimental")]
 #[path="adaptive_strategy.rs"]
 mod adaptive_strategy;
-#[cfg(all(feature="zzlink-quic-experimental",any(target_os="android",test)))]
+#[cfg(all(feature="zzlink-quic-experimental",any(target_os="android",target_os="windows",target_os="macos",test)))]
 #[path="epoch_wake.rs"]
 mod epoch_wake;
 
@@ -30,16 +30,32 @@ async fn capture_adaptive_epoch()->Option<super::quic_network::NetworkEpoch>{
         .await.ok()?.ok()?.scheduler_epoch()
 }
 
+#[cfg(all(feature="zzlink-quic-experimental",any(target_os="android",target_os="windows",target_os="macos")))]
+async fn capture_rollover_epoch()->Option<super::quic_network::NetworkEpoch>{
+    #[cfg(target_os="android")]
+    return capture_adaptive_epoch().await;
+    #[cfg(any(target_os="windows",target_os="macos"))]
+    timeout(Duration::from_millis(500),super::quic_network::desktop_scheduler_epoch()).await.ok()?
+}
+
 #[cfg(feature="zzlink-quic-experimental")]
 async fn next_adaptive_attempt(
     scheduler:&mut adaptive_strategy::Strategy<super::quic_network::NetworkEpoch>,
     owner:Hint, enabled:&impl Fn()->bool,
 )->Option<adaptive_strategy::Attempt>{
+    next_adaptive_attempt_with_epoch(scheduler,owner,enabled,capture_adaptive_epoch).await
+}
+
+#[cfg(feature="zzlink-quic-experimental")]
+async fn next_adaptive_attempt_with_epoch<E:Clone+Eq, F:FnMut()->Fut, Fut:Future<Output=Option<E>>>(
+    scheduler:&mut adaptive_strategy::Strategy<E>, owner:Hint, enabled:&impl Fn()->bool,
+    mut capture:F,
+)->Option<adaptive_strategy::Attempt>{
     // A rapidly flapping network may defer a permit, but must not end a
     // still-authorized session. Revalidate after each bounded wait.
     loop {
         if !enabled()||scheduler.pending_delay(owner).is_none(){return None;}
-        if !scheduler.observe_network(owner,capture_adaptive_epoch().await){return None;}
+        if !scheduler.observe_network(owner,capture().await){return None;}
         let generation=scheduler.generation();
         let delay=scheduler.pending_delay(owner)?;
         if !delay.is_zero(){
@@ -49,12 +65,13 @@ async fn next_adaptive_attempt(
             }
         }
         if !enabled(){return None;}
-        if !delay.is_zero()&&!scheduler.observe_network(owner,capture_adaptive_epoch().await){return None;}
+        if !delay.is_zero()&&!scheduler.observe_network(owner,capture().await){return None;}
         if scheduler.generation()==generation&&enabled(){return scheduler.begin(owner);}
-        tokio::select!{biased;
-            _=wait_until_revoked(enabled)=>return None,
-            _=tokio::time::sleep(Duration::from_secs(5))=>{},
-        }
+        // A changed generation has already installed its five-second delay.
+        // Waiting an extra five seconds here and then the full pending delay
+        // again unnecessarily doubled the host retirement guard. The next
+        // iteration re-observes the network and waits the guarded delay.
+        // Flapping still cannot refill the attempt budget or skip the guard.
     }
 }
 
@@ -63,11 +80,22 @@ async fn wait_retry_cycle(
     scheduler:&adaptive_strategy::Strategy<super::quic_network::NetworkEpoch>,
     delay:Duration,missing:u8,enabled:&impl Fn()->bool,
 )->bool{
-    #[cfg(target_os="android")]
-    if missing==0{
-        if let Some(baseline)=scheduler.rollover_epoch(){
-            let start=tokio::time::Instant::now();
-            let deadline=start+delay;
+    #[cfg(any(target_os="android",target_os="windows",target_os="macos"))]
+    if missing==0&&scheduler.clean_rollover(){
+        let start=tokio::time::Instant::now();
+        let deadline=start+delay;
+        #[cfg(target_os="android")]
+        let baseline=scheduler.rollover_epoch();
+        // Desktop observations are only advisory during a clean rollover.
+        // Do not feed interface-set noise into strict Android network pins
+        // or the normal per-attempt retirement/cooldown decisions.
+        #[cfg(any(target_os="windows",target_os="macos"))]
+        let baseline=tokio::select!{biased;
+            _=wait_until_revoked(enabled)=>return false,
+            _=tokio::time::sleep_until(deadline)=>return true,
+            e=capture_rollover_epoch()=>e,
+        };
+        if let Some(baseline)=baseline{
             let mut tick=tokio::time::interval_at(start+Duration::from_secs(1),Duration::from_secs(1));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut gate=epoch_wake::EpochWake::new(baseline);
@@ -79,16 +107,22 @@ async fn wait_retry_cycle(
                         let epoch=tokio::select!{biased;
                             _=wait_until_revoked(enabled)=>return false,
                             _=tokio::time::sleep_until(deadline)=>return true,
-                            e=capture_adaptive_epoch()=>e,
+                            e=capture_rollover_epoch()=>e,
                         };
                         if gate.observe(epoch,start.elapsed(),scheduler.cycle_age())&&enabled(){
-                            log::info!("ZZLink QUIC: stable changed Android network; waking existing retry cycle");
+                            log::info!("ZZLink QUIC: stable changed local network scope; waking existing retry cycle");
                             return true;
                         }
                     }
                 }
             }
         }
+        // Snapshot collection is part of the original delay, never an
+        // extra wait. Unknown scope preserves the planned deadline.
+        return tokio::select!{biased;
+            _=wait_until_revoked(enabled)=>false,
+            _=tokio::time::sleep_until(deadline)=>true,
+        };
     }
     let _=(scheduler,missing);
     tokio::select!{biased;
@@ -233,22 +267,30 @@ where F:FnMut(u64)->Fut,Fut:Future<Output=ResultType<T>>,A:Fn()->bool{
     }
 }
 #[cfg(feature="zzlink-quic-experimental")]
-async fn wait_quic_return_to_relay(bridge:&BridgeHandle,prior_epoch:u64,allowed:&impl Fn()->bool)->bool{
+async fn wait_quic_return_to_relay(bridge:&BridgeHandle,prior_epoch:u64,allowed:&impl Fn()->bool)->Option<Duration>{
     use crate::zzlink::virtual_stream::Route;
     let initial=tokio::time::Instant::now();
-    let mut was_direct=false;
+    let mut direct_since=None;
+    let mut last_verified=None;
     while allowed(){
         if let Ok(Some((route,epoch,quic,can_attach)))=timeout(Duration::from_secs(1),bridge.quic_route_state()).await{
-            if route==Route::Direct&&quic&&epoch>prior_epoch{was_direct=true;}
+            if route==Route::Direct&&quic&&epoch>prior_epoch{
+                let now=tokio::time::Instant::now();
+                direct_since.get_or_insert(now);last_verified=Some(now);
+            }
             // Epoch advance catches a very fast direct-to-relay switch which
             // happened entirely between two polls. A failed, uncommitted
             // candidate at the original epoch does not satisfy this.
-            else if route==Route::Relay&&can_attach&&epoch>=prior_epoch.saturating_add(2){return true;}
+            else if route==Route::Relay&&can_attach&&epoch>=prior_epoch.saturating_add(2){
+                // Lower bound: use last actually observed confirmed direct
+                // time, not the later relay observation.
+                return Some(direct_since.zip(last_verified).map_or(Duration::ZERO,|(a,b)|b.saturating_duration_since(a)));
+            }
         }
-        if !was_direct&&initial.elapsed()>Duration::from_secs(12){return false;}
+        if direct_since.is_none()&&initial.elapsed()>Duration::from_secs(12){return None;}
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    false
+    None
 }
 struct Candidate{stream:Stream,transcript:Hint,guard:RtcGuard,quic:bool}
 lazy_static::lazy_static!{
@@ -687,6 +729,7 @@ impl ControllerOwner{
             if let Some(mut rx)=quic_rx{
                 use super::quic_candidate as q;
                 let enabled=||bridge.owner_active()&&q::controller_enabled();
+                let mut history=adaptive_strategy::CandidateHistory::default();
                 // With both independent transports opted in, start the
                 // existing RTC retry immediately, not after a QUIC timeout.
                 // Host reservation is the shared arbitration barrier; one
@@ -701,16 +744,18 @@ impl ControllerOwner{
                             while let Some(permit)=next_adaptive_attempt(&mut scheduler,hint,&enabled).await{
                                 if !matches!(bridge.quic_route_state().await,Some((_,_,_,true))){return None;}
                                 let round=permit.round();
+                                let attempt_epoch=scheduler.observed_epoch();
+                                let preferred=history.first(retry_cycle,round,attempt_epoch.clone(),tokio::time::Instant::now());
                                 {use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::Quic,Stage::Attempt,retry_cycle.saturating_mul(16).saturating_add(round as u64).min(1_000_000)as u32,None);}
                                 log::info!("ZZLink QUIC: opted-in owner candidate cycle={} round={} (parallel)",retry_cycle,round);
                                 let outcome=tokio::select!{
                                     biased;
                                     _=wait_until_revoked(&enabled)=>None,
                                     result=timeout(q::controller_round_timeout(round),q::controller_path_mode(&creds,&identity,
-                                        |wire|outgoing.send(crate::client::Data::Message(quic_control(wire))).map_err(|_|anyhow!("QUIC owner closed")),&mut rx,round,retry_cycle))=>Some(result),
+                                        |wire|outgoing.send(crate::client::Data::Message(quic_control(wire))).map_err(|_|anyhow!("QUIC owner closed")),&mut rx,round,retry_cycle,preferred))=>Some(result),
                                 };
                                 match outcome {
-                                    Some(Ok(Ok(lane)))=>{
+                                    Some(Ok(Ok((lane,mode,ipv6))))=>{
                                         {use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::Quic,Stage::Transport,retry_cycle.saturating_mul(16).saturating_add(round as u64).min(1_000_000)as u32,None);}
                                         if !enabled(){scheduler.complete(permit,adaptive_strategy::Outcome::Stop);return None;}
                                         let (candidate,transcript)=lane.parts();
@@ -721,7 +766,7 @@ impl ControllerOwner{
                                             {use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::Quic,Stage::OwnerAdmissionFailed,retry_cycle.saturating_mul(16).saturating_add(round as u64).min(1_000_000)as u32,None);}
                                             scheduler.complete(permit,adaptive_strategy::Outcome::Stop);
                                         }
-                                        return prepared.map(|p|(p,Some(permit)));
+                                        return prepared.map(|p|(p,Some((permit,attempt_epoch,mode,ipv6))));
                                     }
                                     None=>{scheduler.complete(permit,adaptive_strategy::Outcome::Stop);return None;}
                                     failed=>{
@@ -751,8 +796,9 @@ impl ControllerOwner{
                         if !matches!(timeout(Duration::from_secs(12),commit_controller(prepared,current,identity.clone(),bridge.clone())).await,Ok(Ok(()))){
                             log::info!("ZZLink migration: chosen transport admission failed; relay retained");return;
                         }
-                        let Some(permit)=permit else{return;};
-                        if !wait_quic_return_to_relay(&bridge,prior_epoch,&enabled).await{return;}
+                        let Some((permit,attempt_epoch,mode,ipv6))=permit else{return;};
+                        let Some(dwell)=wait_quic_return_to_relay(&bridge,prior_epoch,&enabled).await else{return;};
+                        history.note_confirmed(attempt_epoch,capture_adaptive_epoch().await,mode,ipv6,dwell,tokio::time::Instant::now());
                         if !scheduler.complete(permit,adaptive_strategy::Outcome::CoordinatedRelayRecovery){return;}
                         if enabled(){
                             let delay=Duration::from_secs(3);
@@ -771,6 +817,8 @@ impl ControllerOwner{
                     loop {
                     while let Some(permit)=next_adaptive_attempt(&mut scheduler,hint,&enabled).await {
                         let round=permit.round();
+                        let attempt_epoch=scheduler.observed_epoch();
+                        let preferred=history.first(retry_cycle,round,attempt_epoch.clone(),tokio::time::Instant::now());
                         {use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::Quic,Stage::Attempt,retry_cycle.saturating_mul(16).saturating_add(round as u64).min(1_000_000)as u32,None);}
                         let Some((_,prior_epoch,_,true))=bridge.quic_route_state().await else{break;};
                         log::info!("ZZLink QUIC: opted-in owner candidate cycle={} round={}",retry_cycle,round);
@@ -778,10 +826,10 @@ impl ControllerOwner{
                             biased;
                             _=wait_until_revoked(&enabled)=>None,
                             result=timeout(q::controller_round_timeout(round),q::controller_path_mode(&creds,&identity,
-                                |wire|outgoing.send(crate::client::Data::Message(quic_control(wire))).map_err(|_|anyhow!("QUIC owner closed")),&mut rx,round,retry_cycle))=>Some(result),
+                                |wire|outgoing.send(crate::client::Data::Message(quic_control(wire))).map_err(|_|anyhow!("QUIC owner closed")),&mut rx,round,retry_cycle,preferred))=>Some(result),
                         };
                         match outcome {
-                            Some(Ok(Ok(lane)))=>{
+                            Some(Ok(Ok((lane,mode,ipv6))))=>{
                                         {use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::Quic,Stage::Transport,retry_cycle.saturating_mul(16).saturating_add(round as u64).min(1_000_000)as u32,None);}
                                 if !enabled(){break;}
                                 let (candidate,transcript)=lane.parts();
@@ -795,7 +843,8 @@ impl ControllerOwner{
                                     failed=>{{use crate::zzlink::session_diagnostics::{Protocol,Stage};bridge.trace_event(Protocol::Quic,if failed.is_err(){Stage::Timeout}else{Stage::OwnerAdmissionFailed},diag_round,None);}log::info!("ZZLink QUIC: owner admission failed; relay retained");return;}
                                 }
                                 // Never create two candidates while a direct route is active or transitioning.
-                                if !wait_quic_return_to_relay(&bridge,prior_epoch,&enabled).await{return;}
+                                let Some(dwell)=wait_quic_return_to_relay(&bridge,prior_epoch,&enabled).await else{return;};
+                                history.note_confirmed(attempt_epoch,capture_adaptive_epoch().await,mode,ipv6,dwell,tokio::time::Instant::now());
                                 if !scheduler.complete(permit,adaptive_strategy::Outcome::CoordinatedRelayRecovery){return;}
                                 log::info!("ZZLink QUIC: confirmed relay recovery; fresh socket reprobe scheduled");
                             }
@@ -845,6 +894,26 @@ mod retry_tests{
     use super::*;
     use std::sync::atomic::{AtomicUsize,Ordering};
     use hbb_common::tokio::time::Instant;
+
+    #[cfg(feature="zzlink-quic-experimental")]
+    #[tokio::test(start_paused=true)]
+    async fn changed_epoch_pays_one_guard_not_two_and_does_not_refill_budget(){
+        let owner=[1;32];
+        let mut scheduler=adaptive_strategy::Strategy::new(owner,Some(1u8),2,adaptive_strategy::Race::Independent);
+        let first=scheduler.begin(owner).unwrap();
+        assert!(scheduler.complete(first,adaptive_strategy::Outcome::PreAdmissionFailed(
+            adaptive_strategy::CancellationMeasurement::default())));
+        let mut snapshots=[Some(1),Some(2),Some(2),Some(2)].into_iter();
+        let start=Instant::now();
+        let next=next_adaptive_attempt_with_epoch(&mut scheduler,owner,&||true,
+            ||std::future::ready(snapshots.next().unwrap())).await.unwrap();
+        // Original retry wait (3s) + one new epoch guard (5s), not 13s.
+        assert_eq!(start.elapsed(),Duration::from_secs(8));
+        assert_eq!(next.round(),2);
+        assert!(scheduler.complete(next,adaptive_strategy::Outcome::PreAdmissionFailed(
+            adaptive_strategy::CancellationMeasurement::default())));
+        assert!(scheduler.exhausted());
+    }
 
     #[cfg(feature="zzlink-ice-quic-experimental")]
     #[tokio::test]

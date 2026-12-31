@@ -59,45 +59,79 @@ fn channels()->(CarrierBridge,CarrierActor){
 // admission queue. Preserve class FIFO and global control fence ordering;
 // an independent input/audio/video can bypass a blocked file only until
 // an actual causal fence is queued ahead of it.
-struct Deferred{queue:VecDeque<(Class,usize,proto::Message)>,bytes:usize}
+struct Deferred{
+    queue:VecDeque<(Class,usize,proto::Message,Instant)>,
+    bytes:usize,
+    peak_wait_ms:[u64;N],
+    report_at:Instant,
+}
+// Each class is FIFO and no entry may cross the first Control fence.
+// Among the independent sendable class heads, honor the same priority
+// as the physical QUIC streams (Input > Audio > Video > File).
+// The caller drains this bounded existing queue, so a lower sendable
+// class still advances in the same actor turn; no new queue or protocol.
+fn choose_deferred(
+    classes:impl Iterator<Item=Class>, mut can_send:impl FnMut(usize)->ResultType<bool>
+)->ResultType<Option<usize>>{
+    let mut seen=[false;N];
+    let mut best:Option<(usize,i32)>=None;
+    for (i,class) in classes.enumerate(){
+        if class==Class::Control {
+            if i==0&&can_send(i)?{return Ok(Some(i));}
+            break;
+        }
+        let cx=class.index();
+        if seen[cx]{continue;}
+        seen[cx]=true;
+        let priority=class.priority();
+        if best.is_none_or(|(_,prior)|priority>prior)&&can_send(i)?{
+            best=Some((i,priority));
+        }
+    }
+    Ok(best.map(|(i,_)|i))
+}
 impl Deferred{
-    fn new()->Self{Self{queue:VecDeque::new(),bytes:0}}
+    fn new()->Self{Self{queue:VecDeque::new(),bytes:0,peak_wait_ms:[0;N],report_at:Instant::now()}}
     fn admit(&mut self,adapter:&mut Adapter,m:proto::Message)->ResultType<()>{
         let class=classify_message(&m);let n=usize::try_from(m.compute_size())?;
         let sendable=adapter.can_send(&m)?;
-        let blocked=self.queue.iter().any(|(earlier,_,_)|*earlier==class||*earlier==Class::Control||class==Class::Control);
+        let blocked=self.queue.iter().any(|(earlier,_,_,_)|*earlier==class||*earlier==Class::Control||class==Class::Control);
         // A full unrelated low-priority queue cannot consume the immediate
         // admission opportunity of a sendable interaction/audio/video.
         if !blocked&&sendable{adapter.send_message(&m)?;return Ok(());}
         let (max_count,max_bytes)=deferred_limits(class);
-        let count=self.queue.iter().filter(|(c,_,_)|*c==class).count();
-        let class_bytes=self.queue.iter().filter(|(c,_,_)|*c==class).map(|(_,n,_)|*n).sum::<usize>();
+        let count=self.queue.iter().filter(|(c,_,_,_)|*c==class).count();
+        let class_bytes=self.queue.iter().filter(|(c,_,_,_)|*c==class).map(|(_,n,_,_)|*n).sum::<usize>();
         if self.queue.len()>=DEFERRED_COUNT||self.bytes+n>DEFERRED_BYTES||count>=max_count||class_bytes+n>max_bytes{
             bail!("v4 bounded deferred application window exhausted");
         }
-        self.bytes+=n;self.queue.push_back((class,n,m));self.flush(adapter)
+        self.bytes+=n;self.queue.push_back((class,n,m,Instant::now()));self.flush(adapter)
     }
     fn flush(&mut self,adapter:&mut Adapter)->ResultType<()>{
         loop{
-            let mut seen=[false;N];let mut chosen=None;
-            for (i,(class,_,m)) in self.queue.iter().enumerate(){
-                if *class==Class::Control{
-                    // The barrier must materialize after every earlier
-                    // submission. Later data must not cross its generation.
-                    if i==0&&adapter.can_send(m)?{chosen=Some(i);}
-                    break;
-                }
-                let cx=class.index();
-                if !seen[cx]&&adapter.can_send(m)?{
-                    chosen=Some(i);break;
-                }
-                seen[cx]=true;
-            }
+            let chosen=choose_deferred(self.queue.iter().map(|(class,_,_,_)|*class),
+                |i|adapter.can_send(&self.queue[i].2))?;
             let Some(i)=chosen else{break;};
-            let (_,n,m)=self.queue.remove(i).unwrap();
-            self.bytes-=n;adapter.send_message(&m)?;
+            let (class,n,m,enqueued)=self.queue.remove(i).unwrap();
+            self.bytes-=n;
+            self.peak_wait_ms[class.index()]=self.peak_wait_ms[class.index()].max(enqueued.elapsed().as_millis() as u64);
+            adapter.send_message(&m)?;
         }
         Ok(())
+    }
+    fn report(&mut self,now:Instant){
+        if now.saturating_duration_since(self.report_at)<Duration::from_secs(5){return;}
+        let mut dwell=self.peak_wait_ms;
+        let mut counts=[0usize;N];
+        for (class,_,_,enqueued) in &self.queue{
+            let i=class.index();
+            counts[i]+=1;
+            dwell[i]=dwell[i].max(now.saturating_duration_since(*enqueued).as_millis() as u64);
+        }
+        if counts.iter().any(|&n|n!=0)||dwell.iter().any(|&n|n!=0){
+            hbb_common::log::info!("ZZLink v4 deferred queues (Control/Input/Video/Audio/File) pending={:?} peak_wait_ms={:?}",counts,dwell);
+        }
+        self.peak_wait_ms=[0;N];self.report_at=now;
     }
 }enum Command{
     Send(proto::Message,oneshot::Sender<ResultType<()>>),
@@ -228,6 +262,7 @@ async fn run(mut adapter:Adapter,mut carrier:CarrierActor,mut commands:mpsc::Rec
                 _=ticker.tick()=>{}
             }
             deferred.flush(&mut adapter)?;
+            deferred.report(Instant::now());
             // Deliver at most one logical application message, including
             // causal fence ordering. No ACK until explicit app acceptance.
             if let Some(d)=adapter.receive_message()?{
@@ -235,7 +270,7 @@ async fn run(mut adapter:Adapter,mut carrier:CarrierActor,mut commands:mpsc::Rec
             }
             // Independent queues ensure blocked file cannot impede input.
             // Bounded per-cycle work also lets ingress ACKs/route changes run.
-            for class in CLASSES{
+            for class in [Class::Control,Class::Input,Class::Audio,Class::Video,Class::File]{
                 for _ in 0..4{
                     let Some(Egress{class:physical,wire})=adapter.next_egress(class)? else{break;};
                     let send=carrier.outbound[class.index()].try_send(CarrierOut{permit:adapter.permit(),class:physical,wire});
@@ -247,7 +282,7 @@ async fn run(mut adapter:Adapter,mut carrier:CarrierActor,mut commands:mpsc::Rec
                 }
             }
             let (acked,fully_enqueued,control_pending)=adapter.input_progress();
-            let deferred_fence=deferred.queue.iter().any(|(class,_,_)|*class==Class::Control);
+            let deferred_fence=deferred.queue.iter().any(|(class,_,_,_)|*class==Class::Control);
             carrier.health.send_replace(Some(InputAckSample{epoch:adapter.permit().epoch(),
                 sampled_at:std::time::Instant::now(),acked,fully_enqueued,control_pending:control_pending||deferred_fence}));
         }
@@ -359,12 +394,28 @@ mod tests{
     }
 
     #[test]
+    fn appflow_deferred_interaction_priority_preserves_fifo_and_control_fence(){
+        let classes=[Class::File,Class::Video,Class::File,Class::Audio,Class::Input,Class::Input,Class::Control,Class::Input];
+        assert_eq!(choose_deferred(classes.into_iter(), |_|Ok(true)).unwrap(),Some(4));
+        assert_eq!(choose_deferred(classes.into_iter(), |i|Ok(i!=4)).unwrap(),Some(3));
+        // Even though input index 5 is ready, it must not pass its own head,
+        // and the input after the global Control fence must never pass.
+        assert_eq!(choose_deferred(classes.into_iter(), |i|Ok(i==5||i==7)).unwrap(),None);
+        assert_eq!(choose_deferred([Class::Control,Class::Input].into_iter(), |_|Ok(false)).unwrap(),None);
+        assert_eq!(choose_deferred([Class::Control,Class::Input].into_iter(), |_|Ok(true)).unwrap(),Some(0));
+    }
+
+    #[test]
     fn appflow_v4_deferred_full_file_does_not_block_interaction(){
         hbb_common::sodiumoxide::init().unwrap();
         let root=secretbox::gen_key();let session=fresh();
+        let a=driver::offer(&root,&session,0,true,true).unwrap().unwrap();
         let b=driver::offer(&root,&session,1,true,true).unwrap().unwrap();
-        let left=AppDriver::new(Negotiated::select(root,session,0,true,true,Some(&b)).unwrap().unwrap()).unwrap();
-        let mut adapter=Adapter::new(left,RoutePermit::new(session,1,Path::Quic)).unwrap();
+        let left=AppDriver::new(Negotiated::select(root.clone(),session,0,true,true,Some(&b)).unwrap().unwrap()).unwrap();
+        let right=AppDriver::new(Negotiated::select(root,session,1,true,true,Some(&a)).unwrap().unwrap()).unwrap();
+        let permit=RoutePermit::new(session,1,Path::Quic);
+        let mut adapter=Adapter::new(left,permit).unwrap();
+        let mut receiving_adapter=Adapter::new(right,permit).unwrap();
         let mut deferred=Deferred::new();
         let mut block=proto::FileTransferBlock::new();block.data=vec![0;30*1024].into();
         let mut fr=proto::FileResponse::new();fr.set_block(block);let mut file=proto::Message::new();file.set_file_response(fr);
@@ -374,9 +425,35 @@ mod tests{
         let mut ping=proto::Message::new();ping.set_test_delay(proto::TestDelay::new());
         let mut audio=proto::Message::new();audio.set_audio_frame(proto::AudioFrame::new());
         let mut video=proto::Message::new();let mut vf=proto::VideoFrame::new();vf.set_h264s(proto::EncodedVideoFrames::new());video.set_video_frame(vf);
-        for msg in [key,ping,audio,video]{deferred.admit(&mut adapter,msg).unwrap();}
+        // Real gamepad reset, A-button press and release must enter the exact
+        // Input class without waiting behind the fully saturated File class.
+        let gamepad = |seq:u8, pressed:bool, reset:bool| {
+            let mut wire=vec![0;58];wire[0]=1;wire[1]=seq;
+            wire[9]=if reset {0x80} else {1};if pressed{wire[11]=0x10;}
+            let mut msg=proto::Message::new();msg.set_gamepad_input(wire.into());msg
+        };
+        let expected=[key,ping,gamepad(1,false,true),gamepad(2,true,false),gamepad(3,false,false)];
+        for msg in expected.iter().cloned(){assert_eq!(classify_message(&msg),Class::Input);deferred.admit(&mut adapter,msg).unwrap();}
+        for msg in [audio,video]{deferred.admit(&mut adapter,msg).unwrap();}
         assert_eq!(deferred.queue.len(),32);
-        assert!(deferred.queue.iter().all(|(class,_,_)|*class==Class::File));
+        assert!(deferred.queue.iter().all(|(class,_,_,_)|*class==Class::File));
+        // Drive only the real typed Input adapter lane. The receiver must see
+        // all five messages in order with no file reads, including release;
+        // and ACK is generated only after app acceptance.
+        let mut actual=Vec::new();
+        for _ in 0..128 {
+            if let Some(frame)=adapter.next_egress(Class::Input).unwrap(){
+                assert_eq!(frame.class,Class::Input);
+                receiving_adapter.receive_carrier(permit,frame.class,&frame.wire).unwrap();
+                adapter.enqueued(Class::Input,true).unwrap();
+            }
+            while let Some(delivery)=receiving_adapter.receive_message().unwrap(){
+                actual.push(delivery.message().clone());
+                receiving_adapter.accepted(delivery.token()).unwrap();
+            }
+        }
+        assert_eq!(actual,expected);
+        assert_eq!(deferred.queue.len(),32);
         assert!(deferred.admit(&mut adapter,file).is_err());
     }
 }

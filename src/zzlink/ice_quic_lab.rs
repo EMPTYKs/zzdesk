@@ -1192,6 +1192,7 @@ pub(super) struct IceOwnedIo {
 }
 impl IceOwnedIo {
     pub(super) fn take_control(&mut self)->Option<FramedStream>{self.io.control.take()}
+    pub(super) fn connection(&self)->Connection{self.io.conn.clone()}
     pub(super) fn take_appflow(&mut self)->Option<appflow_lane::AppFlowLanes>{self.io.appflow.take()}
 }
 impl AsyncRead for IceOwnedIo {
@@ -1905,20 +1906,27 @@ struct CheckTrace {
     started: Instant,
     role: u8,
     fixture: bool,
-    local: Arc<[AtomicU64; 4]>,
+    local: Arc<[AtomicU64; 7]>,
     remote: [u64; 2],
     selected: bool,
     ready: bool,
     local_end: bool,
     remote_end: bool,
+    first_local: Option<Duration>,
+    first_remote: Option<Duration>,
+    selected_at: Option<Duration>,
+    ready_at: Option<Duration>,
 }
 #[cfg(feature = "zzlink-ice-quic-experimental")]
 impl Drop for CheckTrace {
     fn drop(&mut self) {
         if !self.fixture {
-            hbb_common::log::info!("ZZLink ICE-QUIC: check_end role={} elapsed_ms={} local_v4={} local_v6={} remote_v4={} remote_v6={} selected={} peer_ready={} local_end={} remote_end={} srflx_v4={} srflx_v6={}",
+            let ms = |v: Option<Duration>| v.map(|d| d.as_millis() as i64).unwrap_or(-1);
+            hbb_common::log::info!("ZZLink ICE-QUIC: check_end role={} elapsed_ms={} local_v4={} local_v6={} remote_v4={} remote_v6={} selected={} peer_ready={} local_end={} remote_end={} srflx_v4={} srflx_v6={} filtered_address={} filtered_type={} filtered_budget={} local_first_ms={} remote_first_ms={} selected_ms={} ready_ms={}",
                 self.role,self.started.elapsed().as_millis(),self.local[0].load(Ordering::Relaxed),self.local[1].load(Ordering::Relaxed),
-                self.remote[0],self.remote[1],self.selected,self.ready,self.local_end,self.remote_end,self.local[2].load(Ordering::Relaxed),self.local[3].load(Ordering::Relaxed));
+                self.remote[0],self.remote[1],self.selected,self.ready,self.local_end,self.remote_end,self.local[2].load(Ordering::Relaxed),self.local[3].load(Ordering::Relaxed),
+                self.local[4].load(Ordering::Relaxed),self.local[5].load(Ordering::Relaxed),self.local[6].load(Ordering::Relaxed),
+                ms(self.first_local),ms(self.first_remote),ms(self.selected_at),ms(self.ready_at));
         }
     }
 }
@@ -2015,7 +2023,7 @@ impl ProgressiveIce {
 #[cfg(feature = "zzlink-ice-quic-experimental")]
 struct PreparedLocalTrickle {
     rx: mpsc::Receiver<ResultType<Vec<u8>>>,
-    local: Arc<[AtomicU64; 4]>,
+    local: Arc<[AtomicU64; 7]>,
     started: Instant,
 }
 
@@ -2060,7 +2068,15 @@ fn prepare_local_trickle(
                 }
                 Some(c.marshal())
             }
-            Some(_) => return Box::pin(async {}),
+            Some(c) => {
+                // Anonymous, bounded per-attempt counters, not endpoints or
+                // evidence that no future direct route is possible.
+                let reason = if seq >= TRICKLE_MAX_CANDIDATES { 6 }
+                    else if !matches!(c.candidate_type(),CandidateType::ServerReflexive|CandidateType::Host) { 5 }
+                    else { 4 };
+                local[reason].fetch_add(1, Ordering::Relaxed);
+                return Box::pin(async {});
+            }
             None => None,
         };
         let wire = trickle_frame(&captured, &attempt, role, seq, raw.as_deref());
@@ -2103,6 +2119,10 @@ async fn channel_trickle_prepared(
         ready: false,
         local_end: false,
         remote_end: false,
+        first_local: None,
+        first_remote: None,
+        selected_at: None,
+        ready_at: None,
     };
     let (_cancel, check_rx) = mpsc::channel(1);
     let check = async {
@@ -2134,6 +2154,7 @@ async fn channel_trickle_prepared(
             }
             result=&mut check, if selected.is_none()=>{
                 selected=Some(result?);trace.selected=true;
+                trace.selected_at=Some(trace.started.elapsed());
                 if !fixture{
                     if let Some(pair)=agent.get_selected_candidate_pair(){
                         hbb_common::log::info!("ZZLink ICE-QUIC: selected role={} local_class={:?} remote_class={:?} ipv6={}",
@@ -2146,6 +2167,7 @@ async fn channel_trickle_prepared(
                 let data=frame.ok_or_else(||anyhow!("ICE local trickle ended"))??;
                 let off=TRICKLE_DOMAIN.len()+66;
                 local_end=data.get(off..off+2)==Some(&[0,0]);trace.local_end=local_end;
+                if !local_end && trace.first_local.is_none() { trace.first_local=Some(trace.started.elapsed()); }
                 send(data)?;
             }
             frame=incoming.recv()=>{
@@ -2154,12 +2176,14 @@ async fn channel_trickle_prepared(
                     Some((kind,id)) if id==attempt && kind==9-role=>{
                         if let Some(c)=reader.decode(creds,&attempt,3-role,&data,fixture)?{
                             trace.remote[if c.addr().is_ipv6(){1}else{0}]+=1;
+                            if trace.first_remote.is_none() { trace.first_remote=Some(trace.started.elapsed()); }
                             if selected.is_none(){progressive.add(agent,c,Instant::now())?;}
                         }
                         trace.remote_end=reader.ended;
                     }
                     Some((kind,id)) if id==attempt && kind==5-role=>{
                         cap_verify(creds,attempt,kind,&data,None)?;ready=true;trace.ready=true;
+                        if trace.ready_at.is_none() { trace.ready_at=Some(trace.started.elapsed()); }
                     }
                     _=>{stale+=1;if stale>32{bail!("ICE unrelated response budget");}}
                 }
@@ -2253,6 +2277,7 @@ pub(in crate::zzlink) async fn ice_controller_path(
         log_checklist(&agent, 1).await;
         let conn = result??;
         hbb_common::log::info!("ZZLink ICE-QUIC: checks verified; entering mutual TLS role=1");
+        let tls_started = Instant::now();
         let lane = timeout(
             Duration::from_secs(3),
             finish_ice_lane(
@@ -2269,7 +2294,7 @@ pub(in crate::zzlink) async fn ice_controller_path(
             ),
         )
         .await??;
-        hbb_common::log::info!("ZZLink ICE-QUIC: verified direct UDP and mutual TLS");
+        hbb_common::log::info!("ZZLink ICE-QUIC: verified direct UDP and mutual TLS role=1 tls_ms={}",tls_started.elapsed().as_millis());
         Ok::<_, hbb_common::anyhow::Error>(lane)
     }
     .await;
@@ -2338,6 +2363,7 @@ pub(in crate::zzlink) async fn ice_host_path(
     log_checklist(&agent, 2).await;
     let conn = result??;
     hbb_common::log::info!("ZZLink ICE-QUIC: checks verified; entering mutual TLS role=2");
+    let tls_started = Instant::now();
     let lane = timeout(
         Duration::from_secs(3),
         finish_ice_lane(
@@ -2354,7 +2380,7 @@ pub(in crate::zzlink) async fn ice_host_path(
         ),
     )
     .await??;
-    hbb_common::log::info!("ZZLink ICE-QUIC: host verified direct UDP and mutual TLS");
+    hbb_common::log::info!("ZZLink ICE-QUIC: host verified direct UDP and mutual TLS role=2 tls_ms={}",tls_started.elapsed().as_millis());
     Ok(lane)
 }
 #[cfg(feature = "zzlink-ice-quic-experimental")]

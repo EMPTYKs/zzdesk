@@ -932,6 +932,15 @@ pub(super) fn take_control_stream(stream:&mut FramedStream)->Option<FramedStream
     }
     None
 }
+/// Only an already secured, concrete QUIC carrier exposes its local
+/// transport measurements. This clone is owned by the corresponding lane.
+pub(super) fn measured_connection(stream:&mut FramedStream)->Option<Connection>{
+    if !stream.is_secured(){return None;}
+    if let Some(io)=stream.downcast_transport_mut::<Io>(){return Some(io.conn.clone());}
+    #[cfg(any(test,feature="zzlink-ice-quic-experimental"))]
+    if let Some(io)=stream.downcast_transport_mut::<ice_quic_lab::IceOwnedIo>(){return Some(io.connection());}
+    None
+}
 pub(super) fn take_appflow_streams(stream:&mut FramedStream)->Option<appflow_lane::AppFlowLanes>{
     if !stream.is_secured(){return None;}
     if let Some(io)=stream.downcast_transport_mut::<Io>(){return io.appflow.take();}
@@ -946,6 +955,9 @@ pub(super) struct VerifiedLane {
     slot: u8,
 }
 impl VerifiedLane {
+    fn family_ipv6(&self)->bool{
+        matches!(&self.stream,Stream::Tcp(stream) if stream.local_addr().is_ipv6())
+    }
     pub(super) fn parts(self) -> (Stream, Id) {
         (self.stream, self.transcript)
     }
@@ -1813,33 +1825,73 @@ async fn prove_slots(
     }
     Ok([a, b])
 }
-async fn gather_public() -> ResultType<Vec<CandidateSocket>> {
-    use super::candidate_discovery_lab::{gather, public_address};
-    let pin = NetworkPin::capture(false).await?;
+/// Resolve only the existing configured STUN destinations, concurrently
+/// with the same per-destination deadline and list-order preference.
+/// Returning one address per configured destination preserves the current
+/// probe budget and does not add any third-party endpoints.
+async fn resolve_matrix_stun<F, Fut>(names: Vec<String>, resolve: F)
+    -> (Vec<SocketAddr>, usize, usize)
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = ResultType<Vec<SocketAddr>>>,
+{
+    use super::candidate_discovery_lab::public_address;
+    let results = hbb_common::futures::future::join_all(
+        names.into_iter().take(4).map(|name| timeout(Duration::from_millis(500), resolve(name)))
+    ).await;
     let mut endpoints = Vec::new();
-    for name in hbb_common::webrtc::WebRTCStream::configured_udp_stun_servers()
-        .into_iter()
-        .take(4)
-    {
-        if let Ok(Ok(addrs)) = timeout(Duration::from_millis(500), pin.resolve_v4(name)).await {
-            if let Some(addr) = addrs
-                .into_iter()
-                .find(|a| a.is_ipv4() && public_address(*a))
-            {
-                if !endpoints.contains(&addr) {
-                    endpoints.push(addr);
-                }
+    let mut unavailable = 0;
+    let mut filtered = 0;
+    for result in results {
+        match result {
+            Ok(Ok(addrs)) => {
+                if let Some(addr) = addrs.into_iter().find(|a| a.is_ipv4() && public_address(*a)) {
+                    if !endpoints.contains(&addr) { endpoints.push(addr); }
+                } else { filtered += 1; }
             }
+            _ => unavailable += 1,
         }
     }
-    let server = *endpoints
-        .first()
-        .ok_or_else(|| anyhow!("no approved IPv4 STUN"))?;
-    let route = UdpSocket::bind("0.0.0.0:0").await?;
-    pin.bind(&route)?;
-    route.connect(server).await?;
-    let interface = route.local_addr()?.ip();
-    drop(route);
+    (endpoints, unavailable, filtered)
+}
+
+// Positive observation only: repeated mapping from more than one
+// configured STUN responder may be a useful first-slot tie preference.
+// It is not a NAT-type determination and never removes another socket
+// or overrides real authenticated path/RTT nomination.
+fn mapping_rank(pattern:super::candidate_discovery_lab::Pattern,responses:usize)->u8{
+    use super::candidate_discovery_lab::Pattern;
+    u8::from(pattern==Pattern::SameObservedMapping&&responses>=2)
+}
+async fn gather_public() -> ResultType<Vec<CandidateSocket>> {
+    use super::candidate_discovery_lab::gather;
+    let pin = NetworkPin::capture(false).await?;
+    let started = Instant::now();
+    let names = hbb_common::webrtc::WebRTCStream::configured_udp_stun_servers()
+        .into_iter().take(4).collect::<Vec<_>>();
+    let configured = names.len();
+    let (endpoints, unavailable, filtered) = resolve_matrix_stun(names, |name| pin.resolve_v4(name)).await;
+    hbb_common::log::info!(
+        "ZZLink QUIC: matrix DNS configured={} approved={} unavailable={} filtered={} elapsed_ms={}",
+        configured, endpoints.len(), unavailable, filtered, started.elapsed().as_millis()
+    );
+    if !pin.current().await {
+        return Err(NetworkChanged.into());
+    }
+    if endpoints.is_empty() { bail!("no approved IPv4 STUN"); }
+    // Route lookup is local (UDP connect sends no packet). A single
+    // unreachable configured destination must not discard other approved
+    // candidates. Keep the original primary route whenever it is usable.
+    let mut interface = None;
+    for server in &endpoints {
+        let route = UdpSocket::bind("0.0.0.0:0").await?;
+        pin.bind(&route)?;
+        if route.connect(*server).await.is_ok() {
+            let ip = route.local_addr()?.ip();
+            if !ip.is_unspecified() { interface = Some(ip); break; }
+        }
+    }
+    let interface = interface.ok_or_else(|| anyhow!("no approved IPv4 STUN route"))?;
     if !pin.current().await {
         return Err(NetworkChanged.into());
     }
@@ -1847,9 +1899,10 @@ async fn gather_public() -> ResultType<Vec<CandidateSocket>> {
         interface: std::net::IpAddr,
         pin: NetworkPin,
         endpoints: &[SocketAddr],
-    ) -> ResultType<CandidateSocket> {
+    ) -> ResultType<(CandidateSocket,u8)> {
         let socket = UdpSocket::bind(SocketAddr::new(interface, 0)).await?;
         pin.bind(&socket)?;
+        let started = Instant::now();
         let disc = gather(socket, endpoints, Duration::from_millis(1500), false).await?;
         let mut mappings = Vec::new();
         for observation in &disc.observations {
@@ -1862,22 +1915,20 @@ async fn gather_public() -> ResultType<Vec<CandidateSocket>> {
             std::cmp::Reverse(disc.observations.iter().filter(|o| o.mapped == *a).count())
         });
         mappings.truncate(MAX_CANDIDATES);
+        hbb_common::log::info!(
+            "ZZLink QUIC: matrix STUN approved={} responses={} distinct={} elapsed_ms={}",
+            endpoints.len(), disc.observations.len(), mappings.len(), started.elapsed().as_millis()
+        );
         if mappings.is_empty() {
             bail!("no STUN mapping");
         }
         if !pin.current().await {
             return Err(NetworkChanged.into());
         }
-        hbb_common::log::info!(
-            "ZZLink QUIC: STUN observed={} distinct={}",
-            disc.observations.len(),
-            mappings.len()
-        );
-        Ok(CandidateSocket {
-            socket: disc.socket,
-            addresses: mappings,
-            network: pin,
-        })
+        let rank=mapping_rank(disc.pattern,disc.observations.len());
+        Ok((CandidateSocket{
+            socket:disc.socket,addresses:mappings,network:pin,
+        },rank))
     }
     let (a, b) = tokio::join!(
         one(interface, pin.clone(), &endpoints),
@@ -1886,7 +1937,11 @@ async fn gather_public() -> ResultType<Vec<CandidateSocket>> {
     if !pin.current().await {
         return Err(NetworkChanged.into());
     }
-    let slots: Vec<_> = [a, b].into_iter().filter_map(Result::ok).collect();
+    let mut observed:Vec<_>=[a,b].into_iter().filter_map(Result::ok).collect();
+    // Stable sort preserves original ordering on equal evidence. Both
+    // sockets and all previous candidate addresses are retained.
+    observed.sort_by_key(|(_,rank)|std::cmp::Reverse(*rank));
+    let slots:Vec<_>=observed.into_iter().map(|(socket,_)| socket).collect();
     if slots.is_empty() {
         bail!("no approved QUIC socket mappings");
     }
@@ -2168,29 +2223,41 @@ fn mode_for_round(round:u8,cycle:u64,ice_available:bool)->u8 {
         match round {1=>2,2=>1,_=>round}
     }else{round}
 }
+fn planned_mode(round:u8,cycle:u64,ice_available:bool,preferred:Option<u8>)->u8{
+    if ice_available&&cycle>0{
+        if let Some(first)=preferred.filter(|m|matches!(m,1|2)){
+            return match round{1=>first,2=>3-first,_=>round};
+        }
+    }
+    mode_for_round(round,cycle,ice_available)
+}
 pub(super) async fn controller_path_mode(
     creds:&Credentials,identity:&sign::SecretKey,
     #[allow(unused_mut)] mut send:impl FnMut(Vec<u8>)->ResultType<()>,
     incoming:&mut tokio::sync::mpsc::Receiver<Vec<u8>>,
     #[allow(unused_variables)] round:u8,
     cycle:u64,
-)->ResultType<VerifiedLane>{
+    preferred:Option<u8>,
+)->ResultType<(VerifiedLane,u8,bool)>{
     #[cfg(feature="zzlink-ice-quic-experimental")]
     let ice_available=ice_scope();
     #[cfg(not(feature="zzlink-ice-quic-experimental"))]
     let ice_available=false;
-    let mode=mode_for_round(round,cycle,ice_available);
+    let mode=planned_mode(round,cycle,ice_available,preferred);
     hbb_common::log::info!("ZZLink QUIC: candidate technique={} cycle={} round={}",
         if ice_available&&mode==1{"short-ice"}else if ice_available&&mode==3{"extended-ice"}else{"matrix"},cycle,round);
     #[cfg(feature="zzlink-ice-quic-experimental")]
     if matches!(mode,1|3) && ice_available{
         if let Some(lane)=ice_controller_path(creds,identity,&mut send,incoming,mode==3,Some(cycle_attempt(creds,cycle))).await?{
-            return Ok(lane);
+            let ipv6=lane.family_ipv6();
+            return Ok((lane,mode,ipv6));
         }
         if mode==3{bail!("extended ICE QUIC capability unavailable");}
     }
-    if cycle==0{return controller_path(creds,identity,send,incoming).await;}
-    controller_path_with(creds,identity,send,incoming,gather_public(),false,true,Some(cycle_attempt(creds,cycle))).await
+    let lane=if cycle==0{controller_path(creds,identity,send,incoming).await?}
+        else{controller_path_with(creds,identity,send,incoming,gather_public(),false,true,Some(cycle_attempt(creds,cycle))).await?};
+    let ipv6=lane.family_ipv6();
+    Ok((lane,2,ipv6))
 }
 async fn controller_path_with(
     creds: &Credentials,
@@ -2359,4 +2426,89 @@ mod persistent_cycle_tests{
         tx.try_send(damaged).unwrap();
         assert!(request_cycle(&creds,&sk,3,|_|Ok(()),&mut rx).await.is_err());
     }
+}
+
+#[cfg(test)]
+mod matrix_dns_tests {
+    use super::*;
+
+    #[tokio::test(start_paused=true)]
+    async fn concurrent_resolver_preserves_preference_filter_and_budget() {
+        let start = Instant::now();
+        let names = ["slow", "primary", "duplicate", "private", "not-configured"]
+            .into_iter().map(str::to_string).collect();
+        let (endpoints, unavailable, filtered) = resolve_matrix_stun(names, |name| async move {
+            match name.as_str() {
+                "slow" => {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    Ok(vec![])
+                }
+                "primary" => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    Ok(vec!["10.0.0.1:3478".parse().unwrap(), "8.8.8.8:3478".parse().unwrap()])
+                }
+                "duplicate" => Ok(vec!["8.8.8.8:3478".parse().unwrap()]),
+                "private" => Ok(vec!["192.168.1.1:3478".parse().unwrap()]),
+                _ => panic!("unconfigured destination resolved")
+            }
+        }).await;
+        assert_eq!(endpoints, vec!["8.8.8.8:3478".parse::<SocketAddr>().unwrap()]);
+        assert_eq!((unavailable, filtered), (1, 1));
+        assert!(start.elapsed() < Duration::from_millis(950));
+    }
+
+    #[tokio::test(start_paused=true)]
+    async fn all_dns_deadlines_share_one_window_and_return_no_candidate() {
+        let started = Instant::now();
+        let (endpoints, unavailable, filtered) = resolve_matrix_stun(
+            (0..4).map(|i| i.to_string()).collect(), |_| async {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                Ok(vec![])
+            }
+        ).await;
+        assert!(endpoints.is_empty());
+        assert_eq!((unavailable, filtered), (4, 0));
+        assert!(started.elapsed() < Duration::from_millis(1200));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn measured_history_plan_changes_order_not_attempts_or_deadlines(){
+    for cycle in 0..8{
+        for preferred in [None,Some(1),Some(2),Some(3)]{
+            let mut modes=(1..=3).map(|round|planned_mode(round,cycle,true,preferred)).collect::<Vec<_>>();
+            modes.sort_unstable();assert_eq!(modes,vec![1,2,3]);
+            assert_eq!(planned_mode(3,cycle,true,preferred),3);
+            assert_eq!(planned_mode(1,cycle,false,preferred),1);
+        }
+    }
+    assert_eq!(planned_mode(1,1,true,None),2);
+    assert_eq!(planned_mode(1,1,true,Some(1)),1);
+    // Deterministic controlled fixture, not measured WAN: the first
+    // matrix consumes its 16s maximum, short ICE succeeds in 2s.
+    let time=|prior|{
+        let mut elapsed=0;
+        for round in 1..=3{
+            if planned_mode(round,1,true,prior)==1{return elapsed+2;}
+            elapsed+=controller_round_timeout(round).as_secs();
+        }
+        elapsed
+    };
+    assert_eq!(time(None),18);
+    assert_eq!(time(Some(1)),2);
+}
+
+#[cfg(test)]
+#[test]
+fn repeat_mapping_is_only_positive_tie_priority_not_nat_prediction(){
+    use super::candidate_discovery_lab::Pattern::*;
+    assert_eq!(mapping_rank(SameObservedMapping,2),1);
+    for pattern in [DifferentObservedMapping,SingleObservation,NoObservation]{
+        assert_eq!(mapping_rank(pattern,4),0);
+    }
+    assert_eq!(mapping_rank(SameObservedMapping,1),0);
+    let mut sockets=[("different",mapping_rank(DifferentObservedMapping,2)),("same",mapping_rank(SameObservedMapping,2))];
+    sockets.sort_by_key(|(_,r)|std::cmp::Reverse(*r));
+    assert_eq!(sockets.map(|(s,_)|s),["same","different"]);
 }

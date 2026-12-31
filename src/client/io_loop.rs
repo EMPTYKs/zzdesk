@@ -90,6 +90,12 @@ pub struct Remote<T: InvokeUiSession> {
     last_update_jobs_status: (Instant, HashMap<i32, u64>),
     // Set after PeerInfo for this round, not when the transport connects.
     is_connected: bool,
+    gamepad: crate::gamepad::Controller,
+    gamepad_rumble_active:bool,
+    gamepad_rumble_generation:Option<u64>,
+    gamepad_rumble_slots:u8,
+    gamepad_rumble_gate:crate::gamepad::RumbleGate,
+    gaming_sent:Option<(bool,u32)>,
     // Whether the scheduled initial snapshot may still be sent.
     // The connection loop clears this when handling its result or a live clipboard update.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -124,6 +130,9 @@ struct ParsedPeerInfo {
     idd_impl: String,
     support_view_camera: bool,
     support_terminal: bool,
+    support_gamepad: bool,
+    support_gamepad_rumble: bool,
+    support_gamepad_gaming: bool,
 }
 
 impl ParsedPeerInfo {
@@ -154,6 +163,7 @@ impl<T: InvokeUiSession> Remote<T> {
             timer: crate::zzdesk_interval(time::interval(SEC30)),
             last_update_jobs_status: (Instant::now(), Default::default()),
             is_connected: false,
+            gamepad: Default::default(),gamepad_rumble_active:false,gamepad_rumble_generation:None,gamepad_rumble_slots:0,gamepad_rumble_gate:Default::default(),gaming_sent:None,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             initial_clipboard_pending: false,
             first_frame: false,
@@ -179,6 +189,8 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     pub async fn io_loop(&mut self, key: &str, token: &str, round: u32) {
+        self.gamepad = Default::default(); self.gamepad_rumble_active=false;self.gamepad_rumble_generation=None;self.gamepad_rumble_slots=0;self.gamepad_rumble_gate=Default::default();self.gaming_sent=None;
+        self.peer_info.support_gamepad = false; self.peer_info.support_gamepad_rumble=false;self.peer_info.support_gamepad_gaming=false;
         self.zzlink_bridge.take();
         self.zzlink_owner.take();
         #[cfg(feature="zzlink-quic-experimental")] self.zzlink_flow.take();
@@ -327,6 +339,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     crate::zzdesk_interval(time::interval(Duration::new(1, 0)));
                 let mut fps_instant = Instant::now();
                 let mut reported_direct=direct;
+                let mut gamepad_timer = time::interval(Duration::from_millis(8));
+                gamepad_timer.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+                let mut gamepad_route = None;
 
                 let _keep_it = client::hc_connection(feedback, rendezvous_server, token).await;
                 let mut last_recv_time = Instant::now();
@@ -370,6 +385,9 @@ impl<T: InvokeUiSession> Remote<T> {
                                 break;
                             }
                         }
+                        _ = gamepad_timer.tick(), if crate::gamepad::controller_supported() && self.peer_info.support_gamepad => {
+                            self.poll_gamepad(&mut peer, self.zzlink_bridge.is_none() || gamepad_route.is_some()).await;
+                        }
                         d = self.receiver.recv() => {
                             if let Some(d) = d {
                                 if !self.handle_msg_from_ui(d, &mut peer).await {
@@ -403,13 +421,25 @@ impl<T: InvokeUiSession> Remote<T> {
                                 self.handler.on_establish_connection_error(e.to_string());break;
                             }
                             if let Some(bridge)=self.zzlink_bridge.as_ref(){
-                                if let Ok(Some((route,ipv6,quic)))=time::timeout(Duration::from_millis(100),bridge.confirmed_route_details()).await{
+                                if let Ok(Some((route,ipv6,quic,epoch)))=time::timeout(Duration::from_millis(100),bridge.confirmed_route_details()).await{
+                                    {
+                                        let next = (route, ipv6, quic, epoch);
+                                        if gamepad_route.is_some() && gamepad_route != Some(next) {
+                                            self.reset_gamepad(&mut peer).await;
+                                        }
+                                        gamepad_route = Some(next);
+                                    }
                                     let now_direct=route==crate::zzlink::virtual_stream::Route::Direct;
                                     if now_direct!=reported_direct{
                                         reported_direct=now_direct;
                                         log::info!("ZZLink migration: confirmed route={}",if now_direct{if quic{"QUIC direct"}else{"WebRTC direct"}}else{"relay fallback"});
                                         self.handler.update_direct(Some(now_direct));
                                         self.handler.update_connection_route(is_secured,now_direct,if now_direct{if quic{"QUIC"}else if ipv6{"WebRTC/IPv6"}else{"WebRTC"}}else{stream_type});
+                                    }
+                                } else {
+                                    {
+                                        self.reset_gamepad(&mut peer).await;
+                                        gamepad_route = None;
                                     }
                                 }
                             }
@@ -468,6 +498,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.video_threads.iter().for_each(|(_, v)| {
                                 *v.frame_count.write().unwrap() = 0;
                             });
+                            self.poll_gaming(reported_direct,&fps,&mut peer).await;
                             self.fps_control(direct, fps.clone(), &mut peer).await;
                             let chroma = self.chroma.read().unwrap().clone();
                             let chroma = match chroma {
@@ -491,6 +522,10 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                     }
                 }
+                self.stop_gamepad_rumble();
+                let session=self.handler.lc.read().unwrap().session_id as u128;
+                crate::gamepad::clear_focus(session);crate::gamepad::clear_gaming_session(session);
+                self.handler.gamepad_gaming_status(false,0);
                 log::debug!("Exit io_loop of id={}", self.handler.get_id());
                 if kcp.is_some() {
                     // Attempted rather than skipped even here: if the loss was one-way the peer
@@ -1783,6 +1818,35 @@ impl<T: InvokeUiSession> Remote<T> {
                 return true;
             }
             match msg_in.union {
+                Some(message::Union::GamepadStatus(status)) => {
+                    if self.is_connected && peer.is_secured() && self.peer_info.support_gamepad {
+                        if status == 1 {
+                            self.reset_gamepad(peer).await;
+                        } else if status == 2 {
+                            self.reset_gamepad(peer).await;
+                            self.peer_info.support_gamepad = false;
+                            if !self.handler.lc.read().unwrap().view_only.v {
+                                self.handler.msgbox("custom-nocancel", "Enable gamepad forwarding", "Gamepad forwarding unavailable. The remote device must allow gamepad input and have a compatible signed driver. Reconnect to apply changes.", "");
+                            }
+                        }
+                    }
+
+                }
+                Some(message::Union::GamepadRumble(wire)) => {
+                    let session=self.handler.lc.read().unwrap().session_id as u128;
+                    if self.is_connected && peer.is_secured() && self.gamepad_rumble_active
+                        && self.peer_info.support_gamepad_rumble && crate::gamepad::focus_generation(session).is_some() {
+                        if let Some(r)=self.gamepad_rumble_gate.accept(wire.as_ref(),std::time::Instant::now()).filter(|r|self.gamepad_rumble_slots & (1<<r.slot)!=0){
+                            #[cfg(windows)] {let _=crate::gamepad_windows::set_rumble(r.slot as usize,r.low,r.high,250);}
+                            #[cfg(not(windows))] self.handler.gamepad_rumble(r.slot,r.low,r.high,250);
+                        }
+                    }
+                }
+                Some(message::Union::GamingProfileStatus(status)) => {
+                    if self.is_connected && peer.is_secured() && self.peer_info.support_gamepad_gaming && status.target_fps<=120 {
+                        self.handler.gamepad_gaming_status(status.enabled,status.target_fps);
+                    }
+                }
                 Some(message::Union::VideoFrame(vf)) => {
                     if !self.first_frame {
                         self.first_frame = true;
@@ -2725,9 +2789,85 @@ impl<T: InvokeUiSession> Remote<T> {
         true
     }
 
+    async fn poll_gamepad(&mut self, peer: &mut Stream, route_known: bool) {
+        let (view_only, session) = {
+            let lc = self.handler.lc.read().unwrap();
+            (lc.view_only.v, lc.session_id as u128)
+        };
+        let allowed = route_known && self.is_connected && self.handler.is_default() && peer.is_secured()
+            && self.peer_info.support_gamepad && !view_only
+            && *self.handler.server_keyboard_enabled.read().unwrap();
+        #[cfg(windows)] let allowed=allowed && crate::gamepad_windows::foreground_window_belongs_to_process();
+        let mut generation = if allowed { crate::gamepad::focus_generation(session) } else { None };
+        #[cfg(windows)]
+        let pads = if generation.is_some() { crate::gamepad_windows::read_pads() } else { [None; 4] };
+        #[cfg(not(windows))]
+        let pads = if let Some(pads)=generation.and_then(|g|crate::gamepad::platform_pads(session,g)){pads}else{generation=None;[None;4]};
+        let slots=pads.iter().enumerate().fold(0u8,|mask,(i,p)|if p.is_some(){mask|(1<<i)}else{mask});
+        if self.gamepad_rumble_active && self.gamepad_rumble_generation!=generation {
+            self.stop_gamepad_rumble();
+            let mut msg=Message::new();msg.set_gamepad_rumble_enable(false);allow_err!(peer.send(&msg).await);
+        }
+        for slot in 0..4{
+            if self.gamepad_rumble_slots&(1<<slot)!=0&&slots&(1<<slot)==0{
+                #[cfg(windows)] {let _=crate::gamepad_windows::set_rumble(slot,0,0,0);}
+                #[cfg(not(windows))] self.handler.gamepad_rumble(slot as u8,0,0,0);
+            }
+        }
+        self.gamepad_rumble_generation=generation;self.gamepad_rumble_slots=slots;
+        let rumble= generation.is_some() && self.peer_info.support_gamepad_rumble && pads.iter().any(Option::is_some);
+        if self.gamepad_rumble_active&&!rumble{
+            self.stop_gamepad_rumble();
+            let mut msg=Message::new();msg.set_gamepad_rumble_enable(false);allow_err!(peer.send(&msg).await);
+        }
+        if let Some(wire) = self.gamepad.poll_focus(generation, pads, std::time::Instant::now()) {
+            let mut msg = Message::new();
+            msg.set_gamepad_input(wire.into());
+            allow_err!(peer.send(&msg).await);
+        }
+        if rumble&&!self.gamepad_rumble_active {
+            self.gamepad_rumble_active=true;
+            let mut msg=Message::new();msg.set_gamepad_rumble_enable(true);allow_err!(peer.send(&msg).await);
+        }
+    }
+    fn stop_gamepad_rumble(&mut self){
+        if self.gamepad_rumble_active {
+            #[cfg(windows)] crate::gamepad_windows::stop_all_rumble();
+            #[cfg(not(windows))] for slot in 0..4{self.handler.gamepad_rumble(slot,0,0,0);}
+        }
+        self.gamepad_rumble_active=false;self.gamepad_rumble_slots=0;self.gamepad_rumble_generation=None;
+    }
+    async fn poll_gaming(&mut self,direct:bool,fps:&HashMap<usize,i32>,peer:&mut Stream){
+        if !self.is_connected || !self.handler.is_default() || !peer.is_secured() || !self.peer_info.support_gamepad_gaming{return;}
+        let session=self.handler.lc.read().unwrap().session_id as u128;
+        let enabled=crate::gamepad::gaming_mode_requested(session);
+        let mut budget=0;
+        if enabled && direct && fps.values().any(|v|*v>0) && self.video_threads.values().all(|v|v.video_queue.read().unwrap().len()<=1){
+            budget=self.video_threads.values().filter_map(|v|*v.decode_fps.read().unwrap()).min().unwrap_or(0).saturating_mul(9).saturating_div(10).min(120) as u32;
+        }
+        let next=(enabled,budget);
+        if self.gaming_sent!=Some(next) && (enabled || self.gaming_sent.is_some()){
+            self.gaming_sent=Some(next);
+            let mut msg=Message::new();msg.set_gaming_profile(GamingProfile{enabled,decoder_fps:budget,..Default::default()});
+            allow_err!(peer.send(&msg).await);
+        }
+    }
+    async fn reset_gamepad(&mut self, peer: &mut Stream) {
+        if self.gamepad_rumble_active {self.stop_gamepad_rumble();let mut msg=Message::new();msg.set_gamepad_rumble_enable(false);allow_err!(peer.send(&msg).await);}
+        if let Some(wire) = self.gamepad.reset(std::time::Instant::now()) {
+            let mut msg = Message::new();
+            msg.set_gamepad_input(wire.into());
+            allow_err!(peer.send(&msg).await);
+        }
+    }
     fn set_peer_info(&mut self, pi: &PeerInfo) {
         self.last_auto_fps = None;
         self.peer_info.platform = pi.platform.clone();
+        if let Some(features) = pi.features.as_ref() {
+            self.peer_info.support_gamepad = pi.platform == "Windows" && features.gamepad_input;
+            self.peer_info.support_gamepad_rumble=self.peer_info.support_gamepad&&features.gamepad_rumble;
+            self.peer_info.support_gamepad_gaming=pi.platform=="Windows"&&features.gamepad_gaming_mode;
+        }
 
         // Check features field for terminal support
         if let Some(features) = pi.features.as_ref() {

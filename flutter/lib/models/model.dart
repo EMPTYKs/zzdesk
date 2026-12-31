@@ -127,6 +127,74 @@ class FfiModel with ChangeNotifier {
   WeakReference<FFI> parent;
   late final SessionID sessionId;
 
+  // Gaming profile reflects the negotiated event, not the requested value;
+  // the cap is not a measurement of rendered FPS.
+  final gamepadGamingEnabled = false.obs;
+  final gamepadGamingPending = false.obs;
+  final gamepadGamingTargetFps = 0.obs;
+  bool _gamepadGamingRequested = false;
+  Timer? _gamepadGamingTimer;
+  void Function(Map<String, dynamic>)? onGamepadRumble;
+
+  Future<void> requestGamepadGamingMode(bool enabled) async {
+    final ffi = parent.target;
+    if (ffi == null ||
+        !_pi.features.gamepadGamingMode.value ||
+        ffi.connType != ConnType.defaultConn ||
+        gamepadGamingPending.value) return;
+    _gamepadGamingRequested = enabled;
+    gamepadGamingPending.value = true;
+    _gamepadGamingTimer?.cancel();
+    _gamepadGamingTimer = Timer(const Duration(seconds: 3), () {
+      gamepadGamingPending.value = false;
+    });
+    try {
+      await bind.sessionPeerOption(
+          sessionId: ffi.sessionId,
+          name: '__gamepad-gaming-mode-v1',
+          value: enabled ? 'Y' : 'N');
+    } catch (_) {
+      gamepadGamingPending.value = false;
+      _gamepadGamingTimer?.cancel();
+    }
+  }
+
+  void _clearGamepadGamingView() {
+    _gamepadGamingTimer?.cancel();
+    _gamepadGamingTimer = null;
+    _gamepadGamingRequested = false;
+    gamepadGamingEnabled.value = false;
+    gamepadGamingPending.value = false;
+    gamepadGamingTargetFps.value = 0;
+  }
+
+  void releaseGamepadGamingMode() {
+    final ffi = parent.target;
+    final release = _gamepadGamingRequested ||
+        gamepadGamingEnabled.value ||
+        gamepadGamingPending.value;
+    _clearGamepadGamingView();
+    if (release && ffi != null) {
+      unawaited(bind
+          .sessionPeerOption(
+              sessionId: ffi.sessionId,
+              name: '__gamepad-gaming-mode-v1',
+              value: 'N')
+          .catchError((_) {}));
+    }
+  }
+
+  void _handleGamepadGamingStatus(Map<String, dynamic> event) {
+    if (!_pi.features.gamepadGamingMode.value) return;
+    final requested = event['enabled'] == 'Y';
+    final cap = int.tryParse(event['targetFps'].toString()) ?? 0;
+    gamepadGamingEnabled.value = requested;
+    gamepadGamingTargetFps.value =
+        requested && cap > 0 && cap <= 240 ? cap : 0;
+    gamepadGamingPending.value = false;
+    _gamepadGamingTimer?.cancel();
+  }
+
   RxBool waitForImageDialogShow = true.obs;
   Timer? waitForImageTimer;
   RxBool waitForFirstImage = true.obs;
@@ -246,6 +314,7 @@ class FfiModel with ChangeNotifier {
   bool get keyboard => _permissions['keyboard'] != false;
 
   clear() {
+    _clearGamepadGamingView();
     _pi = PeerInfo();
     lastUserDisplay = null;
     _cancelPendingMonitorRestore();
@@ -339,6 +408,7 @@ class FfiModel with ChangeNotifier {
       if (name == 'msgbox') {
         handleMsgBox(evt, sessionId, peerId);
       } else if (name == 'close_connection') {
+        _clearGamepadGamingView();
         parent.target?.connectionDiagnosticsModel.markDisconnected();
         closeConnection(id: peerId);
       } else if (name == 'toast') {
@@ -351,6 +421,10 @@ class FfiModel with ChangeNotifier {
         handleSyncPeerInfo(evt, sessionId, peerId);
       } else if (name == 'sync_platform_additions') {
         handlePlatformAdditions(evt, sessionId, peerId);
+      } else if (name == 'gamepad_rumble') {
+        onGamepadRumble?.call(evt);
+      } else if (name == 'gamepad_gaming_status') {
+        _handleGamepadGamingStatus(evt);
       } else if (name == 'connection_ready' ||
           name == 'connection_route_changed') {
         parent.target?.connectionDiagnosticsModel.recordConnectionReady(evt);
@@ -1364,6 +1438,9 @@ class FfiModel with ChangeNotifier {
       }
       Map<String, dynamic> features = json.decode(evt['features']);
       _pi.features.privacyMode = features['privacy_mode'] == true;
+      _pi.features.gamepadInput.value = features['gamepad_input'] == true;
+      _pi.features.gamepadGamingMode.value = features['gamepad_gaming_mode'] == true;
+      if (!_pi.features.gamepadGamingMode.value) _clearGamepadGamingView();
       if (!isCache) {
         handleResolutions(peerId, evt["resolutions"]);
       }
@@ -4177,6 +4254,7 @@ class FFI {
       () async {
         if (message is EventToUI_Event) {
           if (message.field0 == "close") {
+            ffiModel._clearGamepadGamingView();
             closed = true;
             debugPrint('Exit session event loop');
             return;
@@ -4414,6 +4492,8 @@ class Resolution {
 
 class Features {
   bool privacyMode = false;
+  final gamepadInput = false.obs;
+  final gamepadGamingMode = false.obs;
 }
 
 const kInvalidDisplayIndex = -1;

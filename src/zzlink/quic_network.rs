@@ -19,6 +19,54 @@ impl std::error::Error for NetworkChanged {}
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct NetworkEpoch(String);
 
+// The desktop ICE stack already obtains local interfaces using the OS
+// (GetAdaptersAddresses/getifaddrs), not STUN, DNS, ARP or a network probe.
+// This deliberately describes candidate scope only, NOT the current route
+// or NAT identity. It can advance a previously authorized retry; it must
+// never close a healthy established connection or change socket binding.
+#[cfg(any(target_os="windows",target_os="macos",test))]
+fn local_scope_epoch(
+    addresses:impl IntoIterator<Item=(String,std::net::IpAddr)>
+)->Option<NetworkEpoch>{
+    use sha2::{Digest,Sha256};
+    let mut candidates=addresses.into_iter().filter(|(_,ip)|{
+        !ip.is_unspecified()&&!ip.is_loopback()&&!ip.is_multicast()&&match ip{
+            std::net::IpAddr::V4(v4)=>!v4.is_link_local()&&!v4.is_broadcast(),
+            std::net::IpAddr::V6(v6)=>(v6.segments()[0]&0xffc0)!=0xfe80&&v6.to_ipv4_mapped().is_none(),
+        }
+    }).take(129).collect::<Vec<_>>();
+    if candidates.is_empty()||candidates.len()>128{return None;}
+    candidates.sort_unstable();
+    candidates.dedup();
+    let mut hash=Sha256::new();hash.update(b"ZZLink/local-scope/v1");
+    for (name,ip) in candidates{
+        if name.len()>256{return None;}
+        hash.update((name.len() as u16).to_be_bytes());hash.update(name.as_bytes());
+        match ip{
+            std::net::IpAddr::V4(v4)=>{hash.update([4]);hash.update(v4.octets());}
+            std::net::IpAddr::V6(v6)=>{hash.update([6]);hash.update(v6.octets());}
+        }
+    }
+    Some(NetworkEpoch(format!("{:x}",hash.finalize())))
+}
+
+#[cfg(any(target_os="windows",target_os="macos"))]
+pub(super) async fn desktop_scheduler_epoch()->Option<NetworkEpoch>{
+    // At most one potentially blocking OS enumeration across all owners.
+    // A timeout cannot accumulate detached workers; the permit moves into
+    // the blocking task and is retained until the actual call returns.
+    lazy_static::lazy_static!{
+        static ref ENUMERATION:std::sync::Arc<tokio::sync::Semaphore> =
+            std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+    }
+    let permit=ENUMERATION.clone().acquire_owned().await.ok()?;
+    tokio::task::spawn_blocking(move||{
+        let _permit=permit;
+        let interfaces=hbb_common::webrtc::zzlink_ice_util::ifaces::ifaces().ok()?;
+        local_scope_epoch(interfaces.into_iter().filter_map(|i|i.addr.map(|a|(i.name,a.ip()))))
+    }).await.ok()?
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct NetworkPin {
     #[cfg(target_os = "android")]
@@ -175,13 +223,13 @@ impl NetworkPin {
         true
     }
     #[cfg(target_os = "android")]
-    async fn established_observation(&self) -> EpochObservation {
+    async fn established_observation(&self,pending:&mut Option<tokio::task::JoinHandle<ResultType<String>>>) -> EpochObservation {
         let Some(expected)=self.snapshot.as_ref() else{return EpochObservation::Same;};
-        let result=tokio::task::spawn_blocking(||{
+        let result=bounded_observation(pending,||tokio::task::spawn_blocking(||{
             scrap::android::ffi::quic_network_request("snapshot")
-        }).await;
+        })).await;
         match result{
-            Ok(Ok(s)) if parse_snapshot(&s).is_ok()=>if &s==expected{
+            Some(Ok(s)) if parse_snapshot(&s).is_ok()=>if &s==expected{
                 EpochObservation::Same
             }else{EpochObservation::Changed},
             _=>EpochObservation::Unavailable,
@@ -196,6 +244,7 @@ impl NetworkPin {
                 let mut tick = tokio::time::interval(Duration::from_secs(1));
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 let mut guard=EstablishedEpochGuard::default();
+                let mut pending=None;
                 loop {
                     tokio::select! {
                         _=conn.closed()=>break,
@@ -204,7 +253,7 @@ impl NetworkPin {
                             // proof of a different active network. New paths
                             // still require strict current(); only an existing
                             // socket gets one bounded grace observation.
-                            let observation=pin.established_observation().await;
+                            let observation=pin.established_observation(&mut pending).await;
                             if guard.should_close(observation){
                                 hbb_common::log::info!("ZZLink QUIC: Android network epoch changed or repeatedly unavailable; candidate closed");
                                 conn.close(0u32.into(),b"network epoch changed");break;
@@ -359,6 +408,22 @@ fn parse_scope_links(text: &str) -> ResultType<Vec<(SocketAddr, SocketAddr)>> {
     Ok(addrs)
 }
 
+// A JNI/network properties lookup must not block Wi-Fi/5G revalidation
+// forever. Reuse the same outstanding task after a timeout; never start
+// another worker per lane until it completes. Existing one-observation
+// grace and known-change / second-unavailable closure remain unchanged.
+#[cfg(any(target_os="android",test))]
+async fn bounded_observation<T>(
+    pending:&mut Option<tokio::task::JoinHandle<T>>,
+    start:impl FnOnce()->tokio::task::JoinHandle<T>,
+)->Option<T>{
+    let worker=pending.get_or_insert_with(start);
+    match tokio::time::timeout(Duration::from_millis(750),worker).await{
+        Ok(result)=>{*pending=None;result.ok()}
+        Err(_)=>None,
+    }
+}
+
 // Local-only bounded observation policy; never permits a new candidate or
 // a different verified network. A valid mismatching epoch closes immediately.
 #[cfg(any(target_os = "android", test))]
@@ -395,6 +460,37 @@ fn parse_snapshot(s: &str) -> ResultType<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(start_paused=true)]
+    async fn stalled_epoch_worker_is_bounded_and_not_duplicated(){
+        let mut pending=None;
+        let mut starts=0;
+        let t=tokio::time::Instant::now();
+        let first=bounded_observation(&mut pending,||{starts+=1;tokio::spawn(async{
+            tokio::time::sleep(Duration::from_secs(5)).await;7
+        })}).await;
+        assert_eq!(first,None);
+        assert_eq!(starts,1);
+        assert!(t.elapsed()<=Duration::from_millis(760));
+        let mut guard=EstablishedEpochGuard::default();
+        assert!(!guard.should_close(EpochObservation::Unavailable));
+        let next=bounded_observation(&mut pending,||{starts+=1;tokio::spawn(async{8})}).await;
+        assert_eq!(next,None);
+        assert_eq!(starts,1);
+        assert!(guard.should_close(EpochObservation::Unavailable));
+        // In production closing drops the monitor. No further attempt is
+        // launched. Explicit abort here prevents a test worker from lingering.
+        pending.take().unwrap().abort();
+    }
+    #[test]
+    fn local_scope_epoch_filters_noise_and_is_order_independent(){
+        let entries=|pairs:&[(&str,&str)]|pairs.iter().map(|(name,ip)|(name.to_string(),ip.parse().unwrap())).collect::<Vec<_>>();
+        let a=local_scope_epoch(entries(&[("wifi","192.168.1.4"),("wifi","2001:4860::1")])).unwrap();
+        let b=local_scope_epoch(entries(&[("wifi","2001:4860::1"),("loop","127.0.0.1"),("wifi","192.168.1.4"),("wifi","192.168.1.4"),("wifi","fe80::1")])).unwrap();
+        assert!(a==b);
+        assert!(a!=local_scope_epoch(entries(&[("ethernet","192.168.1.4"),("wifi","2001:4860::1")])).unwrap());
+        assert!(local_scope_epoch(entries(&[("loop","127.0.0.1"),("link","fe80::1")])).is_none());
+        assert!(local_scope_epoch((0..129).map(|i|(format!("iface{}",i),"192.168.1.4".parse().unwrap()))).is_none());
+    }
     #[test]
     fn scoped_link_snapshot_validates_family_prefix_and_invalid_sources() {
         let links = parse_scope_links("L|192.168.1.4/24,2001:4860::1/64,192.168.1.4/24").unwrap();

@@ -24,6 +24,8 @@ import '../widgets/remote_toolbar.dart';
 import '../widgets/kb_layout_type_chooser.dart';
 import '../widgets/tabbar_widget.dart';
 import 'macos_full_screen_focus_recovery.dart';
+import 'gamepad_focus_lease.dart';
+import '../../common/gamepad_session.dart';
 
 import 'package:zzdesk/native/custom_cursor.dart'
     if (dart.library.html) 'package:zzdesk/web/custom_cursor.dart';
@@ -90,6 +92,14 @@ class _RemotePageState extends State<RemotePage>
         WidgetsBindingObserver,
         TickerProviderStateMixin {
   Timer? _timer;
+  // Explicit local, per-page opt-in. Do not inherit a previous session's focus.
+  final _gamepadRequested = false.obs;
+  GamepadForwardingSession? _gamepadPublisher;
+  Timer? _gamepadHeartbeat;
+  StreamSubscription<DesktopTabState>? _gamepadTabSubscription;
+  StreamSubscription<bool>? _gamepadOverlaySubscription;
+  bool _gamepadMinimized = false;
+  bool _gamepadLifecycleResumed = true;
   String keyboardMode = "legacy";
   bool _isWindowBlur = false;
   // Known macOS remote-input trade-offs (kept simple intentionally):
@@ -221,6 +231,26 @@ class _RemotePageState extends State<RemotePage>
     // }
 
     _blockableOverlayState.applyFfi(_ffi);
+    if (isWindows || isMacOS) {
+      _gamepadLifecycleResumed = !isMacOS ||
+          SchedulerBinding.instance.lifecycleState == null ||
+          SchedulerBinding.instance.lifecycleState == AppLifecycleState.resumed;
+      _gamepadPublisher = GamepadForwardingSession(
+        publishFocus: (active) => bind.sessionPeerOption(
+            sessionId: sessionId,
+            name: '__gamepad-focus-lease-v1',
+            value: active ? 'Y' : 'N'),
+        publishState: (hex) => bind.sessionPeerOption(
+            sessionId: sessionId, name: '__gamepad-state-v1', value: hex),
+        platform: isMacOS ? const GamepadPlatformApi() : null,
+        stillFocused: _gamepadFocusAllowed,
+      );
+      _ffi.ffiModel.onGamepadRumble = _gamepadPublisher!.handleRumble;
+      _rawKeyFocusNode.addListener(_syncGamepadFocus);
+      _gamepadTabSubscription =
+          widget.tabController?.state.listen((_) => _syncGamepadFocus());
+      _watchGamepadOverlay();
+    }
     // Call onSelected in post frame callback, since we cannot guarantee that the callback will not call setState.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       widget.tabController?.onSelected?.call(widget.id);
@@ -277,6 +307,54 @@ class _RemotePageState extends State<RemotePage>
   void _cancelPointerLockCenterDebounceTimer() {
     _pointerLockCenterDebounceTimer?.cancel();
     _pointerLockCenterDebounceTimer = null;
+  }
+
+  void _watchGamepadOverlay() {
+    if (!(isWindows || isMacOS)) return;
+    _gamepadOverlaySubscription?.cancel();
+    _gamepadOverlaySubscription =
+        _blockableOverlayState.middleBlocked.listen((_) => _syncGamepadFocus());
+  }
+
+  void _syncGamepadFocus() {
+    _gamepadPublisher?.update(_gamepadFocusAllowed());
+  }
+
+  bool _gamepadFocusAllowed() {
+    if (!mounted) return false;
+    return gamepadFocusAllowed(
+      requested: _gamepadRequested.value,
+      windowFocused: stateGlobal.isFocused.value &&
+          !_isWindowBlur &&
+          _gamepadLifecycleResumed,
+      minimized: _gamepadMinimized,
+      selectedTab: _isSelectedTab,
+      overlayBlocked: _blockableOverlayState.middleBlocked.value ||
+          _ffi.dialogManager.hasOpenDialog,
+      canvasFocused: _rawKeyFocusNode.hasPrimaryFocus,
+      peerReady: mounted &&
+          _ffi.ffiModel.pi.isSet.value &&
+          !_ffi.ffiModel.waitForFirstImage.value &&
+          _ffi.ffiModel.pi.features.gamepadInput.value &&
+          _ffi.ffiModel.pi.platform == kPeerPlatformWindows,
+      keyboardAllowed: _ffi.inputModel.keyboardPerm,
+      viewOnly: _ffi.inputModel.isViewOnly,
+    );
+  }
+
+  void _toggleGamepad() {
+    if (!(isWindows || isMacOS) || !mounted) return;
+    _gamepadRequested.value = !_gamepadRequested.value;
+    _gamepadHeartbeat?.cancel();
+    _gamepadHeartbeat = null;
+    if (_gamepadRequested.value) {
+      // Toggling from a local toolbar isn't an active remote canvas. Require a
+      // fresh remote image focus and never auto-send local toolbar input.
+      _rawKeyFocusNode.unfocus();
+      _gamepadHeartbeat = Timer.periodic(
+          const Duration(milliseconds: 100), (_) => _syncGamepadFocus());
+    }
+    _syncGamepadFocus();
   }
 
   bool get _isSelectedTab {
@@ -460,6 +538,12 @@ class _RemotePageState extends State<RemotePage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
+    if (isMacOS) {
+      _gamepadLifecycleResumed = state == AppLifecycleState.resumed;
+      if (!_gamepadLifecycleResumed) {
+        _gamepadPublisher?.update(false);
+      }
+    }
     if (!isMacOS || _macOSLifecycleState == state) return;
     _macOSLifecycleState = state;
     if (state == AppLifecycleState.resumed) {
@@ -483,6 +567,7 @@ class _RemotePageState extends State<RemotePage>
   @override
   void onWindowBlur() {
     super.onWindowBlur();
+    _gamepadPublisher?.update(false);
     // On windows, we use `focus` way to handle keyboard better.
     // Now on Linux, there's some rdev issues which will break the input.
     // We disable the `focus` way for Linux temporarily.
@@ -525,6 +610,8 @@ class _RemotePageState extends State<RemotePage>
     }
     if (isMacOS) stateGlobal.getInputSource(force: true);
     stateGlobal.isFocused.value = true;
+    _gamepadMinimized = false;
+    _syncGamepadFocus();
 
     // Normal macOS windows wait for PointerEnter or PointerDown. A focused
     // fullscreen Space queues delayed recovery; if this window blurs again, the
@@ -623,6 +710,8 @@ class _RemotePageState extends State<RemotePage>
   @override
   void onWindowMinimize() {
     super.onWindowMinimize();
+    _gamepadMinimized = true;
+    _gamepadPublisher?.update(false);
     WakelockManager.disable(_uniqueKey);
     if (isMacOS) {
       _macOSFullScreenFocusRecovery.cancel();
@@ -658,6 +747,14 @@ class _RemotePageState extends State<RemotePage>
   @override
   Future<void> dispose() async {
     final closeSession = closeSessionOnDispose.remove(widget.id) ?? true;
+    _gamepadHeartbeat?.cancel();
+    _gamepadTabSubscription?.cancel();
+    _gamepadOverlaySubscription?.cancel();
+    _rawKeyFocusNode.removeListener(_syncGamepadFocus);
+    _gamepadPublisher?.close();
+    _gamepadPublisher = null;
+    _ffi.ffiModel.onGamepadRumble = null;
+    _ffi.ffiModel.releaseGamepadGamingMode();
 
     // https://github.com/flutter/flutter/issues/64935
     if (isMacOS) {
@@ -734,6 +831,8 @@ class _RemotePageState extends State<RemotePage>
             }
           },
           setRemoteState: setState,
+          gamepadRequested: _gamepadRequested,
+          onGamepadToggle: _toggleGamepad,
         );
 
     bodyWidget() {
@@ -820,6 +919,7 @@ class _RemotePageState extends State<RemotePage>
             // Recreate the block state to refresh the state.
             _blockableOverlayState = BlockableOverlayState();
             _blockableOverlayState.applyFfi(_ffi);
+            _watchGamepadOverlay();
           }
           // Block the whole `bodyWidget()` when dialog shows.
           return BlockableOverlay(
