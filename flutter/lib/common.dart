@@ -1852,6 +1852,9 @@ bool option2bool(String option, String value) {
 }
 
 String bool2option(String option, bool b) {
+  // Empty means the legacy ZZLink preferences have not yet migrated. An
+  // explicit OFF must survive reloads and must never revive old opt-ins.
+  if (option == kOptionAllowZzlinkAll) return b ? 'Y' : 'N';
   String res;
   if (option.startsWith('enable-') &&
       option != kOptionEnableUdpPunch &&

@@ -1154,6 +1154,22 @@ async fn handle(data: Data, stream: &mut Connection) {
                         }
                     }
                     return;
+                } else if name == keys::OPTION_ALLOW_ZZLINK_ALL {
+                    // A local authorized settings write owns exactly one key.
+                    match crate::zzlink::preferences::set_host_option(value.clone()) {
+                        Ok(()) => {
+                            allow_err!(stream.send(&Data::Config((name, Some(value)))).await);
+                        }
+                        Err(error) => {
+                            allow_err!(stream.send(&Data::SecurityConfigError(error.to_string())).await);
+                        }
+                    }
+                    return;
+                } else if name == crate::zzlink::preferences::MIGRATE_IPC_KEY {
+                    if value == "Y" {
+                        crate::zzlink::preferences::migrate_host_legacy(true);
+                    }
+                    return;
                 } else if name == "enable-webrtc-listener" {
                     // Mirror only the explicitly requested UI setting. No other
                     // option map or authentication settings are modified.
@@ -2092,6 +2108,44 @@ pub async fn set_default_server_override(input: String) -> ResultType<()> {
     }
 }
 
+/// The canonical suite write is acknowledged by the active desktop host.
+/// Only an unequivocally portable instance may fall back to local config.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[tokio::main(flavor = "current_thread")]
+pub(crate) async fn set_zzlink_suite_option(value: String) -> ResultType<()> {
+    if crate::zzlink::preferences::is_fixed() || !matches!(value.as_str(), "Y" | "N") {
+        bail!("ZZLink preference is fixed or invalid");
+    }
+    let mut connection = match connect(1000, "").await {
+        Ok(c) => c,
+        Err(error) if can_use_local_default_server(&error) => {
+            return crate::zzlink::preferences::set_host_option(value);
+        }
+        Err(error) => return Err(error),
+    };
+    let key = keys::OPTION_ALLOW_ZZLINK_ALL;
+    let request = Data::Config((key.to_owned(), Some(value.clone())));
+    #[cfg(target_os = "macos")]
+    {
+        if unsafe { hbb_common::libc::geteuid() } != 0 && crate::platform::is_installed() {
+            connection.send_after_main_listener_ready(&request, 1000).await?;
+        } else {
+            connection.send(&request).await?;
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    connection.send(&request).await?;
+    match connection.next_timeout(1000).await? {
+        Some(Data::Config((name, Some(ack)))) if name == key && ack == value => {
+            // The local copy is only a cache of this acknowledged host preference.
+            Config::set_option(key.to_owned(), ack);
+            Ok(())
+        }
+        Some(Data::SecurityConfigError(error)) => bail!(error),
+        _ => bail!("Host did not acknowledge the ZZLink preference"),
+    }
+}
+
 pub fn update_temporary_password() -> ResultType<()> {
     set_config("temporary-password", "".to_owned())
 }
@@ -2399,9 +2453,16 @@ pub async fn set_options(mut value: HashMap<String, String>) -> ResultType<()> {
             _ if affected => bail!("The host did not confirm the configuration update"),
             _ => {}
         }
-        cache_ipc_options(value);
+        // The host preserves its suite preference on a whole-map write.
+        // Do not overwrite our acknowledged single-key cache with the stale
+        // map that the host intentionally ignored.
+        if crate::trusted_devices::config::uses_windows_host_profile() {
+            Config::set_options_preserving_keys(value, keys::IPC_OPTIONS_WRITE_PRESERVED_KEYS);
+        } else {
+            Config::set_options_preserving_keys(value, &[keys::OPTION_ALLOW_ZZLINK_ALL]);
+        }
     } else {
-        Config::set_options_preserving_keys(value, keys::IPC_PRESERVED_KEYS);
+        Config::set_options_preserving_keys(value, keys::IPC_OPTIONS_WRITE_PRESERVED_KEYS);
     }
     Ok(())
 }

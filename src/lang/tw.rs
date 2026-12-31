@@ -1,6 +1,10 @@
 lazy_static::lazy_static! {
 pub static ref T: std::collections::HashMap<&'static str, &'static str> =
     [
+        ("Enable ZZLink", "啟用 ZZLink"),
+        ("ZZLink unified switch tip", "統一開啟智慧直連調度、獨立 QUIC、多串流最佳化和弱網快速回應（以裝置能力及網路、權限為準）。WebRTC 與其原中繼轉直連獨立設定。新連線依此設定，已連線會在可用時安全回退。 iOS 僅支援主控端。"),
+        ("ZZLink legacy handover tip", "僅控制原有 WebRTC 中繼轉直連，ZZLink 的獨立 QUIC 無需開啟此項。"),
+        ("Failed to save ZZLink preference", "儲存 ZZLink 設定失敗"),
         ("Clipboard synchronization may also copy this report to the connected device if enabled.", "如果已開啟剪貼簿同步，複製的報告也可能同步到已連線的遠端裝置。"),
         ("Status", "狀態"),
         ("Your Desktop", "您的桌面"),

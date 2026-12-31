@@ -231,7 +231,7 @@ pub(super) fn change<T>(affected: bool, apply: impl FnOnce() -> ResultType<T>) -
 
 pub fn set_options(options: HashMap<String, String>) -> ResultType<()> {
     policy::change_options(effective_options(options.clone()), || {
-        Config::set_options_preserving_keys(options, keys::IPC_PRESERVED_KEYS);
+        Config::set_options_preserving_keys(options, keys::IPC_OPTIONS_WRITE_PRESERVED_KEYS);
         Ok(())
     })
 }

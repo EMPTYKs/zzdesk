@@ -223,6 +223,9 @@ pub fn use_texture_render() -> bool {
 
 #[inline]
 pub fn is_option_fixed(key: &str) -> bool {
+    if key == keys::OPTION_ALLOW_ZZLINK_ALL {
+        return crate::zzlink::preferences::is_fixed();
+    }
     config::OVERWRITE_DISPLAY_SETTINGS
         .read()
         .unwrap()
@@ -518,7 +521,17 @@ pub fn set_options(m: HashMap<String, String>) {
     hbb_common::allow_err!(try_set_options(m));
 }
 
-pub fn try_set_options(m: HashMap<String, String>) -> hbb_common::ResultType<()> {
+pub fn try_set_options(mut m: HashMap<String, String>) -> hbb_common::ResultType<()> {
+    // Whole-map settings updates do not own the suite preference. Retain
+    // the current mirror here as well as at the authoritative host.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let current = OPTIONS.lock().unwrap();
+        match current.get(keys::OPTION_ALLOW_ZZLINK_ALL) {
+            Some(v) => { m.insert(keys::OPTION_ALLOW_ZZLINK_ALL.to_owned(), v.clone()); }
+            None => { m.remove(keys::OPTION_ALLOW_ZZLINK_ALL); }
+        }
+    }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         if !crate::trusted_devices::config::changes_authentication(&m) {
@@ -552,8 +565,28 @@ pub fn set_auth_option(key: String, value: String) -> hbb_common::ResultType<()>
     try_set_options(options)
 }
 
+/// Single acknowledged device-wide preference. Do not write a legacy key
+/// and do not let a stale cached options map become authoritative.
+pub(crate) fn set_zzlink_suite_option(value: String) -> hbb_common::ResultType<()> {
+    if !matches!(value.as_str(), "Y" | "N") || crate::zzlink::preferences::is_fixed() {
+        hbb_common::bail!("ZZLink preference is fixed or invalid");
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        ipc::set_zzlink_suite_option(value.clone())?;
+        OPTIONS.lock().unwrap().insert(keys::OPTION_ALLOW_ZZLINK_ALL.to_owned(), value);
+        return Ok(());
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    crate::zzlink::preferences::set_host_option(value)
+}
+
 #[inline]
 pub fn set_option(key: String, value: String) {
+    if key == keys::OPTION_ALLOW_ZZLINK_ALL {
+        hbb_common::allow_err!(set_zzlink_suite_option(value));
+        return;
+    }
     if key == "2fa"
         || key == keys::OPTION_ENABLE_TRUSTED_DEVICES
         || key == keys::OPTION_TRUSTED_DEVICE_EXPIRATION
@@ -1456,6 +1489,7 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
     loop {
         if let Ok(mut c) = ipc::connect(1000, "").await {
             let mut timer = crate::zzdesk_interval(time::interval(time::Duration::from_secs(1)));
+            let mut zzlink_migration_sent = false;
             loop {
                 tokio::select! {
                     res = c.next() => {
@@ -1473,8 +1507,20 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                                 UI_STATUS.lock().unwrap().mouse_time = v;
                             }
                             Ok(Some(ipc::Data::Options(Some(v)))) => {
+                                // The old scheduler opt-in was stored in the local UI profile,
+                                // unlike the other three host settings. Seed the host only if
+                                // its canonical switch has not been set. The host rechecks
+                                // under its own lock and will never overwrite explicit OFF.
+                                let migrate = !zzlink_migration_sent
+                                    && crate::zzlink::preferences::needs_local_migration(&v);
                                 *OPTIONS.lock().unwrap() = v;
                                 *OPTION_SYNCED.lock().unwrap() = true;
+                                if migrate {
+                                    zzlink_migration_sent = c.send(&ipc::Data::Config((
+                                        crate::zzlink::preferences::MIGRATE_IPC_KEY.to_owned(),
+                                        Some("Y".to_owned()),
+                                    ))).await.is_ok();
+                                }
                             }
                             Ok(Some(ipc::Data::Config((name, Some(value))))) => {
                                 if name == "id" {

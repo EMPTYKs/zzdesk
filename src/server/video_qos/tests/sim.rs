@@ -342,6 +342,7 @@ pub fn run_with_profile(sc: &Scenario, responsive: bool) -> Report {
     let mut qos = super::smoke::session(sc.limit, sc.quality);
     qos.abr_config = sc.abr;
     qos.responsive_qos = responsive;
+    qos.responsive_policy_override = Some(true);
     if sc.abr {
         qos.new_display("sim".to_owned());
         qos.set_support_changing_quality("sim", true);

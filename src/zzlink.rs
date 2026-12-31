@@ -16,8 +16,12 @@ pub(crate) use quic_candidate::appflow_v4::session::{OwnerFlow,OwnerContext,wire
 const MIXED_DEADLINE: Duration = Duration::from_secs(12);
 const MAX_GRACE: Duration = Duration::from_secs(10);
 
+mod suite_policy;
+pub(crate) mod preferences;
+pub(crate) use preferences::suite_enabled;
+
 pub(crate) fn enabled() -> bool {
-    crate::get_local_option(base::config::keys::OPTION_ALLOW_ZZLINK) == "Y"
+    preferences::controller_feature_enabled(preferences::Feature::Scheduler)
 }
 
 mod native_udp;

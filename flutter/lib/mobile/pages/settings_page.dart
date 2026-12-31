@@ -731,70 +731,37 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     final disabledSettings = bind.isDisableSettings();
     final hideSecuritySettings =
         bind.mainGetBuildinOption(key: kOptionHideSecuritySetting) == 'Y';
-    // Preserve the original controlled-host security visibility for QoS and
-    // outgoing/local visibility for the other native options.
+    // The native core exposes one canonical suite option. Role, build
+    // capability and security visibility only govern whether it is shown.
     final zzlinkTiles = <AbstractSettingsTile>[
-      if (!incomingOnly &&
-          (_enableUdpPunch ||
-              _enableIpv6Punch ||
-              (_enableWebrtc && _enableTcpPunch)))
-        SettingsTile.switchTile(
-          title: Text(translate(zzlinkSchedulerLabel)),
-          initialValue: mainGetLocalBoolOptionSync(kOptionAllowZzlink),
-          onToggle: isOptionFixed(kOptionAllowZzlink)
-              ? null
-              : (v) async {
-                  await mainSetLocalBoolOption(kOptionAllowZzlink, v);
-                  if (mounted) setState(() {});
-                },
-        ),
-      if (!incomingOnly &&
-          bind.mainGetBuildinOption(key: 'zzlink-quic-build-capability') == 'Y' &&
-          mainGetBoolOptionSync(kOptionAllowZzlinkMigration))
-        SettingsTile.switchTile(
-          title: Text(translate('QUIC direct (experimental)')),
-          initialValue: mainGetBoolOptionSync(kOptionAllowZzlinkQuic),
-          onToggle: isOptionFixed(kOptionAllowZzlinkQuic)
-              ? null
-              : (v) async {
-                  await mainSetBoolOption(kOptionAllowZzlinkQuic, v);
-                  if (mounted) setState(() {});
-                },
-        ),
-      if (!incomingOnly &&
-          canShowZzlinkAppflow(
-            nativeCapability: bind.mainGetBuildinOption(
-                key: 'zzlink-appflow-build-capability'),
-            migration: mainGetBoolOptionSync(kOptionAllowZzlinkMigration),
-            quic: mainGetBoolOptionSync(kOptionAllowZzlinkQuic),
-          ))
-        SettingsTile.switchTile(
-          title: Text(translate(zzlinkAppflowLabel)),
-          initialValue: mainGetBoolOptionSync(kOptionAllowZzlinkAppflow),
-          onToggle: isOptionFixed(kOptionAllowZzlinkAppflow)
-              ? null
-              : (v) async {
-                  await mainSetBoolOption(kOptionAllowZzlinkAppflow, v);
-                  if (mounted) setState(() {});
-                },
-        ),
-      if (isAndroid && !disabledSettings && !outgoingOnly && !hideSecuritySettings)
+      if (canShowZzlinkSuite(
+        nativeCapability:
+            bind.mainGetBuildinOption(key: 'zzlink-suite-build-capability'),
+        native: !isWeb,
+        settingsDisabled: disabledSettings,
+        incomingOnly: incomingOnly,
+        outgoingOnly: outgoingOnly,
+        hostSettingsVisible: isAndroid && !hideSecuritySettings,
+      ))
         SettingsTile.switchTile(
           title: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(translate('Responsive weak-network mode (Experimental)')),
-              Text(
-                translate('Responsive weak-network mode tip'),
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
+              Text(translate(zzlinkSuiteLabel)),
+              Text(translate(zzlinkSuiteTip),
+                  style: Theme.of(context).textTheme.bodySmall),
             ],
           ),
-          initialValue: mainGetBoolOptionSync(kOptionAllowZzlinkResponsiveQos),
-          onToggle: isOptionFixed(kOptionAllowZzlinkResponsiveQos)
+          initialValue: mainGetBoolOptionSync(kOptionAllowZzlinkAll),
+          onToggle: isOptionFixed(kOptionAllowZzlinkAll)
               ? null
               : (v) async {
-                  await mainSetBoolOption(kOptionAllowZzlinkResponsiveQos, v);
+                  try {
+                    await mainSetBoolOption(kOptionAllowZzlinkAll, v);
+                  } catch (error) {
+                    debugPrint('ZZLink setting: $error');
+                    showToast(translate(zzlinkSaveFailedLabel));
+                  }
                   if (mounted) setState(() {});
                 },
         ),
@@ -945,7 +912,14 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                   (_enableWebrtc ||
                       bind.mainGetBuildinOption(key: 'zzlink-quic-build-capability') == 'Y'))
                 SettingsTile.switchTile(
-                  title: Text(translate('Relay to direct handover (experimental)')),
+                  title: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(translate('Relay to direct handover (experimental)')),
+                      Text(translate(zzlinkLegacyHandoverTip),
+                          style: Theme.of(context).textTheme.bodySmall),
+                    ],
+                  ),
                   initialValue: mainGetBoolOptionSync(kOptionAllowZzlinkMigration),
                   onToggle: isOptionFixed(kOptionAllowZzlinkMigration)
                       ? null

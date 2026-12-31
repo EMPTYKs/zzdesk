@@ -2105,7 +2105,7 @@ impl Client {
         if !eligible && !direct && !conn.is_webrtc() {
             log::info!("ZZLink Android eligibility: migration={} quic_requested={} quic_compiled={} webrtc_requested={} owner_available={} normal_session={} token_present={} direct_only={} policy_relay={} proxy={} switch_code_present={} other_server={}",
                 crate::zzlink::bootstrap::production_available(),
-                crate::ui_interface::get_option(base::config::keys::OPTION_ALLOW_ZZLINK_QUIC_EXPERIMENTAL)=="Y",
+                crate::zzlink::preferences::controller_feature_enabled(crate::zzlink::preferences::Feature::Quic),
                 cfg!(feature="zzlink-quic-experimental"),
                 crate::get_webrtc_requested(),
                 crate::zzlink::bootstrap::controller_owner_available(),

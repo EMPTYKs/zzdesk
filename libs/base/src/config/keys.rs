@@ -70,6 +70,8 @@ pub const OPTION_WINDOWS_SERVICE_VIDEO_SAVE_DIRECTORY: &str =
     "windows-service-video-save-directory";
 pub const OPTION_VIDEO_SAVE_DIRECTORY: &str = "video-save-directory";
 pub const OPTION_ENABLE_ABR: &str = "enable-abr";
+// Canonical device-wide ZZLink preference. Legacy keys below remain migration/policy inputs.
+pub const OPTION_ALLOW_ZZLINK_ALL: &str = "allow-zzlink-all";
 pub const OPTION_ALLOW_ZZLINK_RESPONSIVE_QOS: &str = "allow-zzlink-responsive-qos";
 pub const OPTION_ALLOW_ZZLINK_MIGRATION: &str = "allow-zzlink-migration";
 pub const OPTION_ALLOW_ZZLINK_QUIC_EXPERIMENTAL: &str = "allow-zzlink-quic-experimental";
@@ -211,6 +213,10 @@ pub const OPTION_DISABLE_DISCOVERY_PANEL: &str = "disable-discovery-panel";
 pub const OPTION_PRE_ELEVATE_SERVICE: &str = "pre-elevate-service";
 
 pub const IPC_PRESERVED_KEYS: &[&str] = &[OPTION_REG_RECOVERY];
+// A dedicated, acknowledged write owns the suite preference. Do not let a
+// stale whole-map UI/settings write accidentally resurrect a legacy opt-in.
+pub const IPC_OPTIONS_WRITE_PRESERVED_KEYS: &[&str] =
+    &[OPTION_REG_RECOVERY, OPTION_ALLOW_ZZLINK_ALL];
 
 // DEFAULT_DISPLAY_SETTINGS, OVERWRITE_DISPLAY_SETTINGS
 pub const KEYS_DISPLAY_SETTINGS: &[&str] = &[
@@ -329,6 +335,7 @@ pub const KEYS_SETTINGS: &[&str] = &[
     OPTION_ALLOW_AUTO_RECORD_INCOMING,
     OPTION_WINDOWS_SERVICE_VIDEO_SAVE_DIRECTORY,
     OPTION_ENABLE_ABR,
+    OPTION_ALLOW_ZZLINK_ALL,
     OPTION_ALLOW_ZZLINK_RESPONSIVE_QOS,
     OPTION_ALLOW_ZZLINK_MIGRATION,
     OPTION_ALLOW_ZZLINK_QUIC_EXPERIMENTAL,

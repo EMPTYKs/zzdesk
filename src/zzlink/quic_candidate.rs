@@ -82,11 +82,12 @@ fn fresh() -> Id {
         }
     }
 }
-pub(super) const OPTION: &str = base::config::keys::OPTION_ALLOW_ZZLINK_QUIC_EXPERIMENTAL;
+// Independent QUIC does not require or enable legacy WebRTC handover.
+// Existing transport admission/peer negotiation still applies separately.
 pub(crate) fn controller_enabled() -> bool {
-    super::bootstrap::production_available()
+    super::preferences::controller_feature_enabled(super::preferences::Feature::Quic)
+        && !hbb_common::config::is_incoming_only()
         && !hbb_common::config::Config::is_proxy()
-        && crate::ui_interface::get_option(OPTION) == "Y"
 }
 pub(crate) fn host_enabled() -> bool {
     #[cfg(target_os = "ios")]
@@ -95,18 +96,20 @@ pub(crate) fn host_enabled() -> bool {
     }
     #[cfg(not(target_os = "ios"))]
     {
-        hbb_common::config::Config::get_option(base::config::keys::OPTION_ALLOW_ZZLINK_MIGRATION)
-            == "Y"
+        super::preferences::host_feature_enabled(super::preferences::Feature::Quic)
+            && !hbb_common::config::is_outgoing_only()
             && !hbb_common::config::Config::is_proxy()
-            && hbb_common::config::Config::get_option(OPTION) == "Y"
     }
 }
-pub(super) const APPFLOW_OPTION:&str=base::config::keys::OPTION_ALLOW_ZZLINK_APPFLOW_EXPERIMENTAL;
 pub(super) fn appflow_controller_enabled()->bool{
-    controller_enabled()&&crate::ui_interface::get_option(APPFLOW_OPTION)=="Y"&&appflow_v4::session::capacity_available()
+    controller_enabled()
+        && super::preferences::controller_feature_enabled(super::preferences::Feature::Appflow)
+        && appflow_v4::session::capacity_available()
 }
 pub(super) fn appflow_host_enabled()->bool{
-    host_enabled()&&hbb_common::config::Config::get_option(APPFLOW_OPTION)=="Y"&&appflow_v4::session::capacity_available()
+    host_enabled()
+        && super::preferences::host_feature_enabled(super::preferences::Feature::Appflow)
+        && appflow_v4::session::capacity_available()
 }pub(crate) fn is_control(data: &[u8]) -> bool {
     #[cfg(feature="zzlink-ice-quic-experimental")]
     if ice_control_kind(data).is_some(){return true;}

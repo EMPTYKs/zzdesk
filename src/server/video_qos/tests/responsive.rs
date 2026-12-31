@@ -5,6 +5,7 @@ const DISPLAY: &str = "responsive-test";
 fn configured(enabled: bool) -> VideoQoS {
     let mut qos = stable_qos();
     qos.responsive_qos = enabled;
+    qos.responsive_policy_override = Some(true);
     qos.new_display(DISPLAY.to_owned());
     qos.set_support_changing_quality(DISPLAY, true);
     qos.store_bitrate(4000);

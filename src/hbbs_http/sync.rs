@@ -339,6 +339,8 @@ const BLOCKED_CONFIG_OPTIONS: &[&str] = &[
     keys::OPTION_WINDOWS_SERVICE_VIDEO_SAVE_DIRECTORY,
     "stop-service",
     "reg_recovery",
+    // The new device preference is exclusively controlled by its dedicated setting.
+    keys::OPTION_ALLOW_ZZLINK_ALL,
 ];
 
 fn filter_config_options(options: &mut HashMap<String, String>) {
@@ -394,10 +396,10 @@ async fn handle_config_options(
             }
         }
         // Authentication update failures must not block unrelated strategy options.
-        Config::set_options(non_auth_options);
+        Config::set_options_preserving_keys(non_auth_options, &[keys::OPTION_ALLOW_ZZLINK_ALL]);
         return crate::trusted_devices::config::update_options(options).await;
     }
-    Config::set_options(options);
+    Config::set_options_preserving_keys(options, &[keys::OPTION_ALLOW_ZZLINK_ALL]);
     Ok(())
 }
 

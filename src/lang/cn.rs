@@ -1,6 +1,10 @@
 lazy_static::lazy_static! {
 pub static ref T: std::collections::HashMap<&'static str, &'static str> =
     [
+        ("Enable ZZLink", "启用 ZZLink"),
+        ("ZZLink unified switch tip", "统一开启智能直连调度、独立 QUIC、多流优化和弱网快速响应（以设备能力及网络、权限为准）。WebRTC 与其原中继转直连独立设置。新连接按此配置，已连接会在可用时安全回退。 iOS 仅支持主控端。"),
+        ("ZZLink legacy handover tip", "仅控制原有 WebRTC 中继转直连，ZZLink 的独立 QUIC 无需开启此项。"),
+        ("Failed to save ZZLink preference", "保存 ZZLink 设置失败"),
         ("Connection diagnostics", "连接诊断"),
         ("Transport established", "传输链路已建立"),
         ("Selected transport", "实际传输协议"),

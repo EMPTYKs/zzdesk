@@ -99,6 +99,8 @@ const String kOptionWhitelist = "whitelist";
 const String kOptionIpBlacklist = "ip-blacklist";
 const String kOptionIdWhitelist = "id-whitelist";
 const String kOptionEnableAbr = "enable-abr";
+const String kOptionAllowZzlinkAll = "allow-zzlink-all";
+// Compatibility keys only; the visible ZZLink controls use the master key.
 const String kOptionAllowZzlinkResponsiveQos = "allow-zzlink-responsive-qos";
 const String kOptionAllowZzlinkMigration = "allow-zzlink-migration";
 const String kOptionAllowZzlinkQuic = "allow-zzlink-quic-experimental";

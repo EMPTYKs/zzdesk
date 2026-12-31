@@ -633,7 +633,7 @@ impl Connection<'_> {
             read_jobs: Vec::new(),
             timer: crate::zzdesk_interval(time::interval(SEC30)),
             file_timer: crate::zzdesk_interval(time::interval(SEC30)),
-            responsive_file_pacing: Config::get_option(keys::OPTION_ALLOW_ZZLINK_RESPONSIVE_QOS) == "Y",
+            responsive_file_pacing: crate::zzlink::preferences::host_feature_enabled(crate::zzlink::preferences::Feature::ResponsiveQos),
             file_transfer: None,
             view_camera: false,
             terminal: false,
@@ -5459,8 +5459,10 @@ impl Connection<'_> {
     /// session that might share this event loop with keyboard/mouse. Read QoS
     /// state before awaiting; do not hold the video controller mutex.
     async fn maybe_pace_file_payload(&mut self, bytes: usize) {
-        if !self.responsive_file_pacing {
-            return; // Default path avoids per-block QoS mutex acquisition.
+        if !self.responsive_file_pacing
+            || !crate::zzlink::preferences::host_feature_enabled(crate::zzlink::preferences::Feature::ResponsiveQos)
+        {
+            return; // No extra delay after a live master OFF; default avoids the QoS mutex.
         }
         if !self.authorized || self.file_transfer.is_none() {
             return;

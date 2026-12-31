@@ -1,6 +1,10 @@
 lazy_static::lazy_static! {
 pub static ref T: std::collections::HashMap<&'static str, &'static str> =
     [
+        ("Enable ZZLink", "Activar ZZLink"),
+        ("ZZLink unified switch tip", "Activa la planificación inteligente de conexión directa, QUIC independiente, flujos múltiples y la respuesta a redes deficientes, cuando estén permitidos y disponibles. WebRTC y su cambio de retransmisión a conexión directa son independientes. Se aplica a nuevas conexiones; las sesiones activas usan una alternativa segura si está disponible. iOS solo admite el rol de controlador."),
+        ("ZZLink legacy handover tip", "Solo controla el cambio existente de retransmisión WebRTC a conexión directa. El QUIC independiente de ZZLink no necesita este ajuste."),
+        ("Failed to save ZZLink preference", "No se pudo guardar el ajuste de ZZLink"),
         ("Status", "Estado"),
         ("Your Desktop", "Tu escritorio"),
         ("desk_tip", "Puedes acceder a tu escritorio con esta ID y contraseña."),

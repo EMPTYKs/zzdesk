@@ -1006,6 +1006,9 @@ pub fn main_get_http_status(url: String) -> Option<String> {
 }
 
 pub fn main_get_option(key: String) -> String {
+    if key == keys::OPTION_ALLOW_ZZLINK_ALL {
+        return crate::zzlink::preferences::option_value();
+    }
     if key == config::DEFAULT_SERVER_BUILTIN_OPTION {
         return config::RENDEZVOUS_SERVERS[0].to_owned();
     }
@@ -1028,6 +1031,9 @@ pub fn main_get_error() -> String {
 }
 
 pub fn main_set_option(key: String, value: String) -> hbb_common::anyhow::Result<()> {
+    if key == keys::OPTION_ALLOW_ZZLINK_ALL {
+        return crate::ui_interface::set_zzlink_suite_option(value);
+    }
     if key == config::DEFAULT_SERVER_BUILTIN_OPTION {
         hbb_common::bail!("Built-in server is read-only");
     }
@@ -2622,6 +2628,9 @@ pub fn main_get_hard_option(key: String) -> SyncReturn<String> {
 }
 
 pub fn main_get_buildin_option(key: String) -> SyncReturn<String> {
+    if key == "zzlink-suite-build-capability" {
+        return SyncReturn("Y".to_owned());
+    }
     // Build-time capability, not a saved option: a legacy package must not
     // show an experimental transport which it cannot execute.
     if key == "zzlink-quic-build-capability" {

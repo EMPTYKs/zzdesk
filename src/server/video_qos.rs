@@ -327,6 +327,8 @@ pub struct VideoQoS {
     adjust_ratio_instant: Instant,
     abr_config: bool,
     responsive_qos: bool,
+    #[cfg(test)]
+    responsive_policy_override: Option<bool>,
     first_reply_adjusts_ratio: bool, // false on Linux, where it can create vaapi twice
     #[cfg(test)]
     test_now: Option<Instant>,
@@ -344,6 +346,8 @@ impl Default for VideoQoS {
             abr_config: true,
             // Existing users retain the original QoS algorithm unless the host opts in.
             responsive_qos: false,
+            #[cfg(test)]
+            responsive_policy_override: None,
             first_reply_adjusts_ratio: !cfg!(target_os = "linux"),
             #[cfg(test)]
             test_now: None,
@@ -433,8 +437,21 @@ impl VideoQoS {
         };
         self.users.insert(id, user);
         self.abr_config = Config::get_option("enable-abr") != "N";
-        self.responsive_qos =
-            Config::get_option(base::config::keys::OPTION_ALLOW_ZZLINK_RESPONSIVE_QOS) == "Y";
+        self.responsive_qos = crate::zzlink::preferences::host_feature_enabled(
+            crate::zzlink::preferences::Feature::ResponsiveQos,
+        );
+    }
+
+    // Preserve negotiated/connection-start snapshot semantics when enabling,
+    // but immediately stop starting expedited QoS work after a live OFF.
+    fn responsive_enabled(&self) -> bool {
+        #[cfg(test)]
+        if let Some(policy) = self.responsive_policy_override {
+            return self.responsive_qos && policy;
+        }
+        self.responsive_qos && crate::zzlink::preferences::host_feature_enabled(
+            crate::zzlink::preferences::Feature::ResponsiveQos,
+        )
     }
 
     // Clean up user session
@@ -516,6 +533,7 @@ impl VideoQoS {
         let mut adjust_ratio = false;
         let mut reduce_bitrate = false;
         let mut responsive_growth = false;
+        let responsive = self.responsive_enabled();
         if let Some(user) = self.users.get_mut(&id) {
             let delay = delay.max(10);
             // The reply closes the outstanding probe, braked or not.
@@ -526,7 +544,7 @@ impl VideoQoS {
                 user.delay.rtt_calculator.update(delay);
             }
             user.delay.add_delay(delay);
-            if self.responsive_qos {
+            if responsive {
                 responsive_growth = user.delay.responsive_fresh_reply(delay, braked);
             }
             let mut avg_delay = user.delay.avg_delay();
@@ -640,6 +658,7 @@ impl VideoQoS {
     }
 
     pub fn user_delay_response_elapsed(&mut self, id: i32, elapsed: u128) {
+        let responsive = self.responsive_enabled();
         let Some(user) = self.users.get_mut(&id) else {
             return;
         };
@@ -647,7 +666,7 @@ impl VideoQoS {
             return;
         }
         user.delay.stall_ticks = user.delay.stall_ticks.saturating_add(1);
-        if self.responsive_qos {
+        if responsive {
             user.delay.responsive_previous_excess = None;
         }
         user.delay.add_delay(elapsed as u32);
@@ -776,7 +795,7 @@ impl VideoQoS {
     /// sustained stall. The normal 3s adjustment, ratio floor, quality cap,
     /// FPS algorithm and all disabled/default/non-VBR paths remain intact.
     fn maybe_expedite_bitrate(&mut self, id: i32) {
-        if !self.responsive_qos || !self.can_reduce_bitrate() {
+        if !self.responsive_enabled() || !self.can_reduce_bitrate() {
             return;
         }
         let since = self.since(self.adjust_ratio_instant);
@@ -811,7 +830,7 @@ impl VideoQoS {
     /// A single file block is at most 128 KiB; the added wait is bounded and
     /// proportional to bytes (not a global aggregate rate guarantee).
     pub(super) fn responsive_bulk_payload_pause(&self, bytes: usize) -> Duration {
-        if bytes == 0 || !self.responsive_qos || !self.abr_config || self.displays.is_empty() {
+        if bytes == 0 || !self.responsive_enabled() || !self.abr_config || self.displays.is_empty() {
             return Duration::ZERO;
         }
         let busy = self.users.values().any(|u| {
