@@ -186,6 +186,15 @@ jobs:
           p.write_text(text.replace(old,new))
           print("Simulator-only CoreAudio bindgen target normalized")
           PY
+          # All bindgen consumers using Cargo's default target (hwcodec and
+          # scrap included) must use the Clang spelling of the simulator
+          # triple. Bindgen 0.59.2 supports this per-target variable; leave
+          # host tooling and the release device pipeline untouched.
+          sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          test -d "$sdk"
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim="--target=arm64-apple-ios15.0-simulator -isysroot \"$sdk\""
+          printf '#include <TargetConditionals.h>\n#if !TARGET_OS_SIMULATOR || !defined(__aarch64__)\n#error Wrong target\n#endif\n' |
+            xcrun --sdk iphonesimulator clang --target=arm64-apple-ios15.0-simulator -isysroot "$sdk" -x c -fsyntax-only -
           bash .github/scripts/ci-ios-simulator-generated.sh native
           test -s target/aarch64-apple-ios-sim/release/liblibzzdesk.a
           xcrun otool -l target/aarch64-apple-ios-sim/release/liblibzzdesk.a | awk '
