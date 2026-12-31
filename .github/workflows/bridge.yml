@@ -119,6 +119,13 @@ jobs:
 
       - name: Run flutter rust bridge
         run: |
+          # Preserve the proven legacy tool installation above. SDL3's locked
+          # manifest uses Cargo resolver 3, so metadata/expand must use the
+          # same modern Cargo as the actual application builds.
+          rustup toolchain install 1.101.0 --profile minimal --component rustfmt
+          export RUSTUP_TOOLCHAIN=1.101.0
+          cargo --version
+          cargo metadata --locked --format-version 1 --no-deps > /tmp/zzdesk-bridge-metadata.json
           ~/.cargo/bin/flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart --c-output ./flutter/macos/Runner/bridge_generated.h
           cp ./flutter/macos/Runner/bridge_generated.h ./flutter/ios/Runner/bridge_generated.h
 
