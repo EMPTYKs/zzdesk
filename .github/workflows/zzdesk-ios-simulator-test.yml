@@ -108,7 +108,17 @@ jobs:
           # Existing file reference AND link flags must refer to sim Rust archive.
           p=Path('flutter/ios/Runner.xcodeproj/project.pbxproj')
           t=p.read_text(); assert 'aarch64-apple-ios/release' in t
-          p.write_text(t.replace('aarch64-apple-ios/release','aarch64-apple-ios-sim/release'))
+          t=t.replace('aarch64-apple-ios/release','aarch64-apple-ios-sim/release')
+          # The release device build links the normal executable. Recent Xcode
+          # Debug builds use a debug dylib by default; keep the Simulator FFI
+          # in the normal executable and explicitly load the real Rust archive.
+          old='"$(PROJECT_DIR)/../../target/aarch64-apple-ios-sim/release/liblibzzdesk.a",'
+          assert t.count(old)==3
+          t=t.replace(old,'"-force_load",\n\t\t\t\t\t'+old)
+          old='SWIFT_OPTIMIZATION_LEVEL = "-Onone";'
+          assert t.count(old)==1
+          t=t.replace(old,old+'\n\t\t\t\tENABLE_DEBUG_DYLIB = NO;')
+          p.write_text(t)
           # Use the verified pinned script's prepare/native phases, with a
           # different Rust target and exact Mach-O platform validation.
           t=Path('.github/scripts/codemagic-ios.sh').read_text()
@@ -212,6 +222,11 @@ jobs:
             xcrun --sdk iphonesimulator clang --target=arm64-apple-ios15.0-simulator -isysroot "$sdk" -x c -fsyntax-only -
           bash .github/scripts/ci-ios-simulator-generated.sh native
           test -s target/aarch64-apple-ios-sim/release/liblibzzdesk.a
+          # Confirm these are defined exports of the real archive, not stubs.
+          xcrun nm -gU target/aarch64-apple-ios-sim/release/liblibzzdesk.a > "$RUNNER_TEMP/zzdesk-simulator-defined-symbols.txt" 2> "$RUNNER_TEMP/zzdesk-simulator-nm-stderr.txt"
+          for sym in _wire_main_get_my_id _wire_main_get_local_option _drop_dart_object _session_get_rgba; do
+            grep -E "[[:space:]]${sym}$" "$RUNNER_TEMP/zzdesk-simulator-defined-symbols.txt" >> simulator-evidence/native-export-check.txt
+          done
           xcrun otool -l target/aarch64-apple-ios-sim/release/liblibzzdesk.a | awk '
             $1 == "platform" { p=toupper($2); if (p=="7" || p=="IOSSIMULATOR" || p=="IOS_SIMULATOR" || p=="PLATFORM_IOSSIMULATOR") sim++; else bad++ }
             END { print "simulator platform object count=" sim ", other=" bad+0; if (!sim || bad) exit 1 }' | tee simulator-evidence/native-platform.txt
@@ -220,7 +235,13 @@ jobs:
           set -euo pipefail
           cd flutter
           flutter pub get
-          flutter build ios --simulator --debug
+          # Keep exact Xcode/linker diagnostics for a failed test rather than
+          # the truncated list of undefined symbols from the normal CLI.
+          if ! flutter build ios --simulator --debug --verbose > "$RUNNER_TEMP/zzdesk-ios-build.log" 2>&1; then
+            tail -n 250 "$RUNNER_TEMP/zzdesk-ios-build.log"
+            grep -E 'liblibzzdesk\.a|Undefined symbols|ld:|ignoring file|error:' "$RUNNER_TEMP/zzdesk-ios-build.log" | tail -n 120 > ../simulator-evidence/link-failure.txt || true
+            exit 1
+          fi
           APP=build/ios/iphonesimulator/Runner.app
           test -d "$APP"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")" = com.zzk.zzdesk
