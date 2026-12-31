@@ -173,6 +173,18 @@ jobs:
           assert text.count(row)==1
           p.write_text(text.replace(row,branch+row))
           print("Simulator-only libsodium-sys build target added")
+          # coreaudio-sys 0.2.15 already selects the Simulator SDK; its
+          # bindgen target normalization misses the ARM64 Simulator case.
+          matches=[m for m in meta['packages'] if m['name']=='coreaudio-sys' and m['version']=='0.2.15']
+          assert len(matches)==1 and matches[0]['source'].startswith('registry+')
+          p=Path(matches[0]['manifest_path']).with_name('build.rs').resolve()
+          assert p.is_relative_to(home/'registry'/'src') and p.is_file()
+          text=p.read_text()
+          old='let target = if target == "aarch64-apple-ios" {'
+          new='let target = if target == "aarch64-apple-ios-sim" {\n        "arm64-apple-ios15.0-simulator"\n    } else if target == "aarch64-apple-ios" {'
+          assert text.count(old)==1 and '|| target == "aarch64-apple-ios-sim"' in text
+          p.write_text(text.replace(old,new))
+          print("Simulator-only CoreAudio bindgen target normalized")
           PY
           bash .github/scripts/ci-ios-simulator-generated.sh native
           test -s target/aarch64-apple-ios-sim/release/liblibzzdesk.a
