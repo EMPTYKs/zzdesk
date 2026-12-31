@@ -163,6 +163,17 @@ jobs:
           /usr/bin/cc "$RUNNER_TEMP/zzdesk-host-check.c" -o "$RUNNER_TEMP/zzdesk-host-check"
           "$RUNNER_TEMP/zzdesk-host-check"
           bash .github/scripts/ci-ios-simulator-generated.sh prepare
+          # Xcode LLVM 21 cannot parse Rust 1.101 LLVM 23 bitcode in
+          # compiler_builtins. Use the symbol reader from the exact Rust
+          # toolchain rather than accepting partial output from Apple nm.
+          rustup component add llvm-tools --toolchain "$ZZDESK_RUST"
+          rust_host="$(rustc +"$ZZDESK_RUST" -vV | sed -n 's/^host: //p')"
+          rust_sysroot="$(rustc +"$ZZDESK_RUST" --print sysroot)"
+          rust_nm="$rust_sysroot/lib/rustlib/$rust_host/bin/llvm-nm"
+          test -x "$rust_nm"
+          rustc +"$ZZDESK_RUST" -vV | tee simulator-evidence/rust-toolchain.txt
+          "$rust_nm" --version | tee -a simulator-evidence/rust-toolchain.txt
+          echo "ZZDESK_SIM_RUST_NM=$rust_nm" >> "$GITHUB_ENV"
       - name: Compile ARM64 iOS Simulator Rust library
         env:
           CARGO_TARGET_AARCH64_APPLE_IOS_SIM_LINKER: /usr/bin/clang
@@ -233,28 +244,19 @@ jobs:
           bash .github/scripts/ci-ios-simulator-generated.sh native
           archive=target/aarch64-apple-ios-sim/release/liblibzzdesk.a
           test -s "$archive"
-          # Preserve the exact native export check, but report the actual
-          # failing symbol and nm diagnostics even if the first probe fails.
-          # Two independent readers inspect only externally defined symbols.
-          apple_nm_rc=0
-          xcrun nm -gU "$archive" > "$RUNNER_TEMP/zzdesk-simulator-defined-symbols.txt" 2> "$RUNNER_TEMP/zzdesk-simulator-nm-stderr.txt" || apple_nm_rc=$?
-          llvm_nm_rc=0
-          xcrun llvm-nm --defined-only --extern-only "$archive" > "$RUNNER_TEMP/zzdesk-simulator-llvm-symbols.txt" 2> "$RUNNER_TEMP/zzdesk-simulator-llvm-nm-stderr.txt" || llvm_nm_rc=$?
+          # The compiler-matched LLVM reader must fully succeed, including
+          # the Rust standard-library bitcode archive members. Do not trust
+          # partial Apple nm output or ignore missing exported symbols.
+          test -x "$ZZDESK_SIM_RUST_NM"
+          symbols="$RUNNER_TEMP/zzdesk-simulator-rust-symbols.txt"
+          rust_nm_rc=0
+          "$ZZDESK_SIM_RUST_NM" --defined-only --extern-only "$archive" > "$symbols" 2> "$RUNNER_TEMP/zzdesk-simulator-rust-nm-stderr.txt" || rust_nm_rc=$?
           {
-            echo "Apple nm status=$apple_nm_rc, llvm-nm status=$llvm_nm_rc"
-            echo "Apple nm output lines: $(wc -l < "$RUNNER_TEMP/zzdesk-simulator-defined-symbols.txt")"
-            echo "LLVM nm output lines: $(wc -l < "$RUNNER_TEMP/zzdesk-simulator-llvm-symbols.txt")"
-            tail -n 20 "$RUNNER_TEMP/zzdesk-simulator-nm-stderr.txt"
-            tail -n 20 "$RUNNER_TEMP/zzdesk-simulator-llvm-nm-stderr.txt"
+            echo "Rust toolchain llvm-nm status=$rust_nm_rc"
+            echo "Defined symbol output lines: $(wc -l < "$symbols")"
+            tail -n 20 "$RUNNER_TEMP/zzdesk-simulator-rust-nm-stderr.txt"
           } | tee simulator-evidence/native-export-check.txt
-          if [ "$apple_nm_rc" -eq 0 ]; then
-            symbols="$RUNNER_TEMP/zzdesk-simulator-defined-symbols.txt"
-          elif [ "$llvm_nm_rc" -eq 0 ]; then
-            symbols="$RUNNER_TEMP/zzdesk-simulator-llvm-symbols.txt"
-          else
-            echo "Neither native archive symbol reader succeeded" | tee -a simulator-evidence/native-export-check.txt
-            exit 1
-          fi
+          test "$rust_nm_rc" -eq 0
           missing=0
           for sym in _wire_main_get_my_id _wire_main_get_local_option _drop_dart_object _session_get_rgba; do
             if ! grep -E "[[:space:]]${sym}$" "$symbols" | tee -a simulator-evidence/native-export-check.txt; then
