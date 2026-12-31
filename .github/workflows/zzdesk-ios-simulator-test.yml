@@ -117,7 +117,10 @@ jobs:
           t=t.replace(old,'"-force_load",\n\t\t\t\t\t'+old)
           old='SWIFT_OPTIMIZATION_LEVEL = "-Onone";'
           assert t.count(old)==1
-          t=t.replace(old,old+'\n\t\t\t\tENABLE_DEBUG_DYLIB = NO;')
+          t=t.replace(old,old+'\n\t\t\t\tENABLE_DEBUG_DYLIB = NO;'
+                      +'\n\t\t\t\t"ARCHS[sdk=iphonesimulator*]" = arm64;'
+                      +'\n\t\t\t\t"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = "i386 x86_64";'
+                      +'\n\t\t\t\tONLY_ACTIVE_ARCH = YES;')
           p.write_text(t)
           # Use the verified pinned script's prepare/native phases, with a
           # different Rust target and exact Mach-O platform validation.
@@ -273,15 +276,41 @@ jobs:
           set -euo pipefail
           cd flutter
           flutter pub get
+          # Flutter 3.24.5's generic Simulator build can request both x86_64
+          # and arm64. The checked native archive is ARM64 only; constrain
+          # the ephemeral Runner Debug simulator target, and verify the
+          # actual resolved settings after Flutter generates its config.
+          flutter build ios --simulator --debug --config-only
+          xcrun xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -showBuildSettings -json > "$RUNNER_TEMP/zzdesk-simulator-settings.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          data=json.loads((Path(os.environ['RUNNER_TEMP'])/'zzdesk-simulator-settings.json').read_text())
+          matches=[i['buildSettings'] for i in data if i.get('target')=='Runner']
+          assert len(matches)==1
+          b=matches[0]
+          keys=('ARCHS','EXCLUDED_ARCHS','ONLY_ACTIVE_ARCH','PLATFORM_NAME','SDK_NAME','OTHER_LDFLAGS','ENABLE_DEBUG_DYLIB')
+          evidence={k:b.get(k) for k in keys}
+          Path('../simulator-evidence/resolved-runner-settings.json').write_text(json.dumps(evidence,indent=2))
+          print(json.dumps(evidence,indent=2))
+          assert b.get('ARCHS','').split()==['arm64'], 'Runner must link ARM64 only'
+          assert b['PLATFORM_NAME']=='iphonesimulator'
+          assert 'x86_64' in b.get('EXCLUDED_ARCHS','').split()
+          assert 'aarch64-apple-ios-sim/release/liblibzzdesk.a' in b.get('OTHER_LDFLAGS','')
+          PY
           # Keep exact Xcode/linker diagnostics for a failed test rather than
           # the truncated list of undefined symbols from the normal CLI.
           if ! flutter build ios --simulator --debug --verbose > "$RUNNER_TEMP/zzdesk-ios-build.log" 2>&1; then
             tail -n 250 "$RUNNER_TEMP/zzdesk-ios-build.log"
-            grep -E 'liblibzzdesk\.a|Undefined symbols|ld:|ignoring file|error:' "$RUNNER_TEMP/zzdesk-ios-build.log" | tail -n 120 > ../simulator-evidence/link-failure.txt || true
+            # Keep the first relevant linker invocation and warning rather
+            # than allowing hundreds of undefined-symbol summaries to hide it.
+            grep -E 'liblibzzdesk\.a|(^|[[:space:]])Ld[[:space:]]| -target (arm64|x86_64)-apple-ios|ld:|ignoring file|building for .* but linking|Undefined symbols for architecture|EXCLUDED_ARCHS' "$RUNNER_TEMP/zzdesk-ios-build.log" | head -n 150 > ../simulator-evidence/link-invocation.txt || true
+            grep -E 'Undefined symbols|error:' "$RUNNER_TEMP/zzdesk-ios-build.log" | tail -n 120 > ../simulator-evidence/link-failure.txt || true
             exit 1
           fi
           APP=build/ios/iphonesimulator/Runner.app
           test -d "$APP"
+          xcrun lipo -archs "$APP/Runner" | tee ../simulator-evidence/runner-architecture.txt | grep -Fx arm64
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")" = com.zzk.zzdesk
           xcrun simctl install "$SIM_UDID" "$APP"
           launch=$(xcrun simctl launch "$SIM_UDID" com.zzk.zzdesk)
