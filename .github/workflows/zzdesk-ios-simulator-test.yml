@@ -117,9 +117,18 @@ jobs:
           t=t.replace('platform == "2" || platform == "IOS" || platform == "PLATFORM_IOS"','platform == "7" || platform == "IOSSIMULATOR" || platform == "IOS_SIMULATOR" || platform == "PLATFORM_IOSSIMULATOR"')
           assert 'platform == "7"' in t
           Path('.github/scripts/ci-ios-simulator-generated.sh').write_text(t)
+          # The exact released bridge was restored above; do not regenerate it.
+          # ffigen 8 is only a development-time generator and pins file 6;
+          # integration_test from Flutter 3.24.5 pins file 7. Remove only the
+          # unused generator from this temporary simulator test manifest.
+          for name in ('src/bridge_generated.rs','src/bridge_generated.io.rs',
+                       'flutter/lib/generated_bridge.dart','flutter/lib/generated_bridge.freezed.dart',
+                       'flutter/ios/Runner/bridge_generated.h'):
+              p=Path(name); assert p.is_file() and p.stat().st_size>0, name
           p=Path('flutter/pubspec.yaml');t=p.read_text()
           assert t.count('  flutter_test:\n')==1
-          p.write_text(t.replace('  flutter_test:\n','  integration_test:\n    sdk: flutter\n  flutter_test:\n'))
+          assert t.count('  ffigen: ^8.0.2\n')==1
+          p.write_text(t.replace('  ffigen: ^8.0.2\n','').replace('  flutter_test:\n','  integration_test:\n    sdk: flutter\n  flutter_test:\n'))
           PY
           flutter_root="$(python3 -c 'import pathlib,shutil; print(pathlib.Path(shutil.which("flutter")).resolve().parents[1])')"
           patch="$PWD/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
@@ -128,6 +137,12 @@ jobs:
           elif ! git -C "$flutter_root" apply --reverse --check "$patch"; then
             exit 1
           fi
+      - name: Resolve Flutter simulator test dependencies before native build
+        run: |
+          set -euo pipefail
+          cd flutter
+          flutter pub get
+          flutter pub deps --style=compact > ../simulator-evidence/flutter-dependencies.txt
       - name: Install Simulator native dependencies
         run: |
           set -euo pipefail
