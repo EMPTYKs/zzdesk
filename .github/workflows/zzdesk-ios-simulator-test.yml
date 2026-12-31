@@ -79,6 +79,32 @@ jobs:
           p=Path('res/vcpkg-triplets/arm64-ios.cmake')
           t=p.read_text(); assert 'VCPKG_OSX_SYSROOT iphoneos' in t
           p.write_text(t.replace('VCPKG_OSX_SYSROOT iphoneos','VCPKG_OSX_SYSROOT iphonesimulator'))
+          # FFmpeg's checked-in iOS port explicitly overrides the device
+          # deployment flag even when the triplet uses the Simulator SDK.
+          import os, subprocess
+          sdk=subprocess.check_output(['xcrun','--sdk','iphonesimulator','--show-sdk-path'],text=True).strip()
+          assert sdk and ' ' not in sdk
+          p=Path('res/vcpkg/ffmpeg/portfile.cmake')
+          t=p.read_text()
+          old='-arch arm64 -mios-version-min=8.0 -fembed-bitcode'
+          assert t.count(old)==2
+          p.write_text(t.replace(old,f'-target arm64-apple-ios15.0-simulator -isysroot {sdk}'))
+          # v1.15.2 has no ARM64 iPhone Simulator configure tuple: arm64-darwin
+          # explicitly selects iphoneos. Build the portable C codec for the
+          # smoke test with clang wrappers pinned to the simulator triple.
+          # Only the temporary iOS port is changed, never macOS host or IPA.
+          temp=Path(os.environ['RUNNER_TEMP'])
+          wrappers={}
+          for name,compiler in [('CC','clang'),('CXX','clang++'),('LD','clang')]:
+              wrapper=temp/('zzdesk-vpx-sim-'+name.lower())
+              wrapper.write_text('#!/bin/sh\nexec xcrun --sdk iphonesimulator '+compiler+' -target arm64-apple-ios15.0-simulator -isysroot "'+sdk+'" "$@"\n')
+              wrapper.chmod(0o755)
+              wrappers[name]=wrapper.as_posix()
+          p=Path('res/vcpkg/libvpx/portfile.cmake');t=p.read_text()
+          old='set(LIBVPX_TARGET "arm64-darwin-gcc")'
+          assert t.count(old)==1
+          replacement='set(LIBVPX_TARGET "generic-gnu")\n'+'\n'.join(f'            set(ENV{{{n}}} "{path}")' for n,path in wrappers.items())
+          p.write_text(t.replace(old,replacement))
           # Existing file reference AND link flags must refer to sim Rust archive.
           p=Path('flutter/ios/Runner.xcodeproj/project.pbxproj')
           t=p.read_text(); assert 'aarch64-apple-ios/release' in t
