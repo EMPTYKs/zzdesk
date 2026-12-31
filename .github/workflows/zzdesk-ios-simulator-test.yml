@@ -109,12 +109,14 @@ jobs:
           p=Path('flutter/ios/Runner.xcodeproj/project.pbxproj')
           t=p.read_text(); assert 'aarch64-apple-ios/release' in t
           t=t.replace('aarch64-apple-ios/release','aarch64-apple-ios-sim/release')
-          # The release device build links the normal executable. Recent Xcode
-          # Debug builds use a debug dylib by default; keep the Simulator FFI
-          # in the normal executable and explicitly load the real Rust archive.
+          # Use the same ordinary static archive linking as the successful
+          # release device build. Once the Runner is ARM64-only the FFI
+          # symbols resolve; force_load unnecessarily pulls in unrelated
+          # transitive libjpeg and SystemConfiguration object references.
+          # Recent Xcode Debug builds use a debug dylib by default; keep the
+          # Simulator FFI in the normal executable.
           old='"$(PROJECT_DIR)/../../target/aarch64-apple-ios-sim/release/liblibzzdesk.a",'
           assert t.count(old)==3
-          t=t.replace(old,'"-force_load",\n\t\t\t\t\t'+old)
           old='SWIFT_OPTIMIZATION_LEVEL = "-Onone";'
           assert t.count(old)==1
           t=t.replace(old,old+'\n\t\t\t\tENABLE_DEBUG_DYLIB = NO;'
@@ -297,6 +299,7 @@ jobs:
           assert b['PLATFORM_NAME']=='iphonesimulator'
           assert 'x86_64' in b.get('EXCLUDED_ARCHS','').split()
           assert 'aarch64-apple-ios-sim/release/liblibzzdesk.a' in b.get('OTHER_LDFLAGS','')
+          assert '-force_load' not in b.get('OTHER_LDFLAGS','')
           PY
           # Keep exact Xcode/linker diagnostics for a failed test rather than
           # the truncated list of undefined symbols from the normal CLI.
@@ -304,13 +307,17 @@ jobs:
             tail -n 250 "$RUNNER_TEMP/zzdesk-ios-build.log"
             # Keep the first relevant linker invocation and warning rather
             # than allowing hundreds of undefined-symbol summaries to hide it.
-            grep -E 'liblibzzdesk\.a|(^|[[:space:]])Ld[[:space:]]| -target (arm64|x86_64)-apple-ios|ld:|ignoring file|building for .* but linking|Undefined symbols for architecture|EXCLUDED_ARCHS' "$RUNNER_TEMP/zzdesk-ios-build.log" | head -n 150 > ../simulator-evidence/link-invocation.txt || true
-            grep -E 'Undefined symbols|error:' "$RUNNER_TEMP/zzdesk-ios-build.log" | tail -n 120 > ../simulator-evidence/link-failure.txt || true
+            grep -E 'liblibzzdesk\.a|(^|[[:space:]])Ld[[:space:]]|ld:|ignoring file|building for .* but linking|Undefined symbols for architecture|EXCLUDED_ARCHS' "$RUNNER_TEMP/zzdesk-ios-build.log" | tail -n 150 > ../simulator-evidence/link-invocation.txt || true
+            grep -E 'Undefined symbols|Undefined symbol:|error:|referenced from:' "$RUNNER_TEMP/zzdesk-ios-build.log" | tail -n 180 > ../simulator-evidence/link-failure.txt || true
             exit 1
           fi
           APP=build/ios/iphonesimulator/Runner.app
           test -d "$APP"
           xcrun lipo -archs "$APP/Runner" | tee ../simulator-evidence/runner-architecture.txt | grep -Fx arm64
+          "$ZZDESK_SIM_RUST_NM" --defined-only --extern-only "$APP/Runner" > "$RUNNER_TEMP/zzdesk-runner-defined-symbols.txt"
+          for sym in _wire_main_get_my_id _wire_main_get_local_option _drop_dart_object _session_get_rgba; do
+            grep -E "[[:space:]]${sym}$" "$RUNNER_TEMP/zzdesk-runner-defined-symbols.txt" | tee -a ../simulator-evidence/runner-native-exports.txt
+          done
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")" = com.zzk.zzdesk
           xcrun simctl install "$SIM_UDID" "$APP"
           launch=$(xcrun simctl launch "$SIM_UDID" com.zzk.zzdesk)
