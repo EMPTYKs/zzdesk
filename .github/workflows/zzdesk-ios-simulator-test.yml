@@ -1,0 +1,212 @@
+name: ZZDesk iOS Simulator Test
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: zzdesk-ios-simulator
+  cancel-in-progress: false
+env:
+  ZZDESK_RUST: '1.101.0'
+  ZZDESK_IOS_FEATURES: 'flutter,hwcodec,zzlink-ice-quic-experimental'
+  ZZDESK_VCPKG_COMMIT: '9e593bb18ea69cc5095e012465dcd675a822ed0d'
+  IPHONEOS_DEPLOYMENT_TARGET: '15.0'
+  COCOAPODS_DISABLE_STATS: 'true'
+jobs:
+  simulator:
+    runs-on: macos-latest
+    timeout-minutes: 100
+    steps:
+      - name: Checkout released client source
+        uses: actions/checkout@v4
+        with:
+          ref: a0cac87bb498a90e23ad5a17fff811a96722cb18
+          persist-credentials: false
+          submodules: recursive
+      - name: Restore released source bridge
+        uses: actions/download-artifact@v4
+        with:
+          name: bridge-artifact
+          run-id: 52894868375
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ./
+      - name: Install pinned Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.24.5'
+          cache: false
+      - name: Verify SDK and select simulator
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = a0cac87bb498a90e23ad5a17fff811a96722cb18
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-path
+          mkdir -p simulator-evidence
+          echo "$(git rev-parse HEAD)" > simulator-evidence/SOURCE_COMMIT.txt
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/ios-devices.json"
+          UDID=$(python3 - "$RUNNER_TEMP/ios-devices.json" <<'PY'
+          import json,sys
+          data=json.load(open(sys.argv[1]))['devices']
+          for runtime,devices in sorted(data.items(),reverse=True):
+              if 'iOS-' not in runtime: continue
+              for d in devices:
+                  if d.get('isAvailable') and d.get('name','').startswith('iPhone'):
+                      print(d['udid']);sys.exit(0)
+          raise SystemExit("No iPhone simulator runtime available")
+          PY
+          )
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+          echo "iPhone simulator selected: $UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+      - name: Prepare simulator-only build inputs
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          # The ephemeral checkout never becomes a distributable device IPA.
+          # Preserve all product code except routing the test app's default
+          # server to loopback; no production remote session is attempted.
+          p=Path('libs/hbb_common/src/config.rs')
+          t=p.read_text()
+          old='pub const RENDEZVOUS_SERVERS: &[&str] = &["101.132.158.66"];'
+          assert t.count(old)==1
+          p.write_text(t.replace(old,'pub const RENDEZVOUS_SERVERS: &[&str] = &["127.0.0.1"];'))
+          # Keep the same named vcpkg triplet in this fresh VM for the
+          # existing package discovery code, but explicitly use Simulator SDK.
+          p=Path('res/vcpkg-triplets/arm64-ios.cmake')
+          t=p.read_text(); assert 'VCPKG_OSX_SYSROOT iphoneos' in t
+          p.write_text(t.replace('VCPKG_OSX_SYSROOT iphoneos','VCPKG_OSX_SYSROOT iphonesimulator'))
+          # Existing file reference AND link flags must refer to sim Rust archive.
+          p=Path('flutter/ios/Runner.xcodeproj/project.pbxproj')
+          t=p.read_text(); assert 'aarch64-apple-ios/release' in t
+          p.write_text(t.replace('aarch64-apple-ios/release','aarch64-apple-ios-sim/release'))
+          # Use the verified pinned script's prepare/native phases, with a
+          # different Rust target and exact Mach-O platform validation.
+          t=Path('.github/scripts/codemagic-ios.sh').read_text()
+          t=t.replace('aarch64-apple-ios','aarch64-apple-ios-sim').replace('--sdk iphoneos','--sdk iphonesimulator')
+          t=t.replace('$1 == "cmd" && $2 == "LC_VERSION_MIN_IPHONEOS" { ios++ }','$1 == "cmd" && $2 == "LC_VERSION_MIN_IPHONEOS" { bad++ }')
+          t=t.replace('platform == "2" || platform == "IOS" || platform == "PLATFORM_IOS"','platform == "7" || platform == "IOSSIMULATOR" || platform == "IOS_SIMULATOR" || platform == "PLATFORM_IOSSIMULATOR"')
+          assert 'platform == "7"' in t
+          Path('.github/scripts/ci-ios-simulator-generated.sh').write_text(t)
+          p=Path('flutter/pubspec.yaml');t=p.read_text()
+          assert t.count('  flutter_test:\n')==1
+          p.write_text(t.replace('  flutter_test:\n','  integration_test:\n    sdk: flutter\n  flutter_test:\n'))
+          PY
+          flutter_root="$(python3 -c 'import pathlib,shutil; print(pathlib.Path(shutil.which("flutter")).resolve().parents[1])')"
+          patch="$PWD/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          if git -C "$flutter_root" apply --check "$patch"; then
+            git -C "$flutter_root" apply "$patch"
+          elif ! git -C "$flutter_root" apply --reverse --check "$patch"; then
+            exit 1
+          fi
+      - name: Install Simulator native dependencies
+        run: bash .github/scripts/ci-ios-simulator-generated.sh prepare
+      - name: Compile ARM64 iOS Simulator Rust library
+        env:
+          CARGO_TARGET_AARCH64_APPLE_IOS_SIM_LINKER: /usr/bin/clang
+          CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUSTFLAGS: '-C link-arg=-fapple-link-rtlib'
+        run: |
+          set -euo pipefail
+          bash .github/scripts/ci-ios-simulator-generated.sh native
+          test -s target/aarch64-apple-ios-sim/release/liblibzzdesk.a
+          xcrun otool -l target/aarch64-apple-ios-sim/release/liblibzzdesk.a | awk '
+            $1 == "platform" { p=toupper($2); if (p=="7" || p=="IOSSIMULATOR" || p=="IOS_SIMULATOR" || p=="PLATFORM_IOSSIMULATOR") sim++; else bad++ }
+            END { print "simulator platform object count=" sim ", other=" bad+0; if (!sim || bad) exit 1 }' | tee simulator-evidence/native-platform.txt
+      - name: Build and boot the actual Flutter app
+        run: |
+          set -euo pipefail
+          cd flutter
+          flutter pub get
+          flutter build ios --simulator --debug
+          APP=build/ios/iphonesimulator/Runner.app
+          test -d "$APP"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")" = com.zzk.zzdesk
+          xcrun simctl install "$SIM_UDID" "$APP"
+          launch=$(xcrun simctl launch "$SIM_UDID" com.zzk.zzdesk)
+          echo "$launch"
+          pid=$(echo "$launch" | awk '{print $NF}')
+          test "$pid" -gt 0
+          sleep 20
+          kill -0 "$pid"
+          xcrun simctl io "$SIM_UDID" screenshot ../simulator-evidence/launch.png
+          echo "Actual simulator app installed and running after 20s" > ../simulator-evidence/launch-result.txt
+          xcrun simctl terminate "$SIM_UDID" com.zzk.zzdesk
+      - name: Test mobile ZZLink UI with actual native library
+        run: |
+          set -euo pipefail
+          cd flutter
+          mkdir -p integration_test
+          cat > integration_test/ci_ios_zzlink_test.dart <<'DART'
+          import 'dart:io';
+          import 'package:flutter/material.dart';
+          import 'package:flutter_test/flutter_test.dart';
+          import 'package:integration_test/integration_test.dart';
+          import 'package:zzdesk/main.dart' as app;
+          import 'package:zzdesk/common.dart';
+          import 'package:zzdesk/consts.dart';
+          import 'package:zzdesk/common/zzlink_appflow_option.dart';
+          import 'package:zzdesk/mobile/pages/settings_page.dart';
+          import 'package:zzdesk/models/platform_model.dart';
+
+          Future<void> waitFor(WidgetTester tester, bool Function() ready) async {
+            for (int i = 0; i < 160; i++) {
+              await tester.pump(const Duration(milliseconds: 250));
+              if (ready()) return;
+            }
+            fail('Timed out waiting for app state');
+          }
+
+          void main() {
+            IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+            testWidgets('real iOS: settings, single ZZLink switch, independent legacy options',
+                (tester) async {
+              expect(Platform.isIOS, isTrue);
+              await app.main([]);
+              final settingsTab = find.byKey(const ValueKey('mobile-home-tab-item-1'));
+              await waitFor(tester, () => settingsTab.evaluate().length == 1);
+              expect(bind.mainGetBuildinOption(key: 'zzlink-suite-build-capability'), 'Y');
+              expect(bind.mainGetBuildinOption(key: 'zzlink-quic-build-capability'), 'Y');
+              expect(bind.mainGetBuildinOption(key: 'zzlink-appflow-build-capability'), 'Y');
+              final prior = mainGetBoolOptionSync(kOptionAllowZzlinkAll);
+              final rtc = mainGetLocalBoolOptionSync(kOptionEnableWebrtc);
+              final migration = mainGetBoolOptionSync(kOptionAllowZzlinkMigration);
+              await tester.tap(settingsTab);
+              await waitFor(tester, () => find.byType(SettingsPage).evaluate().isNotEmpty);
+              final label = find.text(translate(zzlinkSuiteLabel));
+              final scrollable = find.descendant(of: find.byType(SettingsPage),
+                  matching: find.byType(Scrollable)).first;
+              await tester.scrollUntilVisible(label, 200, scrollable: scrollable, maxScrolls: 40);
+              expect(label, findsOneWidget);
+              final row = find.ancestor(of: label, matching: find.byWidgetPredicate(
+                  (w) => w.runtimeType.toString() == '_BrandMobileSettingsRow'));
+              final toggle = find.descendant(of: row, matching: find.byType(Switch));
+              expect(toggle, findsOneWidget);
+              expect(tester.widget<Switch>(toggle).value, prior);
+              await tester.tap(toggle);
+              await waitFor(tester, () => mainGetBoolOptionSync(kOptionAllowZzlinkAll) == !prior &&
+                  tester.widget<Switch>(toggle).value == !prior);
+              expect(mainGetLocalBoolOptionSync(kOptionEnableWebrtc), rtc);
+              expect(mainGetBoolOptionSync(kOptionAllowZzlinkMigration), migration);
+              await tester.tap(toggle);
+              await waitFor(tester, () => mainGetBoolOptionSync(kOptionAllowZzlinkAll) == prior &&
+                  tester.widget<Switch>(toggle).value == prior);
+              expect(mainGetLocalBoolOptionSync(kOptionEnableWebrtc), rtc);
+              expect(mainGetBoolOptionSync(kOptionAllowZzlinkMigration), migration);
+              print('IOS_SIM_ZZLINK_OK: actual UI toggle ON/OFF and independent RTC settings');
+            });
+          }
+          DART
+          flutter test integration_test/ci_ios_zzlink_test.dart -d "$SIM_UDID" --reporter expanded 2>&1 | tee ../simulator-evidence/ui-test.log
+          grep -F 'IOS_SIM_ZZLINK_OK:' ../simulator-evidence/ui-test.log
+      - name: Upload test evidence (no app binaries)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zzdesk-ios-simulator-evidence
+          path: simulator-evidence/
+          if-no-files-found: warn
+          retention-days: 7
