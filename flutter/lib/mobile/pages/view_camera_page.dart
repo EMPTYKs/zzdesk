@@ -338,7 +338,13 @@ class _ViewCameraPageState extends State<ViewCameraPage>
                                               colorFilter: ColorFilter.mode(
                                                   Colors.white,
                                                   BlendMode.srcIn))
-                                          : Icon(Icons.call),
+                                          : Icon(
+                                              isInCall
+                                                  ? Icons.call_end
+                                                  : Icons.call,
+                                              semanticLabel: translate(isInCall
+                                                  ? 'Stop voice call'
+                                                  : 'Voice call')),
                                       onPressed: () => isInCall
                                           ? bind.sessionCloseVoiceCall(
                                               sessionId: sessionId)

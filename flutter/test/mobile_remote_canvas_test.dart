@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:zzdesk/common.dart';
 import 'package:zzdesk/generated_bridge.dart';
 import 'package:zzdesk/mobile/pages/remote_page.dart';
+import 'package:zzdesk/mobile/pages/view_camera_page.dart';
 import 'package:zzdesk/models/platform_model.dart';
 
 class _Binding extends Fake implements ZzdeskImpl {
@@ -15,6 +16,9 @@ class _Binding extends Fake implements ZzdeskImpl {
 
   @override
   String mainGetLocalOption({required String key, dynamic hint}) => '';
+
+  @override
+  String mainGetBuildinOption({required String key, dynamic hint}) => '';
 }
 
 void main() {
@@ -34,5 +38,26 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: canvas));
     await tester.tapAt(const Offset(400, 300));
     expect(tapped, isTrue);
+  });
+
+  testWidgets('mobile call icon switches to hang up until the call ends',
+      (tester) async {
+    isTest = true;
+    platformFFI.setBindingForTesting(_Binding());
+    await initGlobalFFI();
+    final dynamic page = ViewCameraPage(id: '123456789').createState();
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(bottomNavigationBar: page.getBottomAppBar())));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.call), findsOneWidget);
+    gFFI.sessionUiModel.onVoiceCallWaiting();
+    await tester.pump();
+    expect(find.byIcon(Icons.call_end), findsOneWidget);
+    gFFI.sessionUiModel.onVoiceCallStarted();
+    await tester.pump();
+    expect(find.byIcon(Icons.call_end), findsOneWidget);
+    gFFI.sessionUiModel.onVoiceCallClosed('');
+    await tester.pump();
+    expect(find.byIcon(Icons.call), findsOneWidget);
   });
 }

@@ -786,7 +786,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                               colorFilter: ColorFilter.mode(
                                                   Colors.white,
                                                   BlendMode.srcIn))
-                                          : Icon(Icons.call),
+                                          : Icon(
+                                              isInCall
+                                                  ? Icons.call_end
+                                                  : Icons.call,
+                                              semanticLabel: translate(isInCall
+                                                  ? 'Stop voice call'
+                                                  : 'Voice call')),
                                       onPressed: () => isInCall
                                           ? bind.sessionCloseVoiceCall(
                                               sessionId: sessionId)
