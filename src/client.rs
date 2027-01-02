@@ -968,9 +968,10 @@ impl Client {
         #[cfg(feature="zzlink-ice-quic-experimental")]
         if let Some((host,key,peer))=initial_quic_target {
             let quic=async move{
-                let (conn,pk)=crate::rtc_signaling::connect_initial_quic(&host,&key,&peer).await?;
+                let (conn,pk,bridge)=crate::rtc_signaling::connect_initial_quic(&host,&key,&peer).await?;
+                let endpoint=if bridge.is_some(){host}else{String::new()};
                 log::info!("Authenticated independent initial QUIC direct connection established");
-                Ok(((conn,true,pk,None,"QUIC",None),(0,String::new()),true))
+                Ok(((conn,true,pk,None,"QUIC",bridge),(0,endpoint),true))
             };
             return crate::rtc_signaling::race_initial_quic(existing,quic).await;
         }

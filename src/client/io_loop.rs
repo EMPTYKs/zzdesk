@@ -420,6 +420,14 @@ impl<T: InvokeUiSession> Remote<T> {
                             if let Err(e)=self.poll_owner_appflow(&mut peer).await{
                                 self.handler.on_establish_connection_error(e.to_string());break;
                             }
+                            #[cfg(feature="zzlink-ice-quic-experimental")]
+                            if stream_type=="QUIC" && self.is_connected && self.zzlink_owner.is_none()
+                                && self.handler.is_default() && peer.is_secured()
+                                && crate::zzlink::quic_candidate::controller_enabled()
+                                && self.zzlink_bridge.as_ref().is_some_and(|b|b.owner_active()){
+                                let (owner,hello)=crate::zzlink::owner_control::ControllerOwner::begin();
+                                if peer.send(&hello).await.is_ok(){self.zzlink_owner=Some(owner);}
+                            }
                             if let Some(bridge)=self.zzlink_bridge.as_ref(){
                                 if let Ok(Some((route,ipv6,quic,epoch)))=time::timeout(Duration::from_millis(100),bridge.confirmed_route_details()).await{
                                     {
@@ -434,7 +442,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                         reported_direct=now_direct;
                                         log::info!("ZZLink migration: confirmed route={}",if now_direct{if quic{"QUIC direct"}else{"WebRTC direct"}}else{"relay fallback"});
                                         self.handler.update_direct(Some(now_direct));
-                                        self.handler.update_connection_route(is_secured,now_direct,if now_direct{if quic{"QUIC"}else if ipv6{"WebRTC/IPv6"}else{"WebRTC"}}else{stream_type});
+                                        self.handler.update_connection_route(is_secured,now_direct,if now_direct{if quic{"QUIC"}else if ipv6{"WebRTC/IPv6"}else{"WebRTC"}}else if stream_type=="QUIC"{"Relay"}else{stream_type});
                                     }
                                 } else {
                                     {
@@ -1989,6 +1997,11 @@ impl<T: InvokeUiSession> Remote<T> {
                             && self.handler.is_default() && peer.is_secured()
                             && crate::zzlink::bootstrap::controller_owner_available()
                         {
+                            #[cfg(feature="zzlink-ice-quic-experimental")]
+                            if matches!(self.diagnostic_initial,Some((crate::zzlink::session_diagnostics::Protocol::Quic,_))){
+                                if let Some(bridge)=self.zzlink_bridge.as_ref(){bridge.start_standby().await;}
+                                return true;
+                            }
                             let (owner,hello)=crate::zzlink::owner_control::ControllerOwner::begin();
                             if peer.send(&hello).await.is_ok(){
                                 log::info!("ZZLink migration: owner hello sent after authorization");

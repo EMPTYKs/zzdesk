@@ -46,15 +46,22 @@ fn initial_address(addr:SocketAddr,fixture:bool)->ResultType<()>{
 fn gather(agent:&AgentGuard,fixture:bool)->ResultType<mpsc::Receiver<Vec<u8>>>{
     let (tx,rx)=mpsc::channel(LIMIT+1);
     let mut count=0usize;
+    let mut v6=0usize;
     agent.on_candidate(Box::new(move|c|{
         let data=match c{
             Some(c) if count<LIMIT&&matches!(c.candidate_type(),CandidateType::ServerReflexive|CandidateType::Host|CandidateType::PeerReflexive)
                 && initial_address(c.addr(),fixture).is_ok()=>{
                 let value=c.marshal();if value.len()>512{return Box::pin(async{});}
-                count+=1;let mut body=b"ZZQC".to_vec();body.extend(value.as_bytes());body
+                count+=1;
+                v6+=usize::from(c.addr().is_ipv6());
+                let mut body=b"ZZQC".to_vec();body.extend(value.as_bytes());body
             }
             Some(_)=>return Box::pin(async{}),
-            None=>b"ZZQE".to_vec(),
+            None=>{
+                hbb_common::throttled_log!(Duration::from_secs(2), info,
+                    "ZZLink initial QUIC: local public candidates v4={} v6={}",count-v6,v6);
+                b"ZZQE".to_vec()
+            },
         };
         let tx=tx.clone();
         Box::pin(async move {let _=tx.try_send(data);})
@@ -143,6 +150,7 @@ pub(crate) async fn negotiate_initial_ice(
     let mut selected:Option<Arc<dyn Conn+Send+Sync>>=None;
     let mut remote_ready=false;
     let mut local_end=false;let mut remote_end=false;let mut count=0usize;
+    let mut local_count=0usize;
     let mut progressive=ProgressiveIce::default();
     // ICE checking never consumes the TLS reserve. A silent peer cannot
     // keep the select alive indefinitely; signed writes are bounded too.
@@ -150,6 +158,9 @@ pub(crate) async fn negotiate_initial_ice(
     let check_deadline=deadline.checked_sub(TLS_RESERVE)
         .ok_or_else(||anyhow!("initial QUIC negotiation budget"))?.min(started+check_window);
     while selected.is_none()||!remote_ready{
+        if controller&&local_end&&remote_end&&local_count==0&&count==0&&selected.is_none(){
+            bail!("initial ICE completed without candidates");
+        }
         if Instant::now()>=check_deadline{bail!("initial QUIC candidate deadline");}
         let expand_at=progressive.deadline();let wake_at=expand_at.unwrap_or_else(||Instant::now()+Duration::from_secs(60));
         tokio::select!{
@@ -165,6 +176,7 @@ pub(crate) async fn negotiate_initial_ice(
             data=rx.recv(),if !local_end=>{
                 let data=data.ok_or_else(||anyhow!("initial local candidate queue closed"))?;
                 local_end=data==b"ZZQE";
+                if !local_end{local_count+=1;}
                 tokio::time::timeout_at(check_deadline,signal.send_candidate(data)).await??;
             }
             frame=signal.receive_candidate()=>{
@@ -187,16 +199,14 @@ pub(crate) async fn negotiate_initial_ice(
     };
     let addr=conn.remote_addr().ok_or_else(||anyhow!("initial nominated endpoint missing"))?;
     initial_address(addr,fixture)?;
-    // Distinct signed purpose/session digest binds this transport to the
-    // initial invitation. Legacy owner/2 byte ALPN avoids virtual control
-    // lanes before the ordinary application has authenticated.
+    // Older peers select owner/2. Extra streams stay unused until application KX.
     let monitor=network.clone();
     let tls_started=Instant::now();
     let tls_deadline=deadline.min(tls_started+TLS_RESERVE);
     let candidate=tokio::select!{
         _=monitor.wait_changed()=>return Err(NetworkChanged.into()),
         result=tokio::time::timeout_at(tls_deadline,finish_ice_lane_mode(
-            agent,conn,identity,remote.cert,session,attempt,digest,controller,fixture,network,false))=>result??,
+            agent,conn,identity,remote.cert,session,attempt,digest,controller,fixture,network,true))=>result??,
     };
     hbb_common::log::info!("ZZLink initial QUIC: mutual TLS role={} elapsed_ms={}",role,tls_started.elapsed().as_millis());
     let (mut stream,_transcript)=candidate.parts();

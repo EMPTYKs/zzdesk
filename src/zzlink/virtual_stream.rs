@@ -22,6 +22,11 @@ use std::{collections::BTreeMap, io, pin::Pin, task::{Context, Poll},sync::{Arc,
 #[cfg(feature="zzlink-quic-experimental")]
 #[path="quic_recovery.rs"]
 mod quic_recovery;
+#[cfg(feature="zzlink-ice-quic-experimental")]
+#[path="initial_standby.rs"]
+mod initial_standby;
+#[cfg(feature="zzlink-ice-quic-experimental")]
+pub(crate) use initial_standby::wrap_initial;
 #[cfg(feature="zzlink-quic-experimental")]
 #[path="quic_appflow_bridge.rs"]
 mod appflow_bridge;
@@ -212,6 +217,10 @@ struct Snapshot {
 }
 
 enum Command {
+    #[cfg(feature="zzlink-ice-quic-experimental")]
+    StartStandby(mpsc::Sender<Command>),
+    #[cfg(feature="zzlink-ice-quic-experimental")]
+    InstallStandby(Stream,Box<Coordination>),
     // Test controller represents the verified control-plane permit. No
     // automatic fallback to another peer, unauthorized lane, or future epoch.
     Attach(Stream,bool,bool,oneshot::Sender<ResultType<()>>),
@@ -466,6 +475,8 @@ fn transport_control_class(bytes:&[u8])->Option<bool>{
 }
 
 struct Bridge {
+    #[cfg(feature="zzlink-ice-quic-experimental")]
+    initial:Option<initial_standby::Pending>,
     session:SessionId,
     authorization:Arc<AtomicBool>,
     owner_binding:Arc<std::sync::Mutex<Option<SessionId>>>,diag:Arc<std::sync::OnceLock<super::session_diagnostics::Trace>>,
@@ -502,6 +513,7 @@ impl Bridge {
         Ok(Self{
             session,authorization:Arc::new(AtomicBool::new(false)),owner_binding:Arc::new(std::sync::Mutex::new(None)),diag:Arc::new(std::sync::OnceLock::new()),coordination:None,relay:Some(Lane::spawn(relay)),direct:direct.map(Lane::spawn),direct_ipv6:false,direct_quic:false,repeat_allowed:false,
             #[cfg(feature="zzlink-quic-experimental")] carrier:None,
+            #[cfg(feature="zzlink-ice-quic-experimental")] initial:None,
             routes:vec![Route::Relay],active_epoch:0,
             pending:BTreeMap::new(),incoming:BTreeMap::new(),
             next_send:0,acked:0,next_recv:0,write_offset:0,hold_acks:false,
@@ -1103,6 +1115,12 @@ impl Bridge {
                     if !hold {self.send_ack().await;}
                     let _=answer.send(());
                 }
+                #[cfg(feature="zzlink-ice-quic-experimental")]
+                Event::Control(Some(Command::StartStandby(tx)))=>{
+                    if let Some(plan)=self.initial.take(){plan.start(tx);}
+                }
+                #[cfg(feature="zzlink-ice-quic-experimental")]
+                Event::Control(Some(Command::InstallStandby(stream,c)))=>self.install_standby(stream,*c),
                 Event::Control(Some(Command::Snapshot(answer)))=>{let _=answer.send(self.snapshot());}
                 #[cfg(feature="zzlink-quic-experimental")]
                 Event::Control(Some(Command::AttachAppFlow(permit,channels,answer)))=>{

@@ -2259,6 +2259,27 @@ pub(super) async fn controller_path_mode(
     let ipv6=lane.family_ipv6();
     Ok((lane,2,ipv6))
 }
+#[derive(Debug)]
+pub(super) struct EmptyMatrix;
+impl std::fmt::Display for EmptyMatrix {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("neither peer verified a QUIC matrix pair")
+    }
+}
+impl std::error::Error for EmptyMatrix {}
+
+fn verified_matrix_ready(
+    creds: &Credentials, attempt: Id, ready: &[u8], local: [u16; matrix::PAIRS],
+) -> ResultType<[u16; matrix::PAIRS]> {
+    let remote = matrix::decode_ready(verify_path(creds, attempt, MATRIX_READY, ready)?)?;
+    // An authenticated empty READY ends the host worker without nomination.
+    // A missing READY or asymmetric proof must keep the ordinary cooldown.
+    if remote == [0; matrix::PAIRS] && local == [0; matrix::PAIRS] {
+        bail!(EmptyMatrix);
+    }
+    Ok(remote)
+}
+
 async fn controller_path_with(
     creds: &Credentials,
     identity: &sign::SecretKey,
@@ -2310,10 +2331,10 @@ async fn controller_path_with(
             MATRIX_READY,
             Duration::from_secs(4),
         )).await?;
-        let remote_samples =
-            matrix::decode_ready(verify_path(creds, attempt, MATRIX_READY, &ready)?)?;
+        let local_samples = proved.samples();
+        let remote_samples = verified_matrix_ready(creds, attempt, &ready, local_samples)?;
         let chosen = matrix::choose(
-            proved.samples(),
+            local_samples,
             remote_samples,
             relay_rtt.as_millis().min(u64::MAX as u128) as u64,
         )
@@ -2365,6 +2386,21 @@ async fn controller_path_with(
 #[cfg(test)]
 mod persistent_cycle_tests{
     use super::*;
+    #[test]
+    fn only_matching_authenticated_empty_matrix_qualifies_for_shorter_wait() {
+        hbb_common::sodiumoxide::init().unwrap();
+        let creds = Credentials { session: fresh(), secret: mac::gen_key() };
+        let attempt = fresh();
+        let empty = [0; matrix::PAIRS];
+        let mut wire = path_frame(&creds, attempt, MATRIX_READY, &matrix::encode_ready(empty)).unwrap();
+        let qualifies = |id, frame: &[u8], local| verified_matrix_ready(&creds, id, frame, local)
+            .is_err_and(|e| e.is::<EmptyMatrix>());
+        assert!(qualifies(attempt, &wire, empty));
+        assert!(!qualifies(fresh(), &wire, empty));
+        assert!(!qualifies(attempt, &wire, [20, 0, 0, 0]));
+        *wire.last_mut().unwrap() ^= 1;
+        assert!(!qualifies(attempt, &wire, empty));
+    }
     #[test]
     fn generation_prefix_does_not_control_fresh_probe_pacing(){
         let mut left=[0;32];left[..8].copy_from_slice(&1u64.to_be_bytes());

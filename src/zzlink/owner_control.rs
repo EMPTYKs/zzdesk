@@ -714,6 +714,8 @@ impl ControllerOwner{
         let creds=self.credentials.as_ref().ok_or_else(||anyhow!("owner credentials missing"))?;
         let creds=Credentials{session:creds.session,secret:creds.secret.clone()};
         let identity=self.identity.clone();
+        #[cfg(feature="zzlink-ice-quic-experimental")]
+        let direct_first=bridge.owner_active();
         bridge.authorize(creds.session)?;self.bridge=Some(bridge.clone());
         #[cfg(feature="zzlink-quic-experimental")]
         let quic_rx=if super::quic_candidate::controller_enabled(){
@@ -729,6 +731,8 @@ impl ControllerOwner{
             if let Some(mut rx)=quic_rx{
                 use super::quic_candidate as q;
                 let enabled=||bridge.owner_active()&&q::controller_enabled();
+                #[cfg(feature="zzlink-ice-quic-experimental")]
+                if direct_first && wait_quic_return_to_relay(&bridge,0,&enabled).await.is_none(){return;}
                 let mut history=adaptive_strategy::CandidateHistory::default();
                 // With both independent transports opted in, start the
                 // existing RTC retry immediately, not after a QUIC timeout.
@@ -845,14 +849,16 @@ impl ControllerOwner{
                                 // Never create two candidates while a direct route is active or transitioning.
                                 let Some(dwell)=wait_quic_return_to_relay(&bridge,prior_epoch,&enabled).await else{return;};
                                 history.note_confirmed(attempt_epoch,capture_adaptive_epoch().await,mode,ipv6,dwell,tokio::time::Instant::now());
-                                if !scheduler.complete(permit,adaptive_strategy::Outcome::CoordinatedRelayRecovery){return;}
+                                if !scheduler.complete_recovery(permit,dwell){return;}
                                 log::info!("ZZLink QUIC: confirmed relay recovery; fresh socket reprobe scheduled");
                             }
                             None=>{scheduler.complete(permit,adaptive_strategy::Outcome::Stop);break;},
                             failed=>{
                                 let error=match &failed{Some(Ok(Err(e)))=>Some(e),_=>None};
                                         {use crate::zzlink::session_diagnostics::{Protocol,Stage};let stage=if error.is_some_and(|e|e.is::<super::quic_network::NetworkChanged>()){Stage::NetworkChanged}else if error.is_none(){Stage::Timeout}else{Stage::Failed};bridge.trace_event(Protocol::Quic,stage,retry_cycle.saturating_mul(16).saturating_add(round as u64).min(1_000_000)as u32,None);}
-                                let failure=adaptive_failure(error);
+                                let failure=if q::controller_round_limit()==3 && error.is_some_and(|e|e.is::<q::EmptyMatrix>()){
+                                    adaptive_strategy::Outcome::EmptyMatrix
+                                }else{adaptive_failure(error)};
                                 let network_changed=matches!(&failure,adaptive_strategy::Outcome::NetworkChanged(_));
                                 if !scheduler.complete(permit,failure){return;}
                                 if network_changed&&round==1&&enabled(){
@@ -894,6 +900,39 @@ mod retry_tests{
     use super::*;
     use std::sync::atomic::{AtomicUsize,Ordering};
     use hbb_common::tokio::time::Instant;
+
+    #[cfg(feature="zzlink-quic-experimental")]
+    #[tokio::test(start_paused=true)]
+    async fn stable_direct_return_accelerates_only_the_next_verified_independent_cycle(){
+        use adaptive_strategy::{CancellationMeasurement,Outcome,Race,Strategy};
+        let owner=[1;32];
+        for (race,dwell,verified,fast) in [
+            (Race::Independent,120,true,true), (Race::Independent,9,true,false),
+            (Race::Independent,120,false,false), (Race::ParallelRtc,120,true,false),
+        ]{
+            let mut scheduler=Strategy::<u8>::new(owner,None,3,race);
+            let first=scheduler.begin(owner).unwrap();
+            tokio::time::advance(Duration::from_secs(120)).await;
+            assert!(scheduler.complete_recovery(first,Duration::from_secs(dwell)));
+            let second=scheduler.begin(owner).unwrap();
+            if race==Race::Independent {
+                assert!(scheduler.complete(second,Outcome::EmptyMatrix));
+                assert_eq!(scheduler.pending_delay(owner),Some(Duration::from_secs(1)));
+            }else{
+                assert!(scheduler.complete(second,Outcome::PreAdmissionFailed(Default::default())));
+            }
+            let last=scheduler.begin(owner).unwrap();
+            assert!(scheduler.complete(last,Outcome::PreAdmissionFailed(
+                CancellationMeasurement{waited:Duration::from_millis(35),verified})));
+            let delay=scheduler.rollover_delay(2,owner,0);
+            if fast {
+                assert!((Duration::from_secs(7)..=Duration::from_secs(9)).contains(&delay));
+            } else {
+                assert!(delay>=Duration::from_secs(60));
+            }
+            assert!(scheduler.rollover_delay(2,owner,1)>=Duration::from_secs(60));
+        }
+    }
 
     #[cfg(feature="zzlink-quic-experimental")]
     #[tokio::test(start_paused=true)]

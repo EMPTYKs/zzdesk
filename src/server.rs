@@ -252,6 +252,10 @@ pub async fn create_tcp_connection(
         && meta.relay_transport && !meta.is_kcp && meta.rtc_peer_id.is_none()
         && meta.control_permissions.is_none() && meta.controlled_context.is_none()
         && !Config::is_proxy();
+    #[cfg(feature="zzlink-ice-quic-experimental")]
+    let allow_zzlink=allow_zzlink || (meta.initial_quic && meta.rtc_peer_id.is_some() && !meta.is_kcp
+        && meta.control_permissions.is_none() && meta.controlled_context.is_none()
+        && crate::zzlink::quic_candidate::host_enabled());
     if meta.relay_transport && crate::zzlink::bootstrap::host_owner_requested(){
         log::info!("ZZLink migration: host relay eligible={}, listener_ready={}",allow_zzlink,crate::rtc_signaling::handover_listener_ready());
     }
@@ -281,6 +285,11 @@ pub async fn create_tcp_connection(
         Protocol::OtherDirect
     };
     let (stream,zzlink_bridge)=match prepared {
+        #[cfg(feature="zzlink-ice-quic-experimental")]
+        Some(prepared) if meta.initial_quic=>{
+            let (stream,owner)=crate::zzlink::virtual_stream::wrap_initial(stream,prepared,false,addr.is_ipv6())?;
+            (stream,Some(owner))
+        }
         Some(prepared)=>{let (stream,owner)=crate::zzlink::virtual_stream::wrap(stream,prepared,false)?;(stream,Some(owner))},
         None=>(stream,None),
     };

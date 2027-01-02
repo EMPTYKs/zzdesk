@@ -1816,6 +1816,12 @@ impl Connection<'_> {
             self.tx_from_authed.clone(),
             self.lr.clone(),
         ));
+        #[cfg(feature="zzlink-ice-quic-experimental")]
+        if self.diagnostic_initial==crate::zzlink::session_diagnostics::Protocol::Quic
+            && self.is_authed_remote_conn() && self.is_remote() && !self.awaiting_2fa
+            && self.control_permissions.is_none() && self.stream.is_secured(){
+            if let Some(bridge)=self.zzlink_bridge.as_ref(){bridge.start_standby().await;}
+        }
         self.session_last_recv_time = SESSIONS
             .lock()
             .unwrap()
@@ -3988,6 +3994,9 @@ impl Connection<'_> {
                             return true;
                         }
                         if self.zzlink_owner.is_none() && self.zzlink_bridge.is_some() {
+                            #[cfg(feature="zzlink-ice-quic-experimental")]
+                            if self.diagnostic_initial==crate::zzlink::session_diagnostics::Protocol::Quic
+                                && !self.zzlink_bridge.as_ref().is_some_and(|b|b.owner_active()){return true;}
                             // The encrypted bridge already positively negotiated the
                             // server capability. Transient RTC listener readiness is
                             // not an authorization policy: a reconnecting listener

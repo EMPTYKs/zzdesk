@@ -108,7 +108,8 @@ pub(crate) async fn race_initial_quic<T>(
         result=&mut quic=>match result{Ok(v)=>Ok(v),Err(_)=>existing.await},
     }
 }
-pub(crate) async fn connect_initial_quic(host:&str,key:&str,target:&str)->ResultType<(Stream,Option<Vec<u8>>)>{
+pub(crate) async fn connect_initial_quic(host:&str,key:&str,target:&str)
+    ->ResultType<(Stream,Option<Vec<u8>>,Option<crate::zzlink::virtual_stream::BridgeHandle>)>{
     if !initial_quic_available(){bail!("initial QUIC disabled");}
     timeout(Duration::from_millis(REQUESTED_MS+HANDSHAKE_MS*2+SIGNAL_CLOSE_MS+INITIAL_KX_MS),async{
         let mut ch=timeout(Duration::from_millis(HANDSHAKE_MS),channel(host,key,CONTROLLER)).await??;
@@ -116,7 +117,7 @@ pub(crate) async fn connect_initial_quic(host:&str,key:&str,target:&str)->Result
         let m=timeout(Duration::from_millis(HANDSHAKE_MS),async{ch.send(frame).await?;ch.recv().await}).await??;
         let mut s=invite(&ch,&m,Some(target),Some(&nonce))?;
         let duration=Duration::from_millis(s.attempt_ms);
-        let (mut stream,_addr)=timeout(duration,
+        let (mut stream,addr)=timeout(duration,
             crate::zzlink::quic_candidate::negotiate_initial_ice(&mut InitialQuicSignal::new(&mut ch,&mut s),true,duration,false)).await??;
         let expected=s.other_pk.0.to_vec();
         let _=timeout(Duration::from_millis(SIGNAL_CLOSE_MS),signal_send(&mut ch,&mut s,CLOSE,Bytes::new())).await;
@@ -124,10 +125,15 @@ pub(crate) async fn connect_initial_quic(host:&str,key:&str,target:&str)->Result
         // Ordinary peer KX/login is still mandatory. The QUIC TLS channel is
         // already mutual and pinned; the initial byte layer starts with no
         // application cipher, so fallback cannot masquerade as app KX success.
-        let pk=timeout(Duration::from_millis(INITIAL_KX_MS),crate::client::Client::secure_connection(target,s.signed_id_pk,key,&mut stream)).await??;
+        let (pk,prepared)=timeout(Duration::from_millis(INITIAL_KX_MS),
+            crate::client::Client::secure_connection_zzlink(target,s.signed_id_pk,key,&mut stream,true)).await??;
         if !stream.is_secured()||pk.as_ref()!=Some(&expected){bail!("initial QUIC application peer KX failed");}
         log::info!("ZZLink initial QUIC: authenticated peer KX established");
-        Ok((stream,pk))
+        if let Some(prepared)=prepared{
+            let (stream,bridge)=crate::zzlink::virtual_stream::wrap_initial(stream,prepared,true,addr.is_ipv6())?;
+            return Ok((stream,pk,Some(bridge)));
+        }
+        Ok((stream,pk,None))
     }).await?
 }
 #[cfg(not(target_os="ios"))]
@@ -249,10 +255,19 @@ mod tests{
         assert!(la.ip().is_loopback()&&ra.ip().is_loopback());
         assert!(!left.is_secured()&&!right.is_secured());
         let (client,server)=timeout(Duration::from_millis(INITIAL_KX_MS),async{tokio::join!(
-            crate::client::Client::secure_connection(&host.own_id,c.signed_id_pk.clone(),&raw_root,&mut left),
-            crate::server::identity_handshake_with_identity(&mut right,true,host.own_id.clone(),ts.0.to_vec(),tp.0.to_vec())
+            crate::client::Client::secure_connection_zzlink(&host.own_id,c.signed_id_pk.clone(),&raw_root,&mut left,true),
+            crate::server::identity_handshake_zzlink(&mut right,true,host.own_id.clone(),ts.0.to_vec(),tp.0.to_vec(),!late)
         )}).await?;
-        assert_eq!(client?,Some(tp.0.to_vec()));server?;
+        let (pk,ctrl_plan)=client?;
+        assert_eq!(pk,Some(tp.0.to_vec()));
+        let host_plan=server?;
+        let _handles=if late{
+            assert!(ctrl_plan.is_none()&&host_plan.is_none());None
+        }else{
+            let (a,ctrl)=crate::zzlink::virtual_stream::wrap_initial(left,ctrl_plan.unwrap(),true,false)?;
+            let (b,host)=crate::zzlink::virtual_stream::wrap_initial(right,host_plan.unwrap(),false,false)?;
+            left=a;right=b;Some((ctrl,host))
+        };
         assert!(left.is_secured()&&right.is_secured());
         println!("signed initial QUIC fixture window_ms={window_ms} late={late} tls_ready_ms={} application_kx_ready_ms={}",tls_ready.as_millis(),started.elapsed().as_millis());
         let mut msg=AppMessage::new();msg.set_test_delay(TestDelay{time:789,..Default::default()});

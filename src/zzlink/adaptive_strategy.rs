@@ -38,6 +38,7 @@ impl Attempt {
 }
 
 pub(super) enum Outcome {
+    EmptyMatrix,
     PreAdmissionFailed(CancellationMeasurement),
     NetworkChanged(CancellationMeasurement),
     /// The actual application bridge confirmed direct then returned to relay.
@@ -63,13 +64,14 @@ pub(super) struct Strategy<E> {
     race: Race,
     cycle_started: Instant,
     clean_final_retirement: bool,
+    stable_recovery: bool,
 }
 impl<E: Clone + Eq> Strategy<E> {
     pub(super) fn new(owner: [u8;32], epoch: Option<E>, budget: u8, race: Race) -> Self {
         Self {
             owner, epoch, generation:0, used:0, budget:budget.min(3), active:None,
             stopped:owner==[0;32]||budget==0, delay:Duration::ZERO, race,
-            cycle_started:Instant::now(), clean_final_retirement:false,
+            cycle_started:Instant::now(), clean_final_retirement:false, stable_recovery:false,
         }
     }
 
@@ -95,6 +97,7 @@ impl<E: Clone + Eq> Strategy<E> {
         self.generation=self.generation.wrapping_add(1);
         self.active=None;
         self.clean_final_retirement=false;
+        self.stable_recovery=false;
         // A new network can have different latency and mapping behaviour.
         // Keep the existing long reconnect cooldown and total offer budget.
         self.delay=Duration::from_secs(5);
@@ -110,14 +113,12 @@ impl<E: Clone + Eq> Strategy<E> {
         !self.stopped && self.active.is_none() && self.used>=self.budget
     }
 
-    /// One bounded first rollover acceleration, never based on packet loss,
-    /// guessed NAT behaviour or an unverified cancellation. A complete long
-    /// cycle has already spent at least 35 seconds; keep a further 7–9 sec
-    /// quiet interval. Subsequent cycles and lost ACKs use legacy backoff.
+    /// A confirmed return from a stable direct route earns the first-cycle
+    /// quiet interval once. The signed generation and retry budget never reset.
     pub(super) fn rollover_delay(&self, cycle:u64, hint:[u8;32], missing:u8) -> Duration {
         let eligible=self.exhausted() && self.clean_final_retirement &&
             self.generation==0 && self.race==Race::Independent;
-        rollover_delay_for(cycle,hint,missing,self.cycle_started.elapsed(),eligible)
+        rollover_delay_for(cycle,hint,missing,self.cycle_started.elapsed(),eligible,self.stable_recovery)
     }
 
     // Only a clean retired independent owner with an old *known* epoch can
@@ -149,6 +150,12 @@ impl<E: Clone + Eq> Strategy<E> {
         Some(permit)
     }
 
+    pub(super) fn complete_recovery(&mut self, permit:Attempt, dwell:Duration) -> bool {
+        if !self.complete(permit,Outcome::CoordinatedRelayRecovery) { return false; }
+        self.stable_recovery=dwell>=Duration::from_secs(10);
+        true
+    }
+
     /// Never use a historical result to alter a new network generation or a
     /// different owner. An unknown epoch does not allow any cross-attempt RTT
     /// reuse: every reduced cooldown comes from the receipt of this permit.
@@ -160,6 +167,9 @@ impl<E: Clone + Eq> Strategy<E> {
         self.clean_final_retirement=false;
         match result {
             Outcome::Stop => { self.stopped=true; self.delay=Duration::ZERO; }
+            Outcome::EmptyMatrix => {
+                self.delay=Duration::from_secs(1);
+            }
             Outcome::NetworkChanged(receipt) => {
                 self.epoch=None; self.invalidate_network();
                 // The receipt wait has already elapsed; do not accelerate a
@@ -233,9 +243,9 @@ impl<E:Clone+Eq> CandidateHistory<E>{
     }
 }
 
-fn rollover_delay_for(cycle:u64,hint:[u8;32],missing:u8,elapsed:Duration,eligible:bool)->Duration {
+fn rollover_delay_for(cycle:u64,hint:[u8;32],missing:u8,elapsed:Duration,eligible:bool,recovered:bool)->Duration {
     let jitter=u16::from_be_bytes([hint[0],hint[1]]) as u64;
-    if cycle==0 && missing==0 && eligible && elapsed>=Duration::from_secs(35) {
+    if (cycle==0 || recovered) && missing==0 && eligible && elapsed>=Duration::from_secs(35) {
         Duration::from_secs(7)+Duration::from_millis(jitter%2_001)
     } else {
         let seconds=20_u64.saturating_mul(cycle.saturating_add(1)).min(60);
@@ -368,14 +378,14 @@ mod fast_rollover_tests {
         for n in [0u16, 1, 2000, 5000, 65535] {
             let mut hint=OWNER;
             hint[..2].copy_from_slice(&n.to_be_bytes());
-            let early=rollover_delay_for(0,hint,0,Duration::from_secs(35),true);
+            let early=rollover_delay_for(0,hint,0,Duration::from_secs(35),true,false);
             assert!(early>=Duration::from_secs(7) && early<=Duration::from_secs(9));
-            let normal=rollover_delay_for(0,hint,0,Duration::from_secs(34),true);
+            let normal=rollover_delay_for(0,hint,0,Duration::from_secs(34),true,false);
             assert!(normal>=Duration::from_secs(20));
-            assert_eq!(normal,rollover_delay_for(0,hint,0,Duration::from_secs(42),false));
-            assert_eq!(normal,rollover_delay_for(0,hint,1,Duration::from_secs(42),true));
-            assert!(rollover_delay_for(1,hint,0,Duration::from_secs(42),true)>=Duration::from_secs(40));
-            assert!(rollover_delay_for(2,hint,0,Duration::from_secs(42),true)>=Duration::from_secs(60));
+            assert_eq!(normal,rollover_delay_for(0,hint,0,Duration::from_secs(42),false,false));
+            assert_eq!(normal,rollover_delay_for(0,hint,1,Duration::from_secs(42),true,false));
+            assert!(rollover_delay_for(1,hint,0,Duration::from_secs(42),true,false)>=Duration::from_secs(40));
+            assert!(rollover_delay_for(2,hint,0,Duration::from_secs(42),true,false)>=Duration::from_secs(60));
         }
     }
     #[test]

@@ -1341,9 +1341,7 @@ async fn finish_ice_lane(
     finish_ice_lane_mode(agent,conn,local,peer_cert,session,attempt,hello_hash,controller,fixture,network,true).await
 }
 
-/// Initial pre-login transport selects the unchanged owner/2 byte lane.
-/// Owner/3 is only used for an established virtual bridge, never ordinary
-/// initial application login with no virtual ACK/control classifier.
+/// Extra streams require mutual ALPN support and an application bridge.
 async fn finish_ice_lane_mode(
     agent: AgentGuard,
     conn: Arc<dyn Conn + Send + Sync>,
@@ -1986,6 +1984,7 @@ async fn recv_ice(
 struct ProgressiveIce {
     first: Option<Instant>,
     early: [u8;2],
+    first_ip: [Option<std::net::IpAddr>;2],
     deferred: Vec<Arc<dyn Candidate+Send+Sync>>,
     open: bool,
     staged: usize,
@@ -2001,7 +2000,13 @@ impl ProgressiveIce {
         let start=*self.first.get_or_insert(now);
         if !self.open&&now.duration_since(start)>=Self::HEAD_START{self.expand(agent)?;}
         let family=usize::from(c.addr().is_ipv6());
-        if self.open||self.early[family]<2 {
+        // Two STUN observations can describe the same egress. Give the
+        // first distinct address one early slot without starving IPv6.
+        let ip=c.addr().ip();
+        let diverse=self.early[family]==2&&self.first_ip[family].is_some_and(|first|first!=ip);
+        if self.early[family]==0{self.first_ip[family]=Some(ip);}
+        else if self.first_ip[family]!=Some(ip){self.first_ip[family]=None;}
+        if self.open||self.early[family]<2||diverse {
             self.early[family]=self.early[family].saturating_add(1);
             agent.add_remote_candidate(&c)?;
         }else{
@@ -2145,6 +2150,12 @@ async fn channel_trickle_prepared(
     let mut stale = 0;
     let mut progressive=ProgressiveIce::default();
     while selected.is_none() || !ready {
+        // A single advertised endpoint can still yield a peer-reflexive pair.
+        // Only the controller cancels, after both authenticated lists ended empty.
+        if role==1 && local_end && reader.ended && trace.first_local.is_none()
+            && reader.next==0 && selected.is_none() && !ready {
+            bail!("ICE no public candidates on either peer");
+        }
         let expand_at=progressive.deadline();
         let wake_at=expand_at.unwrap_or_else(||Instant::now()+Duration::from_secs(60));
         tokio::select! {
@@ -2382,6 +2393,23 @@ pub(in crate::zzlink) async fn ice_host_path(
     .await??;
     hbb_common::log::info!("ZZLink ICE-QUIC: host verified direct UDP and mutual TLS role=2 tls_ms={}",tls_started.elapsed().as_millis());
     Ok(lane)
+}
+#[cfg(feature = "zzlink-ice-quic-experimental")]
+#[tokio::test]
+async fn ice_quic_empty_completed_lists_release_the_controller_without_waiting_for_checks() {
+    hbb_common::sodiumoxide::init().unwrap();
+    let creds = Credentials { session: fresh(), secret: mac::gen_key() };
+    let attempt = fresh();
+    let agent = fixture_agent(false).await.unwrap();
+    let (ufrag, pwd) = agent.get_local_user_credentials().await;
+    let remote = IceHello { ufrag, pwd, certificate: Identity::new().unwrap().cert };
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.send(trickle_frame(&creds, &attempt, 2, 0, None).unwrap()).await.unwrap();
+    // Production filtering excludes the fixture's only (loopback) address.
+    let result = timeout(Duration::from_secs(2),
+        channel_trickle(&agent, &creds, attempt, 1, &remote, &mut |_| Ok(()), &mut rx, false)).await;
+    agent.finish().await.unwrap();
+    assert!(matches!(result, Ok(Err(e)) if e.to_string().contains("no public candidates")));
 }
 #[cfg(feature = "zzlink-ice-quic-experimental")]
 #[tokio::test]

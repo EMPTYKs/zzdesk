@@ -10,10 +10,8 @@ use hbb_common::futures::{SinkExt,StreamExt,stream::FuturesUnordered};
 const CLASS_QUEUE:usize=16;
 const DEFERRED_INBOUND:usize=80;
 const BATCH_PER_CLASS:usize=8;
-// File pacing is advisory, only on a verified owner/4 physical QUIC path.
-// Input (including gamepad-class Input), Control, Audio and Video are
-// never gated. A near-full upstream queue takes the original draining
-// behavior to avoid creating a new unreliable admission bottleneck.
+// Only verified owner/4 QUIC bulk streams are paced. Input, control and
+// audio stay unrestricted. Near-full upstream queues drain at full speed.
 const SAMPLE_INTERVAL:Duration=Duration::from_millis(250);
 const FILE_INTERVAL:Duration=Duration::from_millis(20);
 const UPSTREAM_RELIEF:usize=12;
@@ -49,9 +47,10 @@ impl FilePacer{
         let elevated=s.rtt_ms>=100&&s.rtt_ms>=self.floor_rtt.saturating_add(40);
         // Loss declarations may lag their send window: do not compute a
         // misleading loss ratio or react to an isolated packet. Observe
-        // only real active bulk with sustained high latency + congestion,
-        // or interactive backlog + congestion. Never classify idle data.
-        let poor=bulk_pending&&sent>0&&signal&&(elevated||interactive_pending);
+        // active traffic. Queuing delay can precede loss when interactive
+        // traffic is already waiting behind a bulk transfer.
+        let queued=interactive_pending&&elevated&&s.rtt_ms>=self.floor_rtt.saturating_mul(2);
+        let poor=bulk_pending&&sent>0&&(queued||signal&&(elevated||interactive_pending));
         if poor{
             self.bad=self.bad.saturating_add(1);self.good=0;
             if self.bad>=2{self.weak=true;}
@@ -88,6 +87,7 @@ pub(super) struct ClassLane{
     priority_burst:usize,
     measurement:Option<quinn::Connection>,
     file_pacer:FilePacer,
+    video_pacer:FilePacer,
     #[cfg(test)] hold_file:bool,
     task:tokio::task::JoinHandle<()>,
 }
@@ -106,6 +106,7 @@ impl ClassLane{
         // than continue reusing uncertain physical encryption.
         let task=tokio::spawn(async move{let _=drivers.next().await;});
         Self{tx:tx.try_into().ok().unwrap(),rx:rx.try_into().ok().unwrap(),task,priority_burst:0,measurement,file_pacer:FilePacer::default(),
+            video_pacer:FilePacer::default(),
             #[cfg(test)] hold_file:false}
     }
     async fn drive(mut stream:FramedStream,mut outbound:mpsc::Receiver<Vec<u8>>,
@@ -236,6 +237,7 @@ impl CarrierState{
         // applies to the legacy shared relay or control/interactive classes.
         let now=Instant::now();
         let file_pending=self.channels.outbound[Class::File.index()].len();
+        let video_pending=self.channels.outbound[Class::Video.index()].len();
         let interactive_pending=self.channels.outbound[Class::Input.index()].len()>0||
             self.channels.outbound[Class::Audio.index()].len()>0;
         if let Some(side)=lane.appflow.as_mut(){
@@ -248,6 +250,8 @@ impl CarrierState{
                 if side.file_pacer.previous.is_none_or(|(at,_)|now.saturating_duration_since(at)>=SAMPLE_INTERVAL){
                     let sample=WireSample::read(measurement);
                     side.file_pacer.observe(now,sample,file_busy,interactive_busy);
+                    let video_busy=video_pending>0||side.tx[Class::Video.index()].capacity()<CLASS_QUEUE;
+                    side.video_pacer.observe(now,sample,video_busy&&interactive_busy,interactive_busy);
                     if side.file_pacer.weak&&side.file_pacer.report_at.is_none_or(|at|
                         now.saturating_duration_since(at)>=Duration::from_secs(5)){
                         hbb_common::log::info!("ZZLink appflow: weak file pacing cap_20ms={} rtt_ms={} cwnd_bytes={} file_queued={} interactive_pending={}",
@@ -260,6 +264,8 @@ impl CarrierState{
         for class in [Class::Control,Class::Input,Class::Audio,Class::Video,Class::File]{
             let budget=if class==Class::File{
                 lane.appflow.as_mut().map_or(BATCH_PER_CLASS,|side|side.file_pacer.allowance(now,file_pending))
+            }else if class==Class::Video{
+                lane.appflow.as_mut().map_or(BATCH_PER_CLASS,|side|side.video_pacer.allowance(now,video_pending))
             }else{BATCH_PER_CLASS};
             // Use individual authenticated QUIC class streams if present;
             // otherwise the retained single encrypted physical lane.
@@ -284,6 +290,10 @@ impl CarrierState{
             if class==Class::File{
                 if let Some(side)=lane.appflow.as_mut(){
                     for _ in 0..sent{side.file_pacer.sent(file_pending);}
+                }
+            }else if class==Class::Video{
+                if let Some(side)=lane.appflow.as_mut(){
+                    for _ in 0..sent{side.video_pacer.sent(video_pending);}
                 }
             }
         }Ok(())
@@ -339,6 +349,7 @@ mod file_pacing_tests{
             tx:tx.try_into().ok().unwrap(),rx:side_rx.try_into().ok().unwrap(),
             priority_burst:0,measurement:None,
             file_pacer:FilePacer{weak:true,cap:1,..FilePacer::default()},
+            video_pacer:FilePacer::default(),
             hold_file:false,task:tokio::spawn(std::future::pending::<()>())
         };
         let (primary_tx,_primary_out)=mpsc::channel(16);
@@ -362,6 +373,19 @@ mod file_pacing_tests{
             assert_eq!(r.try_recv().unwrap(),vec![i]);
         }
         assert!(r.try_recv().is_err());
+    }
+
+    #[test]
+    fn interactive_backlog_with_sustained_delay_limits_bulk_before_loss(){
+        let t=Instant::now();
+        let mut p=FilePacer::default();
+        let s=WireSample{sent:0,lost:0,congestion:0,rtt_ms:40,cwnd:64*1024};
+        p.observe(t,s,true,false);
+        for i in 1..=4{
+            let at=t+i*SAMPLE_INTERVAL;
+            p.observe(at,WireSample{sent:u64::from(i)*50,rtt_ms:150,..s},true,i>=3);
+            assert_eq!(p.allowance(at,1),if i==4{1}else{8});
+        }
     }
 
     #[test]

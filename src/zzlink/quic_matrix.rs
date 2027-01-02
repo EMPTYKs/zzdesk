@@ -275,7 +275,12 @@ async fn prove_socket_cooperative(
     let mut sends = 0;
     let mut received = 0;
     let mut icmp_errors=0u8;
-    let mut cursor = 0;
+    // Try the other socket before exhausting the matching socket's
+    // alternate mappings. Preserve the first choice and per-path probes.
+    if let Some(i)=states.iter().position(|s|s.group!=states[0].group){
+        states[1..=i].rotate_right(1);
+    }
+    let mut cursor = 1;
     let mut learned = [false; MAX_SOCKETS];
     // Keep the previous same-IP correction quota independent of the
     // one-per-group provisional multi-egress correction.
