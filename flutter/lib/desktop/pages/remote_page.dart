@@ -99,6 +99,10 @@ class _RemotePageState extends State<RemotePage>
   StreamSubscription<DesktopTabState>? _gamepadTabSubscription;
   StreamSubscription<bool>? _gamepadOverlaySubscription;
   bool _gamepadMinimized = false;
+  bool _gamepadRestorePending = false;
+  final _gamepadForeground = GamepadForegroundProbe(() async =>
+      await const MethodChannel('zzdesk/gamepad-window')
+          .invokeMethod<bool>('isForeground') ?? false);
   bool _gamepadLifecycleResumed = true;
   String keyboardMode = "legacy";
   bool _isWindowBlur = false;
@@ -317,21 +321,37 @@ class _RemotePageState extends State<RemotePage>
   }
 
   void _syncGamepadFocus() {
+    if (!_ffi.ffiModel.pi.features.gamepadInput.value &&
+        _gamepadRequested.value) {
+      _gamepadRequested.value = false;
+      _gamepadHeartbeat?.cancel();
+      _gamepadHeartbeat = null;
+      _gamepadRestorePending = false;
+      _gamepadForeground.invalidate();
+    }
     _gamepadPublisher?.update(_gamepadFocusAllowed());
   }
 
-  bool _gamepadFocusAllowed() {
+  bool _gamepadFocusAllowed() =>
+      _gamepadActivationAllowed(_rawKeyFocusNode.hasPrimaryFocus);
+
+  // When the user explicitly clicks Enable, this also decides whether
+  // asking Flutter to focus the canvas is safe. A real focus lease always
+  // uses _gamepadFocusAllowed, never the provisional canvas value.
+  bool _gamepadActivationAllowed(bool canvasFocused) {
     if (!mounted) return false;
     return gamepadFocusAllowed(
       requested: _gamepadRequested.value,
-      windowFocused: stateGlobal.isFocused.value &&
-          !_isWindowBlur &&
-          _gamepadLifecycleResumed,
+      windowFocused: isWindows
+          ? _gamepadForeground.confirmed
+          : stateGlobal.isFocused.value &&
+              !_isWindowBlur &&
+              _gamepadLifecycleResumed,
       minimized: _gamepadMinimized,
       selectedTab: _isSelectedTab,
       overlayBlocked: _blockableOverlayState.middleBlocked.value ||
           _ffi.dialogManager.hasOpenDialog,
-      canvasFocused: _rawKeyFocusNode.hasPrimaryFocus,
+      canvasFocused: canvasFocused,
       peerReady: mounted &&
           _ffi.ffiModel.pi.isSet.value &&
           !_ffi.ffiModel.waitForFirstImage.value &&
@@ -342,18 +362,69 @@ class _RemotePageState extends State<RemotePage>
     );
   }
 
+  void _pauseGamepadForWindow() {
+    if (_gamepadRequested.value &&
+        (_rawKeyFocusNode.hasPrimaryFocus || _gamepadPublisher?.active == true)) {
+      _gamepadRestorePending = true;
+    }
+    _gamepadForeground.invalidate();
+    _gamepadPublisher?.update(false);
+  }
+
+  Future<void> _refreshGamepadForeground() async {
+    if (!isWindows || !mounted || !_gamepadRequested.value) return;
+    final focused = await _gamepadForeground.refresh();
+    if (!mounted || !_gamepadRequested.value || focused == null) return;
+    if (!focused) {
+      if (_rawKeyFocusNode.hasPrimaryFocus ||
+          _gamepadPublisher?.active == true) {
+        _gamepadRestorePending = true;
+      }
+      _gamepadPublisher?.update(false);
+      return;
+    }
+    // A real foreground window cannot be minimized. This repairs a
+    // stale latch when WM_RESTORE/WM_FOCUS are delivered out of order.
+    _gamepadMinimized = false;
+    if (_gamepadRestorePending && _gamepadActivationAllowed(true)) {
+      _gamepadRestorePending = false;
+      if (!_rawKeyFocusNode.hasPrimaryFocus) {
+        _rawKeyFocusNode.requestFocus();
+      }
+    }
+    _syncGamepadFocus();
+  }
+
   void _toggleGamepad() {
     if (!(isWindows || isMacOS) || !mounted) return;
-    _gamepadRequested.value = !_gamepadRequested.value;
+    final requested = !_gamepadRequested.value;
+    _gamepadRequested.value = requested;
     _gamepadHeartbeat?.cancel();
     _gamepadHeartbeat = null;
-    if (_gamepadRequested.value) {
-      // Toggling from a local toolbar isn't an active remote canvas. Require a
-      // fresh remote image focus and never auto-send local toolbar input.
-      _rawKeyFocusNode.unfocus();
-      _gamepadHeartbeat = Timer.periodic(
-          const Duration(milliseconds: 100), (_) => _syncGamepadFocus());
+    _gamepadForeground.invalidate();
+    _gamepadRestorePending = requested;
+    if (!requested) {
+      _gamepadPublisher?.update(false);
+      return;
     }
+    if (isWindows) {
+      _gamepadHeartbeat = Timer.periodic(const Duration(milliseconds: 100),
+          (_) => unawaited(_refreshGamepadForeground()));
+      unawaited(_refreshGamepadForeground());
+      return;
+    }
+    // An explicit click can return focus to the remote canvas, but only
+    // after the toolbar gesture and only if the session remains eligible.
+    // The publisher still waits for actual canvas focus before capture.
+    _gamepadHeartbeat = Timer.periodic(
+        const Duration(milliseconds: 100), (_) => _syncGamepadFocus());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_gamepadActivationAllowed(true)) return;
+      if (!_rawKeyFocusNode.hasPrimaryFocus) {
+        _rawKeyFocusNode.requestFocus();
+      }
+      _syncGamepadFocus();
+    });
     _syncGamepadFocus();
   }
 
@@ -567,7 +638,7 @@ class _RemotePageState extends State<RemotePage>
   @override
   void onWindowBlur() {
     super.onWindowBlur();
-    _gamepadPublisher?.update(false);
+    _pauseGamepadForWindow();
     // On windows, we use `focus` way to handle keyboard better.
     // Now on Linux, there's some rdev issues which will break the input.
     // We disable the `focus` way for Linux temporarily.
@@ -651,11 +722,14 @@ class _RemotePageState extends State<RemotePage>
       _ffi.inputModel.onWindowFocus();
     }
     _syncMacOSKeyboardGrab(reassert: true, allowInactiveLifecycle: true);
+    if (isWindows) unawaited(_refreshGamepadForeground());
   }
 
   @override
   void onWindowRestore() {
     super.onWindowRestore();
+    _gamepadMinimized = false;
+    if (isWindows) unawaited(_refreshGamepadForeground());
     // On windows, we use `onWindowRestore` way to handle window restore from
     // a minimized state.
     if (isWindows) {
@@ -670,6 +744,8 @@ class _RemotePageState extends State<RemotePage>
   @override
   void onWindowMaximize() {
     super.onWindowMaximize();
+    _gamepadMinimized = false;
+    if (isWindows) unawaited(_refreshGamepadForeground());
     WakelockManager.enable(_uniqueKey);
     // Update pointer lock center when window is maximized
     _updatePointerLockCenterIfNeeded();
@@ -711,7 +787,7 @@ class _RemotePageState extends State<RemotePage>
   void onWindowMinimize() {
     super.onWindowMinimize();
     _gamepadMinimized = true;
-    _gamepadPublisher?.update(false);
+    _pauseGamepadForWindow();
     WakelockManager.disable(_uniqueKey);
     if (isMacOS) {
       _macOSFullScreenFocusRecovery.cancel();

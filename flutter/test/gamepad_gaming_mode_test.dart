@@ -81,6 +81,17 @@ void main() {
     expect(model.gamepadGamingTargetFps.value, 0);
   });
 
+  testWidgets('terminal host status disables only the gamepad toolbar capability',
+      (tester) async {
+    final model = gFFI.ffiModel;
+    model.pi.features.gamepadInput.value = true;
+    model.pi.features.gamepadGamingMode.value = true;
+    final event = model.startEventListener(gFFI.sessionId, 'gamepad-status-fixture');
+    await event({'name': 'gamepad_unavailable'});
+    expect(model.pi.features.gamepadInput.value, isFalse);
+    expect(model.pi.features.gamepadGamingMode.value, isTrue);
+  });
+
   testWidgets('old peer status is ignored and malformed target cap is hidden',
       (tester) async {
     final model = gFFI.ffiModel;

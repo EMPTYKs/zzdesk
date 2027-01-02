@@ -24,3 +24,7 @@
 ## 第三方
 - Windows 后端使用 `vigem-client 0.1.4`（MIT，纯 Rust 访问 ViGEmBus）。[源码](https://github.com/casualx/vigem-client)，许可证原文见 `third-party-vigem-client-MIT.txt`；后续发行安装包需要包含对应版权/许可文本。未复制 ViGEmBus 驱动二进制，也未安装或重新分发驱动。用户可通过 [ViGEmBus 官方发行页](https://github.com/nefarius/ViGEmBus/releases) 获取匹配的已签名版本（该项目已归档）。
 - Moonlight/Sunshine 仅参考成熟的手柄采集、完整状态、低延迟队列与虚拟手柄架构，未复制其实现或协议代码；ZZDesk 的新消息格式和会话逻辑为独立实现。
+
+## 后续迭代：Windows 离线驱动安装
+1.0.5 已发行包维持原状；后续 Windows 构建内置官方最终版 ViGEmBus 1.22.0 原始签名安装文件与 BSD-3-Clause 许可。系统设置检测驱动服务状态，在未安装时提供本地用户明确确认的一键安装入口。校验官方精确文件 SHA-256 与 Windows Authenticode 签名，失败不启动，不进行静默安装，保留 Windows 管理员授权。安装不会开启远程手柄权限，不主动更新/替换已安装驱动，无远程安装 API，也不改变 Windows 安装器原有逻辑。安装后重新检测；如驱动未运行，提示重新启动并刷新。其他平台不携带 Windows 驱动。详细来源及许可见 flutter/windows/redist/gamepad/README.md。
+当前通过 7 项 Flutter 界面模拟测试和 3 项 Windows 原生文件验证；未经单独授权不在任何现用设备实际安装/卸载驱动，真实驱动安装、游戏兼容性仍需测试。

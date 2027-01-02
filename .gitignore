@@ -11,6 +11,8 @@ __pycache__
 src/version.rs
 *dmg
 *exe
+# Unmodified vendor-signed redistributable, pinned by SHA-256.
+!flutter/windows/redist/gamepad/ViGEmBus_1.22.0_x64_x86_arm64.exe
 *tgz
 cert.pfx
 *.bak

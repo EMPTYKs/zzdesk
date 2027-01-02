@@ -120,3 +120,13 @@ install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
 install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
+
+# Offline, optional Windows gamepad driver setup. Never installed by CMake.
+set(GAMEPAD_SETUP "${CMAKE_CURRENT_SOURCE_DIR}/redist/gamepad/ViGEmBus_1.22.0_x64_x86_arm64.exe")
+file(SHA256 "${GAMEPAD_SETUP}" GAMEPAD_SETUP_SHA256)
+if(NOT GAMEPAD_SETUP_SHA256 STREQUAL "89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a")
+  message(FATAL_ERROR "Bundled ViGEmBus installer checksum mismatch")
+endif()
+install(FILES "${GAMEPAD_SETUP}"
+  "${CMAKE_CURRENT_SOURCE_DIR}/redist/gamepad/LICENSE-ViGEmBus.txt"
+  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}/redist/gamepad" COMPONENT Runtime)

@@ -1825,6 +1825,8 @@ impl<T: InvokeUiSession> Remote<T> {
                         } else if status == 2 {
                             self.reset_gamepad(peer).await;
                             self.peer_info.support_gamepad = false;
+                            self.peer_info.support_gamepad_rumble = false;
+                            self.handler.gamepad_unavailable();
                             if !self.handler.lc.read().unwrap().view_only.v {
                                 self.handler.msgbox("custom-nocancel", "Enable gamepad forwarding", "Gamepad forwarding unavailable. The remote device must allow gamepad input and have a compatible signed driver. Reconnect to apply changes.", "");
                             }
@@ -2800,9 +2802,17 @@ impl<T: InvokeUiSession> Remote<T> {
         #[cfg(windows)] let allowed=allowed && crate::gamepad_windows::foreground_window_belongs_to_process();
         let mut generation = if allowed { crate::gamepad::focus_generation(session) } else { None };
         #[cfg(windows)]
-        let pads = if generation.is_some() { crate::gamepad_windows::read_pads() } else { [None; 4] };
+        let sample = generation.and_then(|_| crate::gamepad_windows::read_pads());
         #[cfg(not(windows))]
-        let pads = if let Some(pads)=generation.and_then(|g|crate::gamepad::platform_pads(session,g)){pads}else{generation=None;[None;4]};
+        let sample = generation.and_then(|g| crate::gamepad::platform_pads(session, g));
+        let pads = if let Some(pads) = self.gamepad.fresh_pads(sample, std::time::Instant::now()) {
+            pads
+        } else {
+            // Backend warm-up, focus loss, or transient presence change:
+            // release held input without an artificial physical unplug.
+            generation = None;
+            [None; 4]
+        };
         let slots=pads.iter().enumerate().fold(0u8,|mask,(i,p)|if p.is_some(){mask|(1<<i)}else{mask});
         if self.gamepad_rumble_active && self.gamepad_rumble_generation!=generation {
             self.stop_gamepad_rumble();
@@ -2817,6 +2827,18 @@ impl<T: InvokeUiSession> Remote<T> {
         self.gamepad_rumble_generation=generation;self.gamepad_rumble_slots=slots;
         let rumble= generation.is_some() && self.peer_info.support_gamepad_rumble && pads.iter().any(Option::is_some);
         if self.gamepad_rumble_active&&!rumble{
+            // A fresh empty sample means physical removal, not revoked
+            // authorization. Keep enumeration alive for USB/Bluetooth replug.
+            #[cfg(windows)]
+            if generation.is_some() {
+                crate::gamepad_windows::mute_rumble_for_hotplug();
+                self.gamepad_rumble_active=false;
+                self.gamepad_rumble_slots=0;
+                self.gamepad_rumble_generation=None;
+            } else {
+                self.stop_gamepad_rumble();
+            }
+            #[cfg(not(windows))]
             self.stop_gamepad_rumble();
             let mut msg=Message::new();msg.set_gamepad_rumble_enable(false);allow_err!(peer.send(&msg).await);
         }

@@ -337,5 +337,17 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable gaming mode (low latency / high refresh)", "Enable gaming mode (low latency / high refresh)"),
         ("Disable gaming mode (low latency / high refresh)", "Disable gaming mode (low latency / high refresh)"),
         ("Target FPS cap (not measured FPS)", "Target FPS cap (not measured FPS)"),
+        ("Gamepad driver checking", "Checking gamepad driver…"),
+        ("Gamepad driver install confirmation", "Use the bundled official signed ViGEmBus 1.22.0 installer offline. Windows will ask for administrator consent. Installation does not enable remote gamepad permission."),
+        ("Gamepad driver installation cancelled", "Gamepad driver installation cancelled"),
+        ("Gamepad driver installation failed", "Gamepad driver installation failed. Retry or check Windows messages."),
+        ("Gamepad driver installing", "Complete gamepad driver installation in the installer."),
+        ("Gamepad driver missing", "Gamepad driver not installed"),
+        ("Gamepad driver package missing", "Bundled driver package missing. Reinstall ZZDesk."),
+        ("Gamepad driver restart required", "Driver installed but not running. Restart Windows, then reopen settings."),
+        ("Gamepad driver running", "Gamepad driver installed and running"),
+        ("Gamepad driver signature invalid", "Bundled driver verification failed. Reinstall genuine ZZDesk."),
+        ("Gamepad driver status unavailable", "Unable to check gamepad driver. Reopen settings to retry."),
+        ("Install gamepad driver", "Install gamepad driver"),
     ].iter().cloned().collect();
 }

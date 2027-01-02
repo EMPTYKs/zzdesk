@@ -423,6 +423,10 @@ class FfiModel with ChangeNotifier {
         handlePlatformAdditions(evt, sessionId, peerId);
       } else if (name == 'gamepad_rumble') {
         onGamepadRumble?.call(evt);
+      } else if (name == 'gamepad_unavailable') {
+        // Native host declined/terminated forwarding. Never show an enabled
+        // toolbar action for a capability this session can no longer use.
+        _pi.features.gamepadInput.value = false;
       } else if (name == 'gamepad_gaming_status') {
         _handleGamepadGamingStatus(evt);
       } else if (name == 'connection_ready' ||

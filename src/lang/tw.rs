@@ -983,5 +983,17 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable gaming mode (low latency / high refresh)", "啟用遊戲模式（低延遲 / 高更新率）"),
         ("Disable gaming mode (low latency / high refresh)", "關閉遊戲模式（低延遲 / 高更新率）"),
         ("Target FPS cap (not measured FPS)", "目標畫面速率上限（非實測畫面速率）"),
+        ("Gamepad driver checking", "正在偵測手把驅動程式…"),
+        ("Gamepad driver install confirmation", "使用內建的官方 ViGEmBus 1.22.0 已簽署驅動程式安裝檔，無需連線。Windows 將要求管理員確認。安裝不會自動開啟遠端手把權限。"),
+        ("Gamepad driver installation cancelled", "已取消驅動程式安裝"),
+        ("Gamepad driver installation failed", "驅動程式安裝失敗，請重試或檢查 Windows 提示"),
+        ("Gamepad driver installing", "正在安裝手把驅動程式，請完成安裝程式中的操作"),
+        ("Gamepad driver missing", "未安裝手把驅動程式"),
+        ("Gamepad driver package missing", "內建驅動程式安裝檔遺失，請重新安裝 ZZDesk"),
+        ("Gamepad driver restart required", "驅動程式已安裝但未執行，請重新啟動 Windows 後重新開啟設定。"),
+        ("Gamepad driver running", "手把驅動程式已安裝並執行"),
+        ("Gamepad driver signature invalid", "內建驅動程式驗證失敗，請重新安裝正版 ZZDesk"),
+        ("Gamepad driver status unavailable", "無法取得手把驅動程式狀態，請重新開啟設定後重試。"),
+        ("Install gamepad driver", "安裝手把驅動程式"),
     ].iter().cloned().collect();
 }

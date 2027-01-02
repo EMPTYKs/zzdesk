@@ -1283,16 +1283,7 @@ impl Connection<'_> {
                     #[cfg(windows)]
                     conn.portable_check();
                     #[cfg(windows)]
-                    if conn.gamepad_host.is_some() {
-                        if !conn.gamepad_allowed() {
-                            conn.gamepad_host.take();
-                            conn.send_gamepad_status(2).await;
-                        } else {
-                            let status = conn.gamepad_host.as_ref().map_or(0, |host| host.take_feedback());
-                            if status == 2 { conn.gamepad_host.take(); }
-                            if status != 0 { conn.send_gamepad_status(status).await; }
-                        }
-                    }
+                    { let _ = conn.poll_gamepad_status().await; }
                     #[cfg(windows)]
                     if let Some((impl_key, _)) = conn.privacy_preparation.as_ref() {
                         let impl_key = impl_key.clone();
@@ -2285,12 +2276,30 @@ impl Connection<'_> {
     }
 
     fn gamepad_feedback_active(&self)->bool{
-        #[cfg(windows)] {self.gamepad_host.as_ref().map_or(false,|h|h.rumble_supported())}
+        #[cfg(windows)] {self.gamepad_host.is_some()}
         #[cfg(not(windows))] {false}
+    }
+
+    // A transient neutral/reset request must not wait for the one-second
+    // maintenance timer. Reuse the existing gamepad feedback loop; the
+    // maintenance loop remains a fallback. Atomic take_feedback prevents
+    // duplicate notifications. Authorization is checked before any feedback.
+    #[cfg(windows)]
+    async fn poll_gamepad_status(&mut self) -> bool {
+        if self.gamepad_host.is_none() { return false; }
+        if !self.gamepad_allowed() {
+            self.gamepad_host.take();
+            self.send_gamepad_status(2).await;
+            return false;
+        }
+        let status = self.gamepad_host.as_ref().map_or(0, |host| host.take_feedback());
+        if status == 2 { self.gamepad_host.take(); }
+        if status != 0 { self.send_gamepad_status(status).await; }
+        self.gamepad_host.is_some()
     }
     async fn poll_gamepad_rumble(&mut self){
         #[cfg(windows)] {
-            if !self.gamepad_allowed(){return;}
+            if !self.poll_gamepad_status().await { return; }
             let feedback=self.gamepad_host.as_ref().map(|h|h.take_rumble()).unwrap_or([None;4]);
             for (slot,entry) in feedback.into_iter().enumerate(){
                 if let Some((low,high))=entry {

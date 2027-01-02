@@ -4,6 +4,31 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:zzdesk/desktop/pages/gamepad_focus_lease.dart';
 
 void main() {
+  test('exact foreground probe rejects results from before blur', () async {
+    final delayed = Completer<bool>();
+    var calls = 0;
+    final probe = GamepadForegroundProbe(() {
+      calls++;
+      return calls == 1 ? delayed.future : Future.value(true);
+    });
+    final first = probe.refresh();
+    expect(await probe.refresh(), isNull);
+    probe.invalidate();
+    delayed.complete(true);
+    expect(await first, isNull);
+    expect(probe.confirmed, isFalse);
+    expect(await probe.refresh(), isTrue);
+    expect(probe.confirmed, isTrue);
+    probe.invalidate();
+    expect(probe.confirmed, isFalse);
+  });
+
+  test('foreground query failure remains fail closed', () async {
+    final probe = GamepadForegroundProbe(() async => throw StateError('unavailable'));
+    expect(await probe.refresh(), isFalse);
+    expect(probe.confirmed, isFalse);
+  });
+
   test('requires every focus and permission condition', () {
     bool allowed({
       bool requested = true,

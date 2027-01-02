@@ -754,6 +754,9 @@ impl InvokeUiSession for FlutterHandler {
     fn gamepad_rumble(&self,slot:u8,low:u16,high:u16,duration:u16){
         self.push_event("gamepad_rumble",&[("slot",&slot.to_string()),("low",&low.to_string()),("high",&high.to_string()),("durationMs",&duration.to_string())],&[]);
     }
+    fn gamepad_unavailable(&self){
+        self.push_event::<&str>("gamepad_unavailable",&[],&[]);
+    }
     fn gamepad_gaming_status(&self,enabled:bool,target:u32){
         self.push_event("gamepad_gaming_status",&[("enabled",if enabled{"Y"}else{"N"}),("targetFps",&target.to_string())],&[]);
     }

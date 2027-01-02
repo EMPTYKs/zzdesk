@@ -949,5 +949,17 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable gaming mode (low latency / high refresh)", ""),
         ("Disable gaming mode (low latency / high refresh)", ""),
         ("Target FPS cap (not measured FPS)", ""),
+        ("Gamepad driver checking", ""),
+        ("Gamepad driver install confirmation", ""),
+        ("Gamepad driver installation cancelled", ""),
+        ("Gamepad driver installation failed", ""),
+        ("Gamepad driver installing", ""),
+        ("Gamepad driver missing", ""),
+        ("Gamepad driver package missing", ""),
+        ("Gamepad driver restart required", ""),
+        ("Gamepad driver running", ""),
+        ("Gamepad driver signature invalid", ""),
+        ("Gamepad driver status unavailable", ""),
+        ("Install gamepad driver", ""),
     ].iter().cloned().collect();
 }

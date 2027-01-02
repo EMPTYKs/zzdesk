@@ -20,6 +20,44 @@ bool gamepadFocusAllowed({
     keyboardAllowed &&
     !viewOnly;
 
+/// A fresh, strictly window-specific observation. An in-flight result from
+/// before a blur/minimize/toggle cannot grant a new foreground lease.
+class GamepadForegroundProbe {
+  GamepadForegroundProbe(this._read);
+  final Future<bool> Function() _read;
+  final Stopwatch _clock = Stopwatch()..start();
+  int _generation = 0;
+  int? _confirmedMs;
+  bool _busy = false;
+
+  bool get confirmed => _confirmedMs != null &&
+      _clock.elapsedMilliseconds - _confirmedMs! < 200;
+
+  void invalidate() {
+    _generation++;
+    _confirmedMs = null;
+  }
+
+  // Null means coalesced or invalidated by a newer local event.
+  Future<bool?> refresh() async {
+    if (_busy) return null;
+    _busy = true;
+    final generation = _generation;
+    try {
+      final value = await _read();
+      if (generation != _generation) return null;
+      _confirmedMs = value ? _clock.elapsedMilliseconds : null;
+      return value;
+    } catch (_) {
+      if (generation != _generation) return null;
+      _confirmedMs = null;
+      return false;
+    } finally {
+      _busy = false;
+    }
+  }
+}
+
 /// Renews a short-lived native lease without ever accumulating async FFI calls.
 /// A close/focus loss behind an in-flight renewal is always sent next.
 class GamepadFocusPublisher {

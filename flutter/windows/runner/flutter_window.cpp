@@ -18,8 +18,31 @@
 #include <memory>
 
 #include "win32_desktop.h"
+#include "gamepad_driver_setup.h"
 
 namespace {
+
+// Query only this Flutter engine's real top-level window. No focus is
+// acquired or moved and no window handle leaves the local engine.
+void RegisterGamepadForegroundQuery(flutter::FlutterViewController* controller) {
+  HWND view = controller->view()->GetNativeWindow();
+  flutter::MethodChannel<> channel(
+      controller->engine()->messenger(), "zzdesk/gamepad-window",
+      &flutter::StandardMethodCodec::GetInstance());
+  channel.SetMethodCallHandler(
+      [view](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+        if (call.method_name() != "isForeground") {
+          result->NotImplemented();
+          return;
+        }
+        HWND root = IsWindow(view) ? GetAncestor(view, GA_ROOT) : nullptr;
+        const bool foreground = root && IsWindowVisible(root) &&
+            !IsIconic(root) && GetForegroundWindow() == root;
+        result->Success(flutter::EncodableValue(foreground));
+      });
+}
+
 
 // If the window is resized between the creation of the Flutter surface and the
 // present of the first frame - which is what the PowerToys FancyZones option
@@ -103,6 +126,7 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  RegisterGamepadForegroundQuery(flutter_controller_.get());
 
   flutter::MethodChannel<> channel(
     flutter_controller_->engine()->messenger(),
@@ -110,7 +134,15 @@ bool FlutterWindow::OnCreate() {
     &flutter::StandardMethodCodec::GetInstance());
 
   channel.SetMethodCallHandler(
-    [](const flutter::MethodCall<>& call, std::unique_ptr<flutter::MethodResult<>> result) {
+    [this](const flutter::MethodCall<>& call, std::unique_ptr<flutter::MethodResult<>> result) {
+      if (call.method_name() == "gamepadDriverStatus") {
+        result->Success(flutter::EncodableValue(gamepad_driver_setup::Status()));
+        return;
+      }
+      if (call.method_name() == "installGamepadDriver") {
+        result->Success(flutter::EncodableValue(gamepad_driver_setup::Install(GetHandle())));
+        return;
+      }
       if (call.method_name() == "bumpMouse") {
         auto arguments = call.arguments();
 
@@ -149,6 +181,7 @@ bool FlutterWindow::OnCreate() {
     auto *flutter_view_controller =
         reinterpret_cast<flutter::FlutterViewController *>(controller);
     auto *registry = flutter_view_controller->engine();
+    RegisterGamepadForegroundQuery(flutter_view_controller);
     TextureRgbaRendererPluginCApiRegisterWithRegistrar(
         registry->GetRegistrarForPlugin("TextureRgbaRendererPlugin"));
     FlutterGpuTextureRendererPluginCApiRegisterWithRegistrar(

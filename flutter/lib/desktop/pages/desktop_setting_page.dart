@@ -15,6 +15,7 @@ import 'package:zzdesk/common/widgets/default_server_override.dart';
 import 'package:zzdesk/common/widgets/setting_widgets.dart';
 import 'package:zzdesk/consts.dart';
 import 'package:zzdesk/desktop/pages/desktop_home_page.dart';
+import 'package:zzdesk/desktop/pages/gamepad_driver_setting.dart';
 import 'package:zzdesk/common/widgets/keyboard_shortcuts/page_body.dart';
 import 'package:zzdesk/desktop/pages/desktop_keyboard_shortcuts_page.dart';
 import 'package:zzdesk/desktop/pages/desktop_tab_page.dart';
@@ -1375,6 +1376,10 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
               _OptionCheckBox(
                   context, 'Allow remote gamepad forwarding', 'allow-gamepad-forwarding',
                   enabled: enabled && mode != _AccessMode.view),
+            if (isWindows)
+              GamepadDriverSetting(
+                  enabled: enabled && mode != _AccessMode.view,
+                  text: translate),
             if (isWindows)
               _OptionCheckBox(
                   context, 'Enable remote printer', kOptionEnableRemotePrinter,

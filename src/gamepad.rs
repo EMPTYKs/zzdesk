@@ -104,6 +104,41 @@ pub(crate) fn valid_wire(data: &[u8]) -> bool {
     Frame::decode(data).is_some()
 }
 
+// Preserve a previously observed slot through a short fresh-sample gap.
+// Each missing slot becomes neutral immediately, without pausing another
+// physical pad. No observation at all still requires the session reset path.
+const PRESENCE_DEBOUNCE: Duration = Duration::from_millis(300);
+#[derive(Default)]
+struct PadPresenceFilter {
+    confirmed: [bool; PAD_COUNT],
+    missing_since: [Option<Instant>; PAD_COUNT],
+}
+impl PadPresenceFilter {
+    fn observe(&mut self, sample: Option<Pads>, now: Instant) -> Option<Pads> {
+        let Some(mut pads) = sample else {
+            self.missing_since = [None; PAD_COUNT];
+            return None;
+        };
+        for (i, pad) in pads.iter_mut().enumerate() {
+            if pad.is_some() {
+                self.confirmed[i] = true;
+                self.missing_since[i] = None;
+            } else if self.confirmed[i] {
+                let since = *self.missing_since[i].get_or_insert(now);
+                if now.saturating_duration_since(since) < PRESENCE_DEBOUNCE {
+                    // Never replay the last buttons/axes. The other slots
+                    // continue using only the current fresh sample.
+                    *pad = Some(PadState::default());
+                } else {
+                    self.confirmed[i] = false;
+                    self.missing_since[i] = None;
+                }
+            }
+        }
+        Some(pads)
+    }
+}
+
 /// State sender. Activation and every route boundary begin with an ordered reset.
 /// No background gamepad input is sent until a local foreground lease exists.
 #[derive(Default)]
@@ -114,8 +149,13 @@ pub(crate) struct Controller {
     sent: Option<Instant>,
     focus_generation: Option<u64>,
     needs_snapshot: bool,
+    presence: PadPresenceFilter,
 }
 impl Controller {
+    pub(crate) fn fresh_pads(&mut self, sample: Option<Pads>, now: Instant) -> Option<Pads> {
+        self.presence.observe(sample, now)
+    }
+
     fn frame(&mut self, pads: Pads, reset: bool, now: Instant) -> Vec<u8> {
         self.seq = self.seq.checked_add(1).expect("gamepad sequence exhausted");
         self.last = pads;
@@ -143,6 +183,10 @@ impl Controller {
         now: Instant,
     ) -> Option<Vec<u8>> {
         if self.focus_generation != generation {
+            hbb_common::log::info!(
+                "Gamepad authorized foreground sample: {}",
+                if generation.is_some() { "ready" } else { "released or pending" }
+            );
             self.focus_generation = generation;
             if let Some(reset) = self.reset(now) {
                 return Some(reset);
@@ -339,10 +383,11 @@ impl RumbleGate {
 mod native {
     use super::*;
     use crate::gamepad_windows::HostBackend;
+    use std::collections::VecDeque;
     use std::sync::{
         atomic::{AtomicBool, AtomicU8, Ordering},
-        mpsc::{self, SyncSender, TrySendError},
-        Arc, Mutex,
+        mpsc,
+        Arc, Condvar, Mutex,
     };
     use std::thread;
     static HOST_IN_USE: AtomicBool = AtomicBool::new(false);
@@ -357,8 +402,68 @@ mod native {
             HOST_IN_USE.store(false, Ordering::Release);
         }
     }
+    // A reset is a release boundary, not ordinary queued input. Keep at most
+    // 32 reports and discard obsolete states before the worker sees a reset.
+    const INPUT_CAPACITY: usize = 32;
+    #[derive(Default)]
+    struct InputQueue {
+        frames: VecDeque<(Frame, Instant)>,
+        barrier: u64,
+        reset_required: bool,
+    }
+    enum InputEvent { Report(Frame, Instant), ResetRequired, Idle }
+    impl InputQueue {
+        fn push(&mut self, frame: Frame, at: Instant) -> bool {
+            if frame.reset {
+                self.barrier = frame.seq;
+                self.frames.clear();
+                self.frames.push_back((frame, at));
+                return false;
+            }
+            if self.reset_required { return false; }
+            if self.frames.len() >= INPUT_CAPACITY {
+                self.frames.clear();
+                self.barrier = frame.seq;
+                self.reset_required = true;
+                return true;
+            }
+            self.frames.push_back((frame, at));
+            false
+        }
+        fn pop(&mut self) -> InputEvent {
+            if self.reset_required {
+                self.reset_required = false;
+                return InputEvent::ResetRequired;
+            }
+            match self.frames.pop_front() {
+                Some((frame, at)) => InputEvent::Report(frame, at),
+                None => InputEvent::Idle,
+            }
+        }
+        fn current(&self, seq: u64) -> bool {
+            !self.reset_required && seq >= self.barrier
+        }
+    }
+    #[derive(Default)]
+    struct InputMailbox {
+        queue: Mutex<InputQueue>,
+        wake: Condvar,
+    }
+    impl InputMailbox {
+        fn recv(&self) -> Result<InputEvent, String> {
+            let mut q = self.queue.lock().map_err(|_| "gamepad queue unavailable")?;
+            if q.frames.is_empty() && !q.reset_required {
+                q = self.wake.wait_timeout(q, Duration::from_millis(20))
+                    .map_err(|_| "gamepad queue unavailable")?.0;
+            }
+            Ok(q.pop())
+        }
+        fn current(&self, seq: u64) -> bool {
+            self.queue.lock().map_or(false, |q| q.current(seq))
+        }
+    }
     pub(crate) struct HostSession {
-        sender: SyncSender<(Frame, Instant)>,
+        inbox: Arc<InputMailbox>,
         stop: Arc<AtomicBool>,
         window: Instant,
         count: u16,
@@ -380,7 +485,8 @@ mod native {
                 return Err("gamepad host already in use".into());
             }
             let owner = Owner;
-            let (tx, rx) = mpsc::sync_channel::<(Frame, Instant)>(32);
+            let inbox = Arc::new(InputMailbox::default());
+            let worker_inbox = inbox.clone();
             let (ready_tx, ready_rx) = mpsc::sync_channel(1);
             let stop = Arc::new(AtomicBool::new(false));
             let worker_stop = stop.clone();
@@ -411,7 +517,7 @@ mod native {
                     let mut last_rumble=[(0u16,0u16);PAD_COUNT];
                     let mut last_rumble_refresh=Instant::now();
                     let mut apply =
-                        |backend:&mut HostBackend, pads: Pads, preserve_devices: bool, at: Instant| -> Result<(), String> {
+                        |backend:&mut HostBackend, pads: Pads, preserve_devices: bool, at: Instant, seq: u64| -> Result<bool, String> {
                             let pads = if preserve_devices {
                                 neutralized(applied)
                             } else {
@@ -425,21 +531,26 @@ mod native {
                                     continue;
                                 }
                                 if p.is_some() && !preserve_devices {
+                                    if worker_stop.load(Ordering::Acquire) || !host_enabled() {
+                                        return Err("gamepad authorization ended".into());
+                                    }
+                                    if at.elapsed() >= LEASE || !worker_inbox.current(seq) {
+                                        return Ok(false);
+                                    }
                                     backend.prepare(i)?;
-                                    if worker_stop.load(Ordering::Acquire)
-                                        || !host_enabled()
-                                        || at.elapsed() >= LEASE
-                                    {
-                                        return Err(
-                                            "gamepad report expired during device preparation"
-                                                .into(),
-                                        );
+                                    if worker_stop.load(Ordering::Acquire) || !host_enabled() {
+                                        return Err("gamepad authorization ended".into());
+                                    }
+                                    // Never replay a stale/superseded held input. A neutral
+                                    // reset is recoverable; a driver error/revocation is not.
+                                    if at.elapsed() >= LEASE || !worker_inbox.current(seq) {
+                                        return Ok(false);
                                     }
                                 }
                                 backend.set(i, *p)?;
                                 applied[i] = *p;
                             }
-                            Ok(())
+                            Ok(true)
                         };
                     loop {
                         if worker_stop.load(Ordering::Acquire) {
@@ -453,21 +564,38 @@ mod native {
                             last_permission_check = now;
                         }
                         if gate.expire(now) {
-                            if apply(&mut backend, EMPTY, true, Instant::now()).is_err() {
+                            if apply(&mut backend, EMPTY, true, Instant::now(), 0).is_err() {
                                 break;
                             }
                             worker_feedback.store(1, Ordering::Release);
                         }
-                        match rx.recv_timeout(Duration::from_millis(20)) {
-                            Ok((frame, at)) => {
+                        match worker_inbox.recv() {
+                            Ok(InputEvent::ResetRequired) => {
+                                gate.armed = false;
+                                gate.state = EMPTY;
+                                gate.last = None;
+                                if let Err(err) = apply(&mut backend, EMPTY, true, Instant::now(), 0) {
+                                    hbb_common::log::warn!("Gamepad neutral reset failed: {}", err);
+                                    break;
+                                }
+                                rumble = [(0, 0); PAD_COUNT];
+                                if let Ok(mut pending) = worker_rumble_pending.lock() {
+                                    *pending = [Some((0, 0)); PAD_COUNT];
+                                }
+                                worker_feedback.store(1, Ordering::Release);
+                            }
+                            Ok(InputEvent::Report(frame, at)) => {
                                 let now = Instant::now();
                                 if worker_stop.load(Ordering::Acquire) {
                                     break;
                                 }
+                                if !worker_inbox.current(frame.seq) {
+                                    continue;
+                                }
                                 if now.saturating_duration_since(at) >= LEASE {
                                     gate.armed = false;
                                     gate.state = EMPTY;
-                                    if apply(&mut backend, EMPTY, true, Instant::now()).is_err() {
+                                    if apply(&mut backend, EMPTY, true, Instant::now(), 0).is_err() {
                                         break;
                                     }
                                     worker_feedback.store(1, Ordering::Release);
@@ -475,14 +603,33 @@ mod native {
                                 }
                                 // Clear native state even if expiry occurred while recv waited.
                                 if gate.expire(now) {
-                                    if apply(&mut backend, EMPTY, true, Instant::now()).is_err() {
+                                    if apply(&mut backend, EMPTY, true, Instant::now(), 0).is_err() {
                                         break;
                                     }
                                     worker_feedback.store(1, Ordering::Release);
                                 }
                                 if let Some(pads) = gate.accept(frame, now) {
-                                    if apply(&mut backend,pads, frame.reset, at).is_err() {
-                                        break;
+                                    match apply(&mut backend, pads, frame.reset, at, frame.seq) {
+                                        Ok(true) => {}
+                                        Ok(false) => {
+                                            gate.armed = false;
+                                            gate.state = EMPTY;
+                                            gate.last = None;
+                                            if let Err(err) = apply(&mut backend, EMPTY, true, Instant::now(), 0) {
+                                                hbb_common::log::warn!("Gamepad neutral reset failed: {}", err);
+                                                break;
+                                            }
+                                            rumble = [(0, 0); PAD_COUNT];
+                                            if let Ok(mut pending) = worker_rumble_pending.lock() {
+                                                *pending = [Some((0, 0)); PAD_COUNT];
+                                            }
+                                            worker_feedback.store(1, Ordering::Release);
+                                            continue;
+                                        }
+                                        Err(err) => {
+                                            hbb_common::log::warn!("Gamepad backend stopped: {}", err);
+                                            break;
+                                        }
                                     }
                                     if frame.reset {
                                         rumble=[(0,0);PAD_COUNT];
@@ -491,8 +638,11 @@ mod native {
                                     }
                                 }
                             }
-                            Err(mpsc::RecvTimeoutError::Timeout) => {}
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            Ok(InputEvent::Idle) => {}
+                            Err(err) => {
+                                hbb_common::log::warn!("Gamepad input queue stopped: {}", err);
+                                break;
+                            }
                         }
                         let enabled=worker_rumble_enabled.load(Ordering::Acquire);
                         if enabled {
@@ -511,14 +661,14 @@ mod native {
                         }
                         if refresh {last_rumble_refresh=Instant::now();}
                     }
-                    let _ = apply(&mut backend,EMPTY, false, Instant::now()); // backend Drop is second line of defense
+                    let _ = apply(&mut backend,EMPTY, false, Instant::now(), 0); // backend Drop is second line of defense
                     worker_feedback.store(2, Ordering::Release);
                     worker_stop.store(true, Ordering::Release);
                 })
                 .map_err(|e| e.to_string())?;
             match ready_rx.recv_timeout(Duration::from_secs(2)) {
                 Ok(Ok(rumble_supported)) => Ok(Self {
-                    sender: tx,
+                    inbox,
                     stop,
                     window: Instant::now(),
                     count: 0,
@@ -567,10 +717,15 @@ mod native {
                 return false;
             }
             self.last_seq = f.seq;
-            match self.sender.try_send((f, now)) {
-                Ok(()) => true,
-                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
+            let Ok(mut q) = self.inbox.queue.lock() else {
+                return false;
+            };
+            if q.push(f, now) {
+                hbb_common::log::debug!("Gamepad queue saturated; requesting neutral reset");
             }
+            drop(q);
+            self.inbox.wake.notify_one();
+            true
         }
     }
     #[cfg(test)]
@@ -578,12 +733,58 @@ mod native {
         use super::*;
 
         #[test]
+        fn focus_release_discards_older_queued_input_and_preserves_new_reset() {
+            let mut q = InputQueue::default();
+            let now = Instant::now();
+            let frame = |seq, reset| Frame { seq, pads: EMPTY, reset };
+            for seq in 1..=32 { assert!(!q.push(frame(seq, false), now)); }
+            assert!(!q.push(frame(33, true), now));
+            assert!(!q.current(32));
+            assert!(!q.push(frame(65, false), now));
+            assert!(matches!(q.pop(), InputEvent::Report(f, _) if f.seq == 33 && f.reset));
+            assert!(matches!(q.pop(), InputEvent::Report(f, _) if f.seq == 65));
+            assert!(matches!(q.pop(), InputEvent::Idle));
+            for seq in 66..=97 { assert!(!q.push(frame(seq, false), now)); }
+            assert!(q.push(frame(98, false), now));
+            assert!(!q.current(97));
+            assert!(!q.push(frame(99, false), now));
+            assert!(!q.push(frame(100, true), now));
+            assert!(matches!(q.pop(), InputEvent::ResetRequired));
+            assert!(matches!(q.pop(), InputEvent::Report(f, _) if f.seq == 100 && f.reset));
+            assert!(matches!(q.pop(), InputEvent::Idle));
+        }
+
+        #[test]
+        fn repeated_release_and_overflow_never_replay_pre_reset_state() {
+            let now = Instant::now();
+            let mut q = InputQueue::default();
+            let mut gate = Gate::default();
+            let mut seq = 0u64;
+            for _ in 0..1000 {
+                for _ in 0..=INPUT_CAPACITY {
+                    seq += 1;
+                    q.push(Frame { seq, pads: [Some(PadState { buttons: 0x1000, ..Default::default() }), None, None, None], reset: false }, now);
+                }
+                assert!(matches!(q.pop(), InputEvent::ResetRequired));
+                gate.armed = false;
+                gate.state = EMPTY;
+                assert!(matches!(q.pop(), InputEvent::Idle));
+                seq += 1;
+                q.push(Frame { seq, pads: EMPTY, reset: true }, now);
+                let InputEvent::Report(reset, _) = q.pop() else { panic!("missing release"); };
+                assert_eq!(gate.accept(reset, now), Some(EMPTY));
+                assert!(q.current(seq));
+                assert!(!q.current(seq - 1));
+            }
+        }
+
+        #[test]
         fn host_submit_bounds_replay_and_queue_without_driver() {
-            let (sender, receiver) = mpsc::sync_channel(32);
+            let inbox = Arc::new(InputMailbox::default());
             let stop = Arc::new(AtomicBool::new(false));
             let feedback = Arc::new(AtomicU8::new(0));
             let mut session = HostSession {
-                sender,
+                inbox: inbox.clone(),
                 stop: stop.clone(),
                 window: Instant::now(),
                 count: 0,
@@ -604,18 +805,23 @@ mod native {
             assert!(!session.submit(&[1, 2, 3]));
             assert!(session.submit(&reset(1)));
             assert!(session.submit(&reset(1))); // duplicate is ignored
-            assert_eq!(receiver.try_recv().unwrap().0.seq, 1);
-            assert!(receiver.try_recv().is_err());
+            assert!(matches!(inbox.queue.lock().unwrap().pop(), InputEvent::Report(f, _) if f.seq == 1));
+            assert!(matches!(inbox.queue.lock().unwrap().pop(), InputEvent::Idle));
             for seq in 2..=250 {
                 assert!(session.submit(&reset(seq)));
-                assert_eq!(receiver.try_recv().unwrap().0.seq, seq);
+                assert!(matches!(inbox.queue.lock().unwrap().pop(), InputEvent::Report(f, _) if f.seq == seq));
             }
             assert!(!session.submit(&reset(251)));
             session.window = Instant::now() - Duration::from_secs(1);
+            let state = |seq| Frame { seq, pads: EMPTY, reset: false }.encode();
             for seq in 252..284 {
-                assert!(session.submit(&reset(seq)));
+                assert!(session.submit(&state(seq)));
             }
-            assert!(!session.submit(&reset(284))); // bounded queue
+            assert!(session.submit(&state(284))); // ordinary backlog must not disable the session
+            assert!(matches!(inbox.queue.lock().unwrap().pop(), InputEvent::ResetRequired));
+            assert!(matches!(inbox.queue.lock().unwrap().pop(), InputEvent::Idle));
+            assert!(session.submit(&reset(285)));
+            assert!(matches!(inbox.queue.lock().unwrap().pop(), InputEvent::Report(f, _) if f.seq == 285 && f.reset));
             feedback.store(1, Ordering::Release);
             assert_eq!(session.take_feedback(), 1);
             assert_eq!(session.take_feedback(), 0);
@@ -627,6 +833,7 @@ mod native {
     impl Drop for HostSession {
         fn drop(&mut self) {
             self.stop.store(true, Ordering::Release);
+            self.inbox.wake.notify_one();
         }
     }
 }
@@ -675,6 +882,56 @@ mod tests {
         publish_platform_state(id,window,&hex);assert!(platform_pads(id,gen).is_some());
         publish_focus(id,window,false);assert!(platform_pads(id,gen).is_none());
     }
+    #[test]
+    fn pause_and_transient_empty_never_publish_false_unplug() {
+        let start = Instant::now();
+        let mut filter = PadPresenceFilter::default();
+        assert_eq!(filter.observe(Some(active()), start), Some(active()));
+        assert!(filter.observe(None, start + Duration::from_millis(10)).is_none());
+        let neutral = neutralized(active());
+        assert_eq!(filter.observe(Some(EMPTY), start + Duration::from_secs(10)), Some(neutral));
+        assert_eq!(filter.observe(Some(EMPTY), start + Duration::from_millis(10299)), Some(neutral));
+        assert_eq!(filter.observe(Some(active()), start + Duration::from_millis(10300)), Some(active()));
+        // A real unplug remains absent for a full confirmed interval.
+        assert_eq!(filter.observe(Some(EMPTY), start + Duration::from_secs(11)), Some(neutral));
+        assert_eq!(filter.observe(Some(EMPTY), start + Duration::from_millis(11300)), Some(EMPTY));
+    }
+
+    #[test]
+    fn focus_gaps_reset_absence_timer_and_keep_other_pad_live() {
+        let now = Instant::now();
+        let mut filter = PadPresenceFilter::default();
+        let mut original = active();
+        original[3] = Some(PadState { buttons: 0x2000, ..Default::default() });
+        let mut partial = original;
+        partial[3] = None;
+        let mut expected = partial;
+        expected[3] = Some(PadState::default());
+        assert_eq!(filter.observe(Some(original), now), Some(original));
+        assert_eq!(filter.observe(Some(partial), now + Duration::from_millis(10)), Some(expected));
+        assert!(filter.observe(None, now + Duration::from_millis(310)).is_none());
+        assert_eq!(filter.observe(Some(partial), now + Duration::from_secs(3)), Some(expected));
+        assert_eq!(filter.observe(Some(partial), now + Duration::from_millis(3299)), Some(expected));
+        assert_eq!(filter.observe(Some(partial), now + Duration::from_millis(3300)), Some(partial));
+        assert_eq!(filter.observe(Some(original), now + Duration::from_millis(3301)), Some(original));
+    }
+
+    #[test]
+    fn two_pads_removal_timers_are_independent() {
+        let now = Instant::now();
+        let mut filter = PadPresenceFilter::default();
+        let first = Some(PadState { buttons: 0x1000, ..Default::default() });
+        let second = Some(PadState { buttons: 0x2000, ..Default::default() });
+        let both = [first, second, None, None];
+        let neutral = Some(PadState::default());
+        assert_eq!(filter.observe(Some(both), now), Some(both));
+        assert_eq!(filter.observe(Some([first,None,None,None]), now+Duration::from_millis(10)),Some([first,neutral,None,None]));
+        assert_eq!(filter.observe(Some([None,None,None,None]), now+Duration::from_millis(100)),Some([neutral,neutral,None,None]));
+        assert_eq!(filter.observe(Some(EMPTY), now+Duration::from_millis(310)),Some([neutral,None,None,None]));
+        assert_eq!(filter.observe(Some([first,None,None,None]), now+Duration::from_millis(320)),Some([first,None,None,None]));
+        assert_eq!(filter.observe(Some(both), now+Duration::from_millis(321)),Some(both));
+    }
+
     #[test]
     fn codec_strict_roundtrip() {
         let f = Frame {

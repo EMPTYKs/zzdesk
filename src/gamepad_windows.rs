@@ -297,16 +297,33 @@ fn read_xinput_pads() -> [Option<PadState>; SLOTS] {
     pads
 }
 
-pub(crate) fn read_pads() -> [Option<PadState>; SLOTS] {
+// Log only changes in availability; never log actual controls or identities.
+static CAPTURE_STATE: AtomicUsize = AtomicUsize::new(0);
+fn observed_sample(sample: Option<[Option<PadState>; SLOTS]>) -> Option<[Option<PadState>; SLOTS]> {
+    let (code, label) = match sample {
+        None => (1, "pending"),
+        Some(pads) if pads.iter().all(Option::is_none) => (2, "fresh empty"),
+        Some(_) => (3, "fresh present"),
+    };
+    if CAPTURE_STATE.swap(code, Ordering::AcqRel) != code {
+        hbb_common::log::info!("Gamepad capture sample: {}", label);
+    }
+    sample
+}
+
+// None means no fresh authorized sample. Some(EMPTY) means the backend
+// actually observed disconnected devices; callers must distinguish these.
+pub(crate) fn read_pads() -> Option<[Option<PadState>; SLOTS]> {
     if !capture_allowed() {
         stop_all_rumble();
-        return [None; SLOTS];
+        return observed_sample(None);
     }
     #[cfg(feature = "gamepad-sdl3-experimental")]
-    if let Some(pads) = sdl_capture::read() {
-        return pads;
+    if let Some(sample) = sdl_capture::read() {
+        return observed_sample(sample);
     }
-    read_xinput_pads()
+    let pads = read_xinput_pads();
+    observed_sample(capture_allowed().then_some(pads))
 }
 /// Duration is bounded independently of the session's async loop. A nonzero
 /// effect is accepted only for a pad seen in the current foreground lease.
@@ -316,6 +333,18 @@ pub(crate) fn set_rumble(slot: usize, low: u16, high: u16, duration_ms: u16) -> 
         return result;
     }
     xinput_set_rumble(slot, low, high, duration_ms)
+}
+// A confirmed physical disconnect is not a focus/authorization loss. Stop
+// motors without discarding the active capture lease or reopening SDL.
+pub(crate) fn mute_rumble_for_hotplug() {
+    #[cfg(feature = "gamepad-sdl3-experimental")]
+    sdl_capture::mute();
+    if let Some(capture) = XINPUT_CAPTURE.get() {
+        if let Ok(mut state) = capture.lock() {
+            state.desired = [None; SLOTS];
+            XINPUT_WAKE.notify_one();
+        }
+    }
 }
 pub(crate) fn stop_all_rumble() {
     #[cfg(feature = "gamepad-sdl3-experimental")]
@@ -442,10 +471,18 @@ impl Slot {
         }
         let neutral = self.target.update(&XGamepad::default());
         let unplug = self.target.unplug();
-        neutral
-            .and(unplug)
+        // A successful detach is authoritative: a failed neutral write to
+        // a disappearing target must not permanently disable the session.
+        // If detach cannot be confirmed, preserve the fail-closed error.
+        if neutral.is_err() && unplug.is_ok() {
+            hbb_common::log::info!("Gamepad target detached after neutral write failed");
+        }
+        cleanup_result(neutral, unplug)
             .map_err(|e| format!("Virtual controller cleanup: {e}"))
     }
+}
+fn cleanup_result<E>(_: Result<(), E>, unplug: Result<(), E>) -> Result<(), E> {
+    unplug
 }
 impl Drop for Slot {
     fn drop(&mut self) {
@@ -579,6 +616,22 @@ mod sdl_capture {
             self.seen
                 .map_or(false, |t| now.saturating_duration_since(t) < CAPTURE_LEASE)
         }
+        fn sample(&self, now: Instant) -> Option<Pads> {
+            self.recent(now).then_some(self.pads)
+        }
+        fn mute(&mut self, now: Instant) {
+            self.pending = std::array::from_fn(|i| {
+                (self.ids[i] != 0).then_some(RumbleCommand {
+                    id: self.ids[i],
+                    low: 0,
+                    high: 0,
+                    expires: now + MAX_RUMBLE,
+                })
+            });
+        }
+        fn clear_if_epoch(&mut self, epoch: u64) {
+            if self.epoch == epoch { self.clear(); }
+        }
     }
     #[derive(Default)]
     struct Shared {
@@ -599,12 +652,13 @@ mod sdl_capture {
             })
             .as_ref()
     }
-    // None is reserved for backend failure; a successful SDL backend with no
-    // connected controllers never runs XInput enumeration as a second source.
-    pub(super) fn read() -> Option<Pads> {
+    // Outer None means backend failure (allow the original XInput fallback).
+    // Inner None means no fresh sample yet, never a device removal.
+    // Some(Some(EMPTY)) is a fresh, actual empty SDL enumeration.
+    pub(super) fn read() -> Option<Option<Pads>> {
         let shared = capture()?;
         let Ok(mut state) = shared.state.lock() else {
-            return Some([None; SLOTS]);
+            return Some(None);
         };
         if state.status == Status::Failed {
             return None;
@@ -614,13 +668,17 @@ mod sdl_capture {
             state.clear();
         }
         state.lease_until = Some(now + CAPTURE_LEASE);
-        let pads = if state.recent(now) {
-            state.pads
-        } else {
-            [None; SLOTS]
-        };
+        let sample = state.sample(now);
         shared.wake.notify_one();
-        Some(pads)
+        Some(sample)
+    }
+    pub(super) fn mute() {
+        if let Some(Some(shared)) = CAPTURE.get() {
+            if let Ok(mut state) = shared.state.lock() {
+                state.mute(Instant::now());
+                shared.wake.notify_one();
+            }
+        }
     }
     pub(super) fn stop() {
         if let Some(Some(shared)) = CAPTURE.get() {
@@ -771,11 +829,16 @@ mod sdl_capture {
         ]
         .contains(&kind)
     }
-    fn enumerate() -> Vec<SDL_JoystickID> {
+    // A failed enumeration is unknown, not a confirmed absence.
+    fn enumerate() -> Option<Vec<SDL_JoystickID>> {
         let mut count = 0;
         let ids = unsafe { SDL_GetGamepads(&mut count) };
         if ids.is_null() {
-            return Vec::new();
+            return None;
+        }
+        if !(0..=256).contains(&count) {
+            unsafe { SDL_free(ids.cast()); }
+            return None;
         }
         let mut result = Vec::new();
         let mut paths = std::collections::HashSet::new();
@@ -799,13 +862,19 @@ mod sdl_capture {
         unsafe {
             SDL_free(ids.cast());
         }
-        result
+        Some(result)
     }
-    fn refresh(devices: &mut [Option<Device>; SLOTS], reuse_at: &mut [Option<Instant>; SLOTS]) {
+    fn vacant_slot(vacant: [bool; SLOTS], reuse_at: &[Option<Instant>; SLOTS], now: Instant) -> Option<usize> {
+        // Wait for the lowest vacant slot rather than jumping the returning
+        // controller into a new player number during the short release gap.
+        let i = vacant.iter().position(|&empty| empty)?;
+        reuse_at[i].map_or(true, |until| now >= until).then_some(i)
+    }
+    fn refresh(devices: &mut [Option<Device>; SLOTS], reuse_at: &mut [Option<Instant>; SLOTS]) -> bool {
         unsafe {
             SDL_UpdateGamepads();
         }
-        let ids = enumerate();
+        let Some(ids) = enumerate() else { return false; };
         let now = Instant::now();
         for (i, slot) in devices.iter_mut().enumerate() {
             if slot.as_ref().map_or(false, |d| {
@@ -820,10 +889,7 @@ mod sdl_capture {
             if devices.iter().flatten().any(|d| d.id == id) {
                 continue;
             }
-            let Some(i) = devices
-                .iter()
-                .enumerate()
-                .position(|(i, d)| d.is_none() && reuse_at[i].map_or(true, |until| now >= until))
+            let Some(i) = vacant_slot(std::array::from_fn(|i| devices[i].is_none()), reuse_at, now)
             else {
                 break;
             };
@@ -837,6 +903,7 @@ mod sdl_capture {
                 });
             }
         }
+        true
     }
     struct Sdl;
     impl Sdl {
@@ -927,13 +994,28 @@ mod sdl_capture {
                     break;
                 }
             }
-            refresh(&mut devices, &mut reuse_at);
+            if !refresh(&mut devices, &mut reuse_at) {
+                // USB/Bluetooth enumeration can temporarily fail during a
+                // topology change. Invalidate the last sample, never replay
+                // held controls, and re-enumerate on the normal worker tick.
+                for device in devices.iter_mut().flatten() { device.stop(); }
+                let Ok(mut state) = shared.state.lock() else { break; };
+                if state.epoch == epoch {
+                    state.seen = None;
+                    state.pads = [None; SLOTS];
+                    state.ids = [0; SLOTS];
+                    state.pending = [None; SLOTS];
+                }
+                let _wait = shared.wake.wait_timeout(state, Duration::from_millis(8));
+                continue;
+            }
             let now = Instant::now().max(now);
             let Ok(mut state) = shared.state.lock() else {
                 break;
             };
             if state.epoch != epoch || !state.live(now) || !capture_allowed() {
-                state.clear();
+                // Never clear a newer foreground request from a stale worker.
+                state.clear_if_epoch(epoch);
                 drop(state);
                 for device in devices.iter_mut().flatten() {
                     device.stop();
@@ -957,7 +1039,7 @@ mod sdl_capture {
                 break;
             };
             if state.epoch != epoch || !state.live(Instant::now()) || !capture_allowed() {
-                state.clear();
+                state.clear_if_epoch(epoch);
                 drop(state);
                 for device in devices.iter_mut().flatten() {
                     device.stop();
@@ -980,6 +1062,76 @@ mod sdl_capture {
     #[cfg(test)]
     mod tests {
         use super::*;
+        #[test]
+        fn resume_pending_is_distinct_from_a_confirmed_physical_unplug() {
+            let now = Instant::now();
+            let mut s = State::default();
+            assert!(s.sample(now).is_none());
+            s.lease_until = Some(now + CAPTURE_LEASE);
+            s.seen = Some(now);
+            assert_eq!(s.sample(now), Some([None; SLOTS]));
+            s.pads[0] = Some(PadState::default());
+            assert!(s.sample(now).unwrap()[0].is_some());
+            s.clear();
+            assert!(s.sample(now).is_none());
+            s.lease_until = Some(now + CAPTURE_LEASE);
+            assert!(s.sample(now).is_none());
+            s.seen = Some(now);
+            assert_eq!(s.sample(now), Some([None; SLOTS]));
+        }
+
+        #[test]
+        fn stale_sdl_worker_cannot_cancel_new_foreground_epoch() {
+            let now = Instant::now();
+            let mut state = State::default();
+            state.lease_until = Some(now + CAPTURE_LEASE);
+            let previous = state.epoch;
+            state.clear();
+            state.lease_until = Some(now + CAPTURE_LEASE);
+            assert_ne!(previous, state.epoch);
+            state.clear_if_epoch(previous);
+            assert!(state.live(now));
+            assert!(state.sample(now).is_none());
+            let current = state.epoch;
+            state.clear_if_epoch(current);
+            assert!(!state.live(now));
+        }
+
+        #[test]
+        fn hotplug_mute_preserves_capture_lease_and_reenumeration() {
+            let now = Instant::now();
+            let mut state = State::default();
+            state.lease_until = Some(now + CAPTURE_LEASE);
+            state.seen = Some(now);
+            state.ids[0] = 33;
+            state.pending[0] = Some(RumbleCommand {
+                id: 33, low: 100, high: 200, expires: now + MAX_RUMBLE,
+            });
+            let epoch = state.epoch;
+            state.mute(now);
+            assert!(state.live(now));
+            assert_eq!(state.epoch, epoch);
+            assert_eq!(state.sample(now), Some([None; SLOTS]));
+            let stop = state.pending[0].unwrap();
+            assert_eq!((stop.id, stop.low, stop.high), (33, 0, 0));
+            state.ids[0] = 42;
+            state.pads[0] = Some(PadState::default());
+            state.seen = Some(now);
+            assert!(state.sample(now).unwrap()[0].is_some());
+            state.clear();
+            assert!(!state.live(now));
+            assert!(state.pending.iter().all(Option::is_none));
+        }
+        #[test]
+        fn reconnect_waits_for_original_vacant_slot_without_displacing_other_players() {
+            let now = Instant::now();
+            let mut reuse = [None; SLOTS];
+            reuse[0] = Some(now + CAPTURE_LEASE);
+            assert_eq!(vacant_slot([true, false, true, true], &reuse, now), None);
+            assert_eq!(vacant_slot([true, false, true, true], &reuse, now + CAPTURE_LEASE), Some(0));
+            assert_eq!(vacant_slot([false, false, true, true], &reuse, now), Some(2));
+            assert_eq!(vacant_slot([false; SLOTS], &reuse, now), None);
+        }
         #[test]
         fn normalized_sdl_axes_and_triggers() {
             assert_eq!(
@@ -1024,6 +1176,13 @@ mod sdl_capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn detach_success_recovers_from_neutral_failure_but_uncertain_detach_fails_closed() {
+        assert_eq!(cleanup_result::<&str>(Err("neutral"), Ok(())), Ok(()));
+        assert_eq!(cleanup_result(Ok(()), Err("detach")), Err("detach"));
+        assert_eq!(cleanup_result(Err("neutral"), Err("detach")), Err("detach"));
+        assert_eq!(cleanup_result::<&str>(Ok(()), Ok(())), Ok(()));
+    }
     #[test]
     fn reports_preserve_axis_extremes_and_mask_reserved_buttons() {
         let r = report(PadState {
@@ -1085,7 +1244,7 @@ mod tests {
     fn global_permits_are_bounded_and_returned() {
         let permits: Vec<_> = (0..SLOTS).map(|_| Permit::acquire().unwrap()).collect();
         assert!(Permit::acquire().is_err());
-        assert!(read_pads().iter().all(Option::is_none)); // deliberately no XInput/physical interaction
+        assert!(read_pads().is_none()); // deliberately no XInput/physical interaction
         drop(permits);
         assert!(Permit::acquire().is_ok());
     }
